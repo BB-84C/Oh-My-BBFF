@@ -28,7 +28,7 @@ if($ProcessId -lt 1){throw 'Invalid PID'}
 if($Action -eq 'inventory'){
   $caller=ProcessRow $ProcessId
   if(!$caller -or $caller.SessionId -eq 0){throw 'An interactive session is required'}
-  $items=@(Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='dsh.exe'" | Where-Object {$_.ProcessId -ne $ProcessId -and (($_.Name -ieq 'dsh.exe' -and $_.CommandLine -match '--port|\bweb\b') -or $_.CommandLine -match '([\\/]bin\.js["\s]|@deepseek-ai[\\/]dsh)') } | ForEach-Object {try{Row $_}catch{[ordered]@{pid=[int]$_.ProcessId;sessionId=[int]$_.SessionId}}})
+  $items=@(Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='dsh.exe'" | Where-Object {$_.ProcessId -ne $ProcessId -and $_.CommandLine -notmatch '^[^\r\n]*?\s+"?[^"\r\n]*[\\/]dsh-subprocess-local[\\/][^"\r\n]*[\\/]runner\b' -and (($_.Name -ieq 'dsh.exe' -and $_.CommandLine -match '--port|\bweb\b') -or $_.CommandLine -match '([\\/]bin\.js["\s]|@deepseek-ai[\\/]dsh)') } | ForEach-Object {try{Row $_}catch{[ordered]@{pid=[int]$_.ProcessId;sessionId=[int]$_.SessionId}}})
   [ordered]@{ownerId=$own;sessionId=[int]$caller.SessionId;processes=$items}|ConvertTo-Json -Depth 5 -Compress;return
 }
 $p=ProcessRow $ProcessId
