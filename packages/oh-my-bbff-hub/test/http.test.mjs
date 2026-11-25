@@ -14,7 +14,7 @@ async function fixture(t){
   await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
   let now=Date.now(),port;const calls=[];
   const ctl={view:()=>({status:'STOPPED',operation:null}),logs:async n=>({lines:[String(n)]}),isBusy:()=>false,action:async n=>calls.push(n)};
-  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth});
+  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
   srv.listen(0,'127.0.0.1');await once(srv,'listening');port=srv.address().port;
   t.after(()=>{srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
   const auth=await openAuth(paths,`127.0.0.1:${port}`,{now:()=>now});
@@ -47,4 +47,14 @@ test('Host/Origin, unknown profile, action schema and log limits are enforced',a
   assert.equal((await post(a,f.origin,'{"action":"start"}')).status,202);
   assert.deepEqual(f.calls,['start']);
   assert.equal((await f.req('/api/v1/instances/web/logs?lines=10000',{headers:{Cookie:cookie}})).status,400);
+});
+test('instance Open ticket is cookie-bound, single-use and does not return the native token in JSON',async t=>{
+  const f=await fixture(t),{cookie}=await f.signin();
+  const denied=await f.req('/api/v1/instances/web/open',{method:'POST',headers:{Origin:'http://foreign.invalid',Cookie:cookie}});assert.equal(denied.status,403);
+  const r=await f.req('/api/v1/instances/web/open',{method:'POST',headers:{Origin:f.origin,Cookie:cookie}});assert.equal(r.status,201);
+  const json=await r.text();assert.ok(!json.includes('fixture-native-token'));
+  const {url}=JSON.parse(json);assert.match(url,/^\/api\/v1\/launch\/[\w-]+$/);
+  const other=await f.signin();assert.equal((await f.req(url,{headers:{Cookie:other.cookie}})).status,401);
+  const first=await f.req(url,{headers:{Cookie:cookie}});assert.equal(first.status,303);assert.match(first.headers.get('location'),/^http:\/\/127\.0\.0\.1:40929/);
+  assert.equal((await f.req(url,{headers:{Cookie:cookie}})).status,401);
 });
