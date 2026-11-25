@@ -51,6 +51,11 @@ try {
   const create=spawnSync(process.execPath,['--require',preload,entry,'--profile','web','--dump-config'],{cwd:root,env,windowsHide:true,timeout:30000,encoding:'utf8'});
   writeFileSync(join(root,'create-profile.log'),(create.stdout??'')+'\n'+(create.stderr??''));assert.equal(create.status,0);
   const url=await hub.launchUrl();file('browser-ready.json',{url,port,home});
+  const automatic=process.env.BBFF_P1_AUTO==='1';
+  const signIn=async link=>{const r=await fetch(link,{redirect:'manual'});assert.equal(r.status,303);const cookie=r.headers.get('set-cookie');assert.ok(cookie.includes('HttpOnly')&&cookie.includes('SameSite=Strict'));assert.equal((await fetch(link,{redirect:'manual'})).status,401);return cookie.split(';')[0];};
+  let cookie;
+  const apiAction=async name=>{const origin=`http://127.0.0.1:${port}`;const r=await fetch(origin+'/api/v1/instances/web/actions',{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({action:name})});record('http-action',{nameRequested:name,status:r.status});assert.equal(r.status,202);};
+  if(automatic){cookie=await signIn(url);await apiAction('start');}
   const tracker=setInterval(()=>{const p=state().process;if(p&&!created.some(x=>sameIdentity(p,x))){created.push(p);record('observed-child',{pid:p.pid,creationKey:p.creationKey,sessionId:p.sessionId});}},250);tracker.unref();
   try {
     await wait(()=>hub.supervisor.view().status==='READY',180_000);
@@ -58,7 +63,7 @@ try {
     record('ready',{pid:initial.process.pid,creationKey:initial.process.creationKey,port:initial.backendPort});
     file('native-ready.json',{url:`http://127.0.0.1:${initial.backendPort}/?token=${token}`,pid:initial.process.pid});
     // Browser opens native app; separate sentinel owns the forced-crash portion so browser checks are stable.
-    await wait(()=>existsSync(join(root,'native-done')),180_000);
+    if(!automatic)await wait(()=>existsSync(join(root,'native-done')),180_000);
     while(hub.supervisor.isBusy())await nap(200);
     await adapter.terminate(initial.process);
     const replacement=await wait(()=>{const r=state();return hub.supervisor.view().status==='READY'&&r.process?.pid!==initial.process.pid&&r;},85_000);
@@ -70,7 +75,14 @@ try {
     hub=await serveHub({home,port,entry,dshNode:process.execPath,env,adapter});await wait(()=>hub.supervisor.view().status==='READY');
     assert.ok(sameIdentity(state().process,replacement.process));record('adopt',{pid:replacement.process.pid,creationKey:replacement.process.creationKey});
     file('recovery-ready.json',{pid:replacement.process.pid,port});
-    await wait(()=>existsSync(join(root,'browser-done')),180_000);
+    if(automatic){
+      await apiAction('restart');
+      const restarted=await wait(()=>{const r=state();return hub.supervisor.view().status==='READY'&&r.process?.pid!==replacement.process.pid&&r;},85000);
+      assert.ok(!sameIdentity(await native.inspect(replacement.process.pid),replacement.process));
+      record('operator-restart',{oldPid:replacement.process.pid,newPid:restarted.process.pid});
+      await apiAction('stop');await wait(()=>hub.supervisor.view().status==='STOPPED');
+      await nap(6500);assert.equal(state().process,null);assert.ok(!sameIdentity(await native.inspect(restarted.process.pid),restarted.process)); record('operator-stop',{oldPid:restarted.process.pid,status:hub.supervisor.view().status});
+    }else await wait(()=>existsSync(join(root,'browser-done')),180_000);
     assert.equal(hub.supervisor.view().status,'STOPPED');assert.equal(state().desired,'stopped');
   }finally{clearInterval(tracker);}
 }catch(e){record('failure',{message:e.message,stack:e.stack});process.exitCode=1;}

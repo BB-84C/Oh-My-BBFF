@@ -65,14 +65,25 @@ export function makeSupervisor({store,ops,now=Date.now,memoryLimit=0,startupMs=4
       status=booting?'STARTING':failures>=3||status==='UNHEALTHY'?'UNHEALTHY':status;
       if(status==='UNHEALTHY')lastError='DSH is alive but the native web probe is not responding';}
   }
-  const run=async fn=>{if(busy||closed)throw Object.assign(Error('Another Hub operation is pending'),{code:'BUSY'});busy=true;try{return await fn();}finally{busy=false;}};
-  const tick=()=>busy||closed?Promise.resolve():run(tickInner);
-  const action=name=>run(async()=>{pending=name;try{
-    if(name==='stop')return await stopGeneration('stop');
-    if(!['start','restart'].includes(name))throw Error('Unknown action');
-    if(name==='start'&&row().launch){await tickInner();return;}
-    if(name==='restart'&&!(await stopGeneration('restart')))return false;
-    await update(r=>{r.desired='running';r.retry=zeroRetry();r.lastFailure=null;});await startGeneration();return true;
-  }finally{pending=null;}});
-  return {view,tick,action,isBusy:()=>busy,logs:(n)=>ops.log(row(),n),close:()=>{closed=true;}};
+  let probeWork=null, actionWork=null;
+  const tick=()=>{
+    if(busy||pending||closed)return Promise.resolve();
+    busy=true;
+    probeWork=tickInner().finally(()=>{busy=false;probeWork=null;});
+    return probeWork;
+  };
+  const action=async name=>{
+    if(pending||closed)throw Object.assign(Error('Another Hub operation is pending'),{code:'BUSY'});
+    pending=name;
+    actionWork=(async()=>{
+      if(probeWork)await probeWork.catch(()=>{});
+      if(name==='stop')return await stopGeneration('stop');
+      if(!['start','restart'].includes(name))throw Error('Unknown action');
+      if(name==='start'&&row().launch){await tickInner();return;}
+      if(name==='restart'&&!(await stopGeneration('restart')))return false;
+      await update(r=>{r.desired='running';r.retry=zeroRetry();r.lastFailure=null;});await startGeneration();return true;
+    })().finally(()=>{pending=null;actionWork=null;});
+    return actionWork;
+  };
+  return {view,tick,action,isBusy:()=>busy||!!pending,isActionPending:()=>!!pending,logs:(n)=>ops.log(row(),n),async close(){closed=true;await Promise.allSettled([probeWork,actionWork]);}};
 }

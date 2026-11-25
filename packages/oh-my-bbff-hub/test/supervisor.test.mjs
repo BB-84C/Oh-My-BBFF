@@ -35,6 +35,14 @@ test('fresh does not spawn, concurrent starts produce one process, exact owned g
   await Promise.allSettled([f.ctl.action('start'),f.ctl.action('start')]);await f.ctl.tick();assert.equal(f.ctl.view().status,'READY');assert.deepEqual(f.counts(),[1,0]);
   const next=makeSupervisor(f.deps);await next.tick();assert.equal(next.view().pid,f.live().pid);assert.deepEqual(f.counts(),[1,0]);
 });
+test('one operator stop waits behind an in-flight health sample rather than bouncing',async()=>{
+  const f=await fixture();await f.ctl.action('start');let resume,entered;
+  const ready=new Promise(resolve=>{entered=resolve;});
+  f.ops.probe=()=>new Promise(resolve=>{resume=resolve;entered();});
+  const tick=f.ctl.tick();await ready;
+  const stop=f.ctl.action('stop');stop.catch(()=>{});resume({healthy:true});await tick;await stop;
+  assert.deepEqual(f.counts(),[1,1]);assert.equal(f.ctl.view().status,'STOPPED');
+});
 test('unexpected exit backs off, stop cancels retry and foreign identity is never signalled',async()=>{
   const f=await fixture();await f.ctl.action('start');await f.ctl.tick();f.exit();await f.ctl.tick();
   assert.equal(f.ctl.view().status,'BACKOFF');assert.equal(f.store.snapshot().instances.web.retry.consecutiveFailures,1);

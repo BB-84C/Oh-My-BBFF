@@ -23,11 +23,12 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   if(!isPort(port)||[3080,3081].includes(port))throw Error('Invalid Hub port');
   let paths,store,auth,supervisor;
   const api=makeHttpServer({port:()=>port,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,
-    ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isBusy()??true,action:n=>supervisor.action(n)}});
+    ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
   api.listen({port,host:'127.0.0.1',exclusive:true});
   await once(api,'listening'); // singleton acquired before any directory write
   let timer;
-  const close=async()=>{clearInterval(timer);supervisor?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));};
+  let closing;
+  const close=()=>closing??=(async()=>{clearInterval(timer);const drain=supervisor?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;})();
   try{
     const requested=hubPaths(home);
     let actualHome;
