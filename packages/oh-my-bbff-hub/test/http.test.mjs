@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {get} from 'node:http';
+import {mkdir,mkdtemp} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {join} from 'node:path';
+import {hubPaths} from '../lib/hub-paths.js';
+import {openState} from '../lib/state.mjs';
+const load=async p=>import(p).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(p,import.meta.url).href)return {};throw e;});
+const {openAuth}=await load('../lib/auth.mjs'),{makeHttpServer}=await load('../lib/http.mjs');
+const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+async function fixture(t){
+  await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
+  let now=Date.now(),port;const calls=[];
+  const ctl={view:()=>({status:'STOPPED',operation:null}),logs:async n=>({lines:[String(n)]}),isBusy:()=>false,action:async n=>calls.push(n)};
+  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth});
+  srv.listen(0,'127.0.0.1');await once(srv,'listening');port=srv.address().port;
+  t.after(()=>{srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
+  const auth=await openAuth(paths,`127.0.0.1:${port}`,{now:()=>now});
+  const origin=`http://127.0.0.1:${port}`;
+  const req=(path,options={})=>fetch(origin+path,{redirect:'manual',...options});
+  const signin=async()=>{const token=await auth.mint();const r=await req('/?token='+token);return {r,token,cookie:r.headers.get('set-cookie')?.split(';')[0]};};
+  return {req,origin,auth,signin,calls,advance:n=>now+=n};
+}
+test('one-time bootstrap issues strict signed cookie; replay and expiry denied',async t=>{
+  const f=await fixture(t);const {r,token,cookie}=await f.signin();assert.equal(r.status,303);assert.equal(r.headers.get('location'),'./');
+  for(const flag of ['HttpOnly','SameSite=Strict','Path=/'])assert.ok(r.headers.get('set-cookie').includes(flag));
+  assert.equal((await f.req('/?token='+token)).status,401);
+  assert.equal((await f.req('/api/v1/instances')).status,401);
+  assert.equal((await f.req('/api/v1/instances',{headers:{Cookie:cookie+'x'}})).status,401);
+  assert.equal((await f.req('/api/v1/instances',{headers:{Cookie:cookie}})).status,200);
+  const future=await f.auth.mint();f.advance(60001);assert.equal((await f.req('/?token='+future)).status,401);
+});
+test('two simultaneous redemptions win exactly once; CSP and no referrer',async t=>{
+  const f=await fixture(t),token=await f.auth.mint();
+  const result=await Promise.all([f.req('/?token='+token),f.req('/?token='+token)]);assert.deepEqual(result.map(r=>r.status).sort(),[303,401]);
+  const r=await f.req('/');assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.equal(r.headers.get('referrer-policy'),'no-referrer');assert.equal(r.headers.get('cache-control'),'no-store');
+});
+test('Host/Origin, unknown profile, action schema and log limits are enforced',async t=>{
+  const f=await fixture(t),{cookie}=await f.signin();
+  const a='/api/v1/instances/web/actions';const post=(path,origin,body)=>f.req(path,{method:'POST',headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json'},body});
+  assert.equal(await new Promise((resolve,reject)=>get(f.origin,{headers:{Host:'wrong.invalid'}},res=>{res.resume();resolve(res.statusCode);}).on('error',reject)),403);
+  assert.equal((await post(a,'http://wrong.invalid','{"action":"start"}')).status,403);
+  assert.equal((await post('/api/v1/instances/mobile/actions',f.origin,'{"action":"start"}')).status,404);
+  assert.equal((await post(a,f.origin,'{"action":"start","port":3079}')).status,400);
+  assert.equal((await post(a,f.origin,'{"action":"start"}')).status,202);
+  assert.deepEqual(f.calls,['start']);
+  assert.equal((await f.req('/api/v1/instances/web/logs?lines=10000',{headers:{Cookie:cookie}})).status,400);
+});

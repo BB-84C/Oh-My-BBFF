@@ -1,0 +1,14 @@
+# Oh-My-BBFF Hub
+
+Standalone local supervisor for one installed DeepSeek Harness `web` profile. The Hub requires Node 22 or newer. DSH has its own Node requirement and is not installed by this package.
+
+```text
+oh-my-bbff-hub serve --dsh-entry <absolute-path-to-dsh-lib-bin.js>
+oh-my-bbff-hub open
+```
+
+Open the complete link printed by `serve` or `open`. It expires after 60 seconds or one successful use. The onboarding page is loopback-only and lists the child status, memory alert, controls, and recent redacted logs. The first launch does **not** start DSH. Set `DSH_HOME` as for DSH, and let the Hub create its own files. Use a new home for experiments, not an active home. Never start a second DSH on the same home’s storage. If another DSH cannot be distinguished from a same-home instance, Hub refuses to start a replacement.
+
+Current live support: Windows interactive login session. macOS and Linux child lifecycle return `UNSUPPORTED`; `scripts/service.sh` is an **untested template renderer**, not a registration or installation action. Scheduled service installers are not enabled in this slice. No proxy, mobile gateway, pairing, or multi-profile management is included. The Hub binding defaults to 3079 and does not claim native DSH ports 3080 or 3081.
+
+Stopping the Hub foreground process deliberately keeps its owned DSH child alive so a later Hub can adopt it. If you intend to stop both, use the onboarding Stop action and wait for `STOPPED` before closing the Hub. A live but unhealthy child and high memory both alert without automatic termination.
