@@ -14,7 +14,7 @@ const sdkRoot = resolve(here, '..')
 // [source, destination] pairs relative to the SDK root and the target bundle.
 // `lib/bbff-sdk-locale/` carries the SDK-owned dictionaries (namespace
 // `oh-my-bbff-sdk`) so a bundle can register them without a package dependency.
-const files = [
+const pluginFiles = [
   ['contract.js','bbff-contract.js'],
   ['dsh-adapter.js','dsh-adapter.js'],
   ['locale/en.json','bbff-sdk-locale/en.json'],
@@ -22,6 +22,7 @@ const files = [
 ]
 
 const args = process.argv.slice(2)
+const files = args.includes('--hub-paths') ? [['hub-paths.js','hub-paths.js']] : pluginFiles
 const check = args.includes('--check')
 const targetIndex = args.indexOf('--target')
 if (targetIndex === -1 || !args[targetIndex + 1]) {
