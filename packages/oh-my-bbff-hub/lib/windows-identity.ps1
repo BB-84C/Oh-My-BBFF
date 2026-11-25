@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('identity','inventory','terminate','private')][string]$Action,[int]$ProcessId,[string]$Payload)
+param([Parameter(Mandatory=$true)][ValidateSet('identity','inventory','terminate','private','listener')][string]$Action,[int]$ProcessId,[string]$Payload)
 $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $own=$identity.User.Value
@@ -24,6 +24,13 @@ if($Action -eq 'private') {
   Set-Acl -LiteralPath $path -AclObject $acl
   'true';return
 }
+if($Action -eq 'listener'){
+  if($ProcessId -lt 1 -or $ProcessId -gt 65535){throw 'Invalid port'}
+  $rows=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $ProcessId)
+  if($rows.Count -gt 1){throw 'Ambiguous loopback port ownership'}
+  if($rows.Count -eq 1){[int]$rows[0].OwningProcess}else{'null'}
+  return
+}
 if($ProcessId -lt 1){throw 'Invalid PID'}
 if($Action -eq 'inventory'){
   $caller=ProcessRow $ProcessId
@@ -33,7 +40,13 @@ if($Action -eq 'inventory'){
 }
 $p=ProcessRow $ProcessId
 if(!$p){'null';return}
-$current=Row $p
+try{ $current=Row $p }
+catch{
+  # Windows may remove a process between the CIM row and GetOwnerSid. A fresh
+  # missing row means gone; an existing row still requires complete identity.
+  if($Action -eq 'identity' -and !(ProcessRow $ProcessId)){'null';return}
+  throw
+}
 if($Action -eq 'identity'){$current|ConvertTo-Json -Compress;return}
 $expected=Packed | ConvertFrom-Json
 foreach($field in @('pid','creationKey','executable','commandLine','sessionId','ownerId')){if($current[$field] -cne $expected.$field){throw 'PID identity changed'}}

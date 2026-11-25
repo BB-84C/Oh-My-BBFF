@@ -15,7 +15,7 @@ export function windowsAdapter(platform=process.platform) {
   };
   return {
     get supported(){return platform==='win32';},
-    inspect:pid=>call(['identity',String(pid)]),inventory:()=>call(['inventory',String(process.pid)]),
+    inspect:pid=>call(['identity',String(pid)]),inventory:()=>call(['inventory',String(process.pid)]),listener:port=>call(['listener',String(port)]),
     async terminate(expected){
       const confirmed=await call(['terminate',String(expected.pid),Buffer.from(JSON.stringify(expected)).toString('base64')]);
       if(!confirmed)throw Error('STOP_UNVERIFIED: exact process handle was not terminated');

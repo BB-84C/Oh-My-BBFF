@@ -1,6 +1,6 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
 const send=(res,status,message,headers={})=>{res.writeHead(status,{...baseHeaders,'Content-Type':'application/json; charset=utf-8',...headers});res.end(message===undefined?undefined:JSON.stringify(message));};
@@ -8,7 +8,9 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,ctl,auth,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,revision=()=>null,onError=()=>{}}){
+  const tickets=new Map();
+  const binding=header=>createHash('sha256').update(header).digest('hex');
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
     const authority=`127.0.0.1:${port()}`, origin=`http://${authority}`;
     const method=req.method;
@@ -26,6 +28,25 @@ export function makeHttpServer({port,ctl,auth,revision=()=>null,onError=()=>{}})
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
       if(!auth()?.authenticated(req.headers.cookie))return send(res,401,{code:'LOGIN_REQUIRED'});
+      if(method==='POST'&&path==='/api/v1/hub/shutdown'){
+        if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
+        send(res,202,{status:'draining'});void drain().catch(onError);return;
+      }
+      if(method==='POST'&&path==='/api/v1/instances/web/open'){
+        const launch=await openInstance?.();if(!launch)return send(res,409,{code:'NOT_READY'});
+        const id=randomUUID(), expire=Date.now()+15000;
+        for(const [key,t] of tickets)if(t.expire<=Date.now())tickets.delete(key);
+        if(tickets.size>=64)return send(res,429,{code:'TOO_MANY_LINKS'});
+        tickets.set(id,{binding:binding(req.headers.cookie),expire,generation:launch.generation});
+        return send(res,201,{url:`/api/v1/launch/${id}`});
+      }
+      if(method==='GET'&&path.startsWith('/api/v1/launch/')){
+        const id=path.slice('/api/v1/launch/'.length), t=tickets.get(id);
+        if(!t||t.expire<=Date.now()||t.binding!==binding(req.headers.cookie))return send(res,401,{code:'INVALID_LAUNCH'});
+        tickets.delete(id);
+        const launch=await openInstance?.(t.generation);
+        return launch?.cookie?send(res,303,undefined,{Location:launch.location,'Set-Cookie':launch.cookie}):send(res,409,{code:'NOT_READY'});
+      }
       if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{revision:revision(),instances:[ctl.view()]});
       if(method==='GET'&&path==='/api/v1/instances/web/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);

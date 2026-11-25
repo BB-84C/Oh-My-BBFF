@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const mod=await import('../lib/service.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/service.mjs',import.meta.url).href)return {};throw e;});
+const fixture={port:45617,serviceId:'a'.repeat(32),id:{pid:123456,creationKey:'42',executable:'node.exe',commandLine:'node hub serve',sessionId:1,ownerId:'test'}};
+test('service drain verifies listener identity before auth and only signals by HTTP',async()=>{
+  let sequence=[];const adapter={inspect:async()=>{sequence.push('identity');return fixture.id;},listener:async p=>{assert.equal(p,fixture.port);sequence.push('listener');return fixture.id.pid;}};
+  const request=async(url,opts)=>{sequence.push('HTTP');assert.equal(url,`http://127.0.0.1:${fixture.port}/api/v1/hub/shutdown`);assert.equal(opts.headers.Cookie,'signed-cookie');assert.equal(opts.headers.Origin,`http://127.0.0.1:${fixture.port}`);return {status:202};};
+  await mod.requestVerifiedDrain(fixture,{adapter,sessionCookie:()=>{sequence.push('auth');return 'signed-cookie';},request});assert.deepEqual(sequence,['identity','listener','auth','HTTP']);
+});
+test('drain refuses a reused PID and a foreign listener without sending HTTP',async()=>{
+  let called=0;const request=()=>{called++;};
+  for(const adapter of [{inspect:async()=>({...fixture.id,creationKey:'wrong'}),listener:async()=>fixture.id.pid},{inspect:async()=>fixture.id,listener:async()=>24680}]){
+    await assert.rejects(mod.requestVerifiedDrain(fixture,{adapter,sessionCookie:()=>{throw Error('should not mint');},request}),/identity|listener/i);
+  }
+  assert.equal(called,0);
+});

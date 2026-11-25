@@ -6,7 +6,7 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "bin": { "oh-my-bbff-hub": "./bin/oh-my-bbff-hub.mjs" },
-  "files": ["bin/", "lib/", "web/", "scripts/service.sh", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "files": ["bin/", "lib/", "web/", "scripts/service.sh", "scripts/service.ps1", "scripts/run-hidden.vbs", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
   "scripts": { "test": "node --test test/*.test.mjs" },
   "repository": { "type": "git", "url": "git+https://github.com/BB-84C/Oh-My-BBFF.git", "directory": "packages/oh-my-bbff-hub" }
 }

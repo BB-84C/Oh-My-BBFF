@@ -124,6 +124,17 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(r.status===401)canaryCookie=null;
       return {...sample,healthy:r.status===200&&text.includes('DeepSeek Harness')};
     },
+    async openNative(row){
+      const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
+      if(!token||await adapter.listener(row.backendPort)!==row.process?.pid)return null;
+      const location=`http://127.0.0.1:${row.backendPort}/`;
+      const response=await fetch(location+'?token='+token,{redirect:'manual',signal:AbortSignal.timeout(2500)});
+      await response.body?.cancel();
+      const cookie=response.headers.get('set-cookie');
+      if(response.status!==303||response.headers.get('location')!=='./'||!/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')||!/;\s*Path=\/(?:;|$)/i.test(cookie)||!/;\s*HttpOnly(?:;|$)/i.test(cookie)||/;\s*Domain=/i.test(cookie))return null;
+      // The stock cookie is host-only and authority-named. Both servers use 127.0.0.1.
+      return {location,cookie};
+    },
     async log(row,n){const generation=row.launch?.generation??lastLog;if(!generation)return {generation:null,lines:[],truncated:false};return {generation,...await logTail(paths.generation(generation).log,n)};}
   };
 }
