@@ -204,6 +204,105 @@ window.__ModuleLoader__.load({
 @media(max-width:760px) { .bbff-team-grid { grid-template-columns:minmax(0,1fr); } .bbff-team-editor { margin-left:0; } }
 `
 
+    // Decision inbox card. Host theme tokens only; no root class is assumed. The option rows follow the
+    // native DSH question composer: the whole row is the target, the radio or checkbox stays visible.
+    const DECISION_CSS = `
+.bbff-dc { display:flex; flex-direction:column; min-width:0; font-size:12.5px; line-height:1.5; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+.bbff-dc *, .bbff-dc *::before, .bbff-dc *::after { box-sizing:border-box; }
+/* DSH curves every corner as a superellipse; a true circle has to opt out where it is declared. */
+.bbff-dc-step, .bbff-dc-mark[data-kind="radio"], .bbff-dc-mark[data-kind="radio"]::after { border-radius:50%; corner-shape:round; }
+.bbff-dc-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.bbff-dc-count { margin-bottom:8px; font-size:11.5px; font-weight:600; color:var(--dsw-alias-label-secondary); }
+.bbff-dc-note { display:flex; align-items:flex-start; gap:10px; margin-bottom:10px; padding:8px 8px 8px 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-2); font-size:12px; color:var(--dsw-alias-label-secondary); }
+.bbff-dc-note-copy { flex:1; min-width:0; }
+.bbff-dc-note-copy strong { display:block; font-weight:600; color:var(--dsw-alias-label-primary); }
+.bbff-dc-note-copy span { display:block; }
+.bbff-dc-list { list-style:none; margin:0; padding:0; }
+.bbff-dc-item { display:flex; flex-direction:column; gap:3px; min-width:0; padding:11px 0; border-top:1px solid var(--dsw-alias-border-l1); }
+.bbff-dc-list > li:first-child > .bbff-dc-item { padding-top:1px; border-top:0; }
+.bbff-dc-head { display:flex; align-items:flex-start; gap:8px; min-width:0; }
+.bbff-dc-step { flex:0 0 18px; display:grid; place-items:center; width:18px; height:18px; margin-top:.5px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10.5px; font-weight:600; line-height:1; font-variant-numeric:tabular-nums; transition:background-color .12s, color .12s; }
+.bbff-dc-item[data-ready="true"] .bbff-dc-step { background:var(--dsw-alias-brand-primary); color:var(--dsw-alias-label-primary-foreground); }
+.bbff-dc-title { flex:1; min-width:0; font-weight:600; }
+.bbff-dc-link { appearance:none; flex:0 0 auto; margin:0; padding:1px 6px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:11.5px; line-height:17px; cursor:pointer; }
+.bbff-dc-link:disabled { cursor:default; opacity:.5; }
+.bbff-dc-link[aria-expanded] { display:inline-flex; align-items:center; gap:3px; padding-right:3px; }
+.bbff-dc-link[aria-expanded] svg { transition:transform .12s; }
+.bbff-dc-link[aria-expanded="true"] svg { transform:rotate(90deg); }
+.bbff-dc-main { display:flex; flex-direction:column; gap:2px; min-width:0; margin-left:18px; }
+.bbff-dc-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:21px; padding-left:8px; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.bbff-dc-ref { margin:2px 0 4px 8px; padding:8px 10px; max-height:220px; overflow:auto; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-2); font-size:12px; line-height:1.55; color:var(--dsw-alias-label-secondary); scrollbar-width:thin; }
+.bbff-dc-ref > * { margin:0; }
+.bbff-dc-ref > * + * { margin-top:6px; }
+.bbff-dc-ref strong, .bbff-dc-ref .bbff-team-md-heading { color:var(--dsw-alias-label-primary); font-weight:600; }
+.bbff-dc-ref ul, .bbff-dc-ref ol { padding-left:18px; }
+.bbff-dc-ref code { padding:0 3px; border-radius:4px; background:var(--dsw-alias-interactive-bg-hover); font-family:var(--ds-font-family-code, ui-monospace, Consolas, monospace); font-size:11.5px; }
+.bbff-dc-ref pre { padding:6px 8px; overflow:auto; border-radius:6px; background:var(--dsw-alias-interactive-bg-hover); }
+.bbff-dc-ref pre code { padding:0; background:transparent; }
+.bbff-dc-ref a { color:var(--dsw-alias-state-business-primary); text-decoration:underline; text-underline-offset:2px; }
+.bbff-dc-ref blockquote { padding-left:8px; border-left:2px solid var(--dsw-alias-border-l2); }
+.bbff-dc-ref hr { height:1px; border:0; background:var(--dsw-alias-border-l1); }
+.bbff-dc-opts { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.bbff-dc-opt { position:relative; display:flex; align-items:flex-start; gap:8px; min-width:0; min-height:32px; padding:5px 10px 5px 7px; border:1px solid transparent; border-radius:8px; cursor:pointer; transition:background-color .12s, border-color .12s; }
+.bbff-dc-opt[data-checked="true"] { border-color:var(--dsw-alias-border-l2); background:var(--dsw-alias-interactive-bg-hover); }
+.bbff-dc-opt[data-off="true"] { cursor:default; opacity:.55; }
+.bbff-dc-input { position:absolute; top:7px; left:7px; width:16px; height:16px; margin:0; opacity:0; cursor:inherit; }
+.bbff-dc-mark { flex:0 0 16px; display:grid; place-items:center; width:16px; height:16px; margin:2px 0; border:1px solid var(--dsw-alias-border-l4); color:transparent; transition:background-color .12s, border-color .12s; }
+.bbff-dc-mark[data-kind="radio"]::after { content:''; width:8px; height:8px; background:transparent; transition:background-color .12s; }
+.bbff-dc-mark[data-kind="check"] { border-radius:4px; }
+.bbff-dc-mark[data-kind="write"] { border-color:transparent; color:var(--dsw-alias-label-tertiary); }
+.bbff-dc-opt[data-checked="true"] > .bbff-dc-mark[data-kind="radio"] { border-color:var(--dsw-alias-label-primary); }
+.bbff-dc-opt[data-checked="true"] > .bbff-dc-mark[data-kind="radio"]::after { background:var(--dsw-alias-label-primary); }
+.bbff-dc-opt[data-checked="true"] > .bbff-dc-mark[data-kind="check"] { border-color:var(--dsw-alias-label-primary); background:var(--dsw-alias-label-primary); color:var(--dsw-alias-label-primary-foreground); }
+.bbff-dc-opt[data-checked="true"] > .bbff-dc-mark[data-kind="write"] { color:var(--dsw-alias-label-primary); }
+.bbff-dc-input:focus-visible + .bbff-dc-mark { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:2px; }
+.bbff-dc-copy { flex:1; min-width:0; }
+.bbff-dc-label { font-weight:500; }
+.bbff-dc-rec { display:inline-block; margin-left:6px; padding:0 5px; border-radius:4px; background:var(--dsw-specific-sidebar-nav-item-active-accent, var(--dsw-alias-bg-layer-2)); color:var(--dsw-alias-button-info-fill, var(--dsw-alias-state-business-primary)); font-size:10.5px; font-weight:600; line-height:16px; vertical-align:1px; white-space:nowrap; }
+.bbff-dc-desc { display:block; margin-top:1px; font-size:11.5px; line-height:1.45; color:var(--dsw-alias-label-secondary); }
+.bbff-dc-write { cursor:text; }
+.bbff-dc-write:focus-within { border-color:var(--dsw-alias-border-l2); background:var(--dsw-alias-interactive-bg-hover); }
+.bbff-dc-write[data-yielded="true"]:not(:focus-within) { opacity:.6; }
+.bbff-dc-write[data-block="true"] { min-height:52px; border-color:var(--dsw-alias-border-l2); }
+.bbff-dc-text { display:block; flex:1; width:100%; min-width:0; min-height:20px; max-height:132px; margin:0; padding:0; border:0; outline:0; resize:none; overflow-y:auto; background:transparent; color:inherit; font:inherit; line-height:20px; scrollbar-width:thin; }
+.bbff-dc-write[data-block="true"] .bbff-dc-text { min-height:40px; }
+.bbff-dc-text::placeholder { color:var(--dsw-alias-label-tertiary); opacity:1; }
+.bbff-dc-bar { position:sticky; bottom:0; z-index:1; display:flex; flex-direction:column; gap:8px; margin-top:2px; padding:10px 0 8px; border-top:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
+/* The root's scroll area has bottom padding; keep rows from showing through it under the pinned bar. */
+.bbff-dc-bar::after { content:''; position:absolute; top:100%; left:0; right:0; height:16px; background:inherit; pointer-events:none; }
+.bbff-dc-bar-row { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+.bbff-dc-hint { flex:1; min-width:0; font-size:11.5px; line-height:1.4; color:var(--dsw-alias-label-secondary); }
+.bbff-dc-hint[data-tone="done"] { display:flex; align-items:center; gap:5px; color:var(--dsw-alias-label-primary); }
+.bbff-dc-hint[data-tone="done"] svg { flex:0 0 auto; color:var(--dsw-alias-state-success-primary); }
+.bbff-dc-after { padding:0 0 10px; }
+.bbff-dc-alert { font-size:12px; line-height:1.45; color:var(--dsw-alias-state-error-primary); }
+.bbff-dc-submit { appearance:none; flex:0 0 auto; height:30px; margin:0; padding:0 13px; border:0; border-radius:8px; background:var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary)); color:var(--dsw-alias-label-primary-foreground); font:inherit; font-size:12.5px; font-weight:600; line-height:30px; white-space:nowrap; cursor:pointer; transition:background-color .12s, opacity .12s; }
+.bbff-dc-submit:disabled { opacity:.35; cursor:default; }
+.bbff-dc-history { position:relative; z-index:2; border-top:1px solid var(--dsw-alias-border-l1); }
+.bbff-dc-bar + .bbff-dc-history { border-top:0; }
+.bbff-dc-history > summary { display:flex; align-items:center; gap:5px; padding:9px 0 8px; list-style:none; font-size:11.5px; font-weight:600; color:var(--dsw-alias-label-secondary); cursor:pointer; user-select:none; }
+.bbff-dc-history > summary::-webkit-details-marker { display:none; }
+.bbff-dc-history > summary svg { transition:transform .12s; }
+.bbff-dc-history[open] > summary svg { transform:rotate(90deg); }
+.bbff-dc-done { display:flex; align-items:flex-start; gap:8px; min-width:0; padding:5px 0 7px; }
+.bbff-dc-done .bbff-dc-step { color:var(--dsw-alias-label-tertiary); }
+.bbff-dc-done-copy { flex:1; min-width:0; }
+.bbff-dc-done-title { color:var(--dsw-alias-label-secondary); }
+.bbff-dc-done-answer { font-weight:500; }
+.bbff-dc-done-state { font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.bbff-dc-done-state[data-delivery="discarded"] { color:var(--dsw-alias-state-warn-primary); }
+.bbff-dc-link:focus-visible, .bbff-dc-submit:focus-visible, .bbff-dc-history > summary:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:2px; border-radius:6px; }
+@media (hover:hover) {
+  .bbff-dc-opt:not([data-off="true"]):hover { background:var(--dsw-alias-interactive-bg-hover); }
+  .bbff-dc-link:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+  .bbff-dc-submit:not(:disabled):hover { background:var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary)); }
+  .bbff-dc-history > summary:hover { color:var(--dsw-alias-label-primary); }
+}
+@media (prefers-reduced-motion:reduce) { .bbff-dc * { transition:none !important; } }
+`
+    const DECISION_ICONS = { check: 'M3.6 8.5l2.9 2.9 5.9-6.6', chevron: 'M6 3.8 10.2 8 6 12.2', write: 'M9.9 3.6l2.5 2.5M3.4 12.6l.6-3.1 6.6-6.6a1 1 0 0 1 1.4 0l1.1 1.1a1 1 0 0 1 0 1.4L6.5 12z' }
+    const decisionIcon = (name, size) => h('svg', { viewBox: '0 0 16 16', width: size || 12, height: size || 12, fill: 'none', stroke: 'currentColor', strokeWidth: name === 'write' ? 1.3 : 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', focusable: 'false' }, h('path', { d: DECISION_ICONS[name] }))
+
     const effortCache = new Map()
     function useEfforts(kit, provider, model) {
       const key = provider && model ? provider + '\u0000' + model : ''
@@ -1262,16 +1361,44 @@ window.__ModuleLoader__.load({
       return sessionId ? h(DecisionSession, { ...props, key: sessionId, sessionId }) : null
     }
 
-    function DecisionSession({ kit, t, sessionId, execute }) {
+    /** One-line answer field that grows with its text; a hidden card measures 0 and keeps the CSS height. */
+    function DecisionText({ value, onChange, placeholder, label, disabled, block }) {
+      const ref = React.useRef(null)
+      React.useLayoutEffect(() => {
+        const node = ref.current
+        if (!node) return
+        node.style.height = ''
+        if (node.scrollHeight > 0) node.style.height = node.scrollHeight + 'px'
+      }, [value])
+      return h('textarea', { ref, className: 'bbff-dc-text', rows: block ? 2 : 1, maxLength: 4000, value, placeholder, 'aria-label': label, disabled, onChange: event => onChange(event.currentTarget.value) })
+    }
+
+    function DecisionSession({ kit, t, sessionId, execute, setBadge }) {
       const tr = makeTranslator({ kit, t })
       const [view, setView] = React.useState(null)
       const [drafts, setDrafts] = React.useState({})
       const [feedback, setFeedback] = React.useState(null)
       const [retryBatch, setRetryBatch] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
+      const [openRefs, setOpenRefs] = React.useState({})
+      const [withdrawn, setWithdrawn] = React.useState([])
       const mounted = React.useRef(false)
       const readVersion = React.useRef(0)
       const runningRead = React.useRef(false)
+      const onScreen = React.useRef(new Map())
+      // The read route lists pending and answered questions only. One that was on screen and is now in
+      // neither list was withdrawn by the Lead: say so once, for as long as this page stays open.
+      function noteWithdrawn(result) {
+        if (result?.available !== true || !Array.isArray(result.pending)) return
+        const open = new Map(result.pending.map(row => [row.id, row.title]))
+        const answered = new Set((result.answered || []).map(row => row.id))
+        const gone = [...onScreen.current].filter(([id]) => !open.has(id) && !answered.has(id))
+        onScreen.current = open
+        if (!gone.length) return
+        const ids = new Set(gone.map(([id]) => id))
+        setWithdrawn(previous => [...previous, ...gone.map(([id, title]) => ({ id, title }))])
+        setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))))
+      }
       async function refresh(force = false) {
         if (runningRead.current && !force) return
         const version = ++readVersion.current
@@ -1282,7 +1409,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000) })
           if (!response.ok) throw new Error('unavailable')
           const result = await response.json()
-          if (mounted.current && version === readVersion.current) setView(result)
+          if (mounted.current && version === readVersion.current) { noteWithdrawn(result); setView(result) }
         } catch {
           if (mounted.current && version === readVersion.current) setView({ error: 'unavailable' })
         } finally {
@@ -1292,13 +1419,20 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { mounted.current = true; refresh(); return () => { mounted.current = false; ++readVersion.current } }, [sessionId])
       kit.usePoll(refresh, 1800)
       const fields = (row) => drafts[row.id] || { optionIds: [], custom: '' }
-      const update = (id, answer) => setDrafts(previous => ({ ...previous, [id]: answer }))
+      const update = (id, answer) => { setFeedback(null); setDrafts(previous => ({ ...previous, [id]: answer })) }
+      const discard = (id) => { setFeedback(null); setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id))) }
       const errors = ['invalid', 'conflict', 'unavailable', 'full']
       const rows = view?.pending || []
       const answers = rows.flatMap(row => {
         const { optionIds, custom } = fields(row)
         return optionIds.length || custom.trim() ? [{ id: row.id, optionIds, ...(custom.trim() ? { custom } : {}) }] : []
       })
+      // The header count is the root's seat (props.setBadge). It shows only while something is waiting.
+      const waiting = view?.available === true && !view.error ? rows.length : 0
+      const waitingText = waiting ? tr('decision.waiting', { count: waiting }) : ''
+      const canBadge = typeof setBadge === 'function'
+      React.useEffect(() => { if (canBadge) setBadge(waiting || null, { tone: 'info', title: waitingText }) }, [canBadge, waiting, waitingText])
+      React.useEffect(() => () => { if (canBadge) setBadge(null) }, [canBadge])
       async function submit() {
         if (busy || !execute || (!retryBatch && !answers.length)) return
         const batch = retryBatch || { batchId: globalThis.crypto.randomUUID(), answers }
@@ -1326,37 +1460,76 @@ window.__ModuleLoader__.load({
       if (view.error && !retryBatch) return h(kit.ErrorText, { role: 'alert' }, tr('decision.error.unavailable'))
       if (!view.available && !retryBatch) return h(kit.Empty, null, tr('decision.leadOnly'))
       const locked = busy || !!retryBatch
-      const stack = { display: 'grid', gap: 6, minWidth: 0, overflowWrap: 'anywhere' }
-      const panel = { ...stack, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, margin: 0, padding: 8 }
-      return h('div', { 'data-decision-inbox': '', style: { ...stack, gap: 9 } },
-        h('strong', { 'data-decision-pending': rows.length, 'aria-live': 'polite' }, tr('decision.reminder', { count: rows.length })),
-        !rows.length && !retryBatch ? h(kit.Empty, null, tr('decision.empty')) : null,
-        rows.map(row => {
-          const draft = fields(row)
-          const multi = row.kind === 'multi'
-          return h('fieldset', { key: row.id, 'data-decision-id': row.id, disabled: locked, style: panel },
-            h('legend', { style: { fontWeight: 600, maxWidth: '95%' } }, row.title),
-            h('details', null, h('summary', null, tr('decision.reference')), markdownBlocks(row.referenceMarkdown, h)),
-            row.options.length ? h(kit.Hint, null, tr(multi ? 'decision.multi' : 'decision.single')) : null,
-            row.options.map(option => h('label', { key: option.id, style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
-              h('input', { type: multi ? 'checkbox' : 'radio', name: row.id, checked: draft.optionIds.includes(option.id), onChange: event => {
-                const checked = event.currentTarget.checked
-                const optionIds = multi ? (checked ? [...draft.optionIds, option.id] : draft.optionIds.filter(id => id !== option.id)) : [option.id]
-                update(row.id, { optionIds, custom: multi ? draft.custom : '' })
-              } }),
-              h('span', null, option.label, option.recommended ? h(kit.Badge, { tone: 'info' }, tr('decision.recommended')) : null,
-                option.description ? h(kit.Hint, null, option.description) : null))),
-            row.allowCustom ? h('label', { style: stack }, tr('decision.custom'), h('textarea', { className: 'gb-textarea', rows: 2, maxLength: 4000, value: draft.custom, style: { width: '100%', boxSizing: 'border-box' }, onChange: event => {
-              const custom = event.currentTarget.value
-              update(row.id, { optionIds: !multi && custom.trim() ? [] : draft.optionIds, custom })
-            } })) : null)
-        }),
-        rows.length || retryBatch ? h(kit.Button, { variant: 'primary', disabled: busy || !execute || (!retryBatch && !answers.length), onClick: submit }, busy ? tr('decision.submitting') : tr('decision.submit', { count: (retryBatch?.answers || answers).length })) : null,
-        feedback ? h('div', { role: 'status', 'data-decision-feedback': feedback }, tr(feedback)) : null,
-        view.answered?.length ? h('details', null, h('summary', { 'data-decision-answered': view.answered.length }, tr('decision.answered', { count: view.answered.length })),
-          view.answered.map(row => h('div', { key: row.id, style: panel }, h('strong', null, row.title),
-            h('div', null, [...row.answer.optionIds.map(id => row.options.find(option => option.id === id)?.label || id), row.answer.custom].filter(Boolean).join(' · ')),
-            row.delivery && row.delivery !== 'admitted' ? h(kit.Hint, null, tr('decision.delivery.' + row.delivery)) : null))) : null)
+      const total = rows.length
+      const sending = (retryBatch?.answers || answers).length
+      const ready = new Set(answers.map(answer => answer.id))
+      const failed = !!feedback && feedback !== 'decision.saved'
+      const submitLabel = busy ? tr('decision.submitting')
+        : retryBatch ? tr('decision.retry', { count: sending })
+          : !sending ? tr('decision.submitNone')
+            : sending === total ? tr('decision.submitAll', { count: sending }) : tr('decision.submitSome', { count: sending, total })
+      const hint = busy || retryBatch || failed ? '' : feedback ? tr(feedback) : !sending ? tr('decision.hintNone') : sending < total ? tr('decision.hintRest') : ''
+      const status = feedback ? h('div', failed
+        ? { className: 'bbff-dc-alert', role: 'alert', 'data-decision-feedback': feedback }
+        : { className: 'bbff-dc-hint', role: 'status', 'data-tone': 'done', 'data-decision-feedback': feedback }, failed ? null : decisionIcon('check', 13), tr(feedback)) : null
+      const item = (row, index) => {
+        const draft = fields(row), multi = row.kind === 'multi', titleId = 'bbff-dc-title-' + row.id, refId = 'bbff-dc-ref-' + row.id
+        const open = !!openRefs[row.id], written = !!draft.custom.trim(), touched = draft.optionIds.length > 0 || draft.custom !== ''
+        const choose = (option, checked) => update(row.id, {
+          optionIds: multi ? (checked ? [...draft.optionIds, option.id] : draft.optionIds.filter(id => id !== option.id)) : [option.id],
+          custom: multi ? draft.custom : '',
+        })
+        const write = custom => update(row.id, { optionIds: !multi && custom.trim() ? [] : draft.optionIds, custom })
+        const customLabel = tr(row.options.length ? (multi ? 'decision.customAdd' : 'decision.customInstead') : 'decision.customOnly')
+        return h('li', { key: row.id },
+          h('div', { className: 'bbff-dc-item', role: 'group', 'aria-labelledby': titleId, 'data-decision-id': row.id, 'data-ready': String(ready.has(row.id)) },
+            h('div', { className: 'bbff-dc-head' },
+              h('span', { className: 'bbff-dc-step', 'aria-hidden': 'true' }, ready.has(row.id) ? decisionIcon('check', 11) : String(index + 1)),
+              h('div', { className: 'bbff-dc-title', id: titleId }, row.title, ready.has(row.id) ? h('span', { className: 'bbff-dc-sr' }, ' · ' + tr('decision.ready')) : null),
+              touched ? h('button', { type: 'button', className: 'bbff-dc-link', 'data-decision-clear': row.id, disabled: locked, onClick: () => discard(row.id) }, tr('decision.clear')) : null),
+            h('div', { className: 'bbff-dc-main' },
+              h('div', { className: 'bbff-dc-meta' },
+                h('span', null, row.options.length ? tr(multi ? 'decision.multi' : 'decision.single') : tr('decision.custom')),
+                h('button', { type: 'button', className: 'bbff-dc-link', 'aria-expanded': String(open), 'aria-controls': refId, 'data-decision-reference': row.id, onClick: () => setOpenRefs(previous => ({ ...previous, [row.id]: !previous[row.id] })) }, tr('decision.reference'), decisionIcon('chevron', 11))),
+              open ? h('div', { className: 'bbff-dc-ref', id: refId }, markdownBlocks(row.referenceMarkdown, h)) : null,
+              h('div', { className: 'bbff-dc-opts', role: multi ? 'group' : 'radiogroup', 'aria-labelledby': titleId },
+                row.options.map(option => {
+                  const checked = draft.optionIds.includes(option.id)
+                  return h('label', { key: option.id, className: 'bbff-dc-opt', 'data-checked': String(checked), 'data-off': String(locked), 'data-decision-option': option.id },
+                    h('input', { type: multi ? 'checkbox' : 'radio', className: 'bbff-dc-input', name: 'bbff-dc-' + row.id, checked, disabled: locked, onChange: event => choose(option, event.currentTarget.checked) }),
+                    h('span', { className: 'bbff-dc-mark', 'data-kind': multi ? 'check' : 'radio', 'aria-hidden': 'true' }, multi ? decisionIcon('check', 11) : null),
+                    h('span', { className: 'bbff-dc-copy' },
+                      h('span', { className: 'bbff-dc-label' }, option.label),
+                      option.recommended ? h('span', { className: 'bbff-dc-rec' }, tr('decision.recommended')) : null,
+                      option.description ? h('span', { className: 'bbff-dc-desc' }, option.description) : null))
+                }),
+                row.allowCustom ? h('label', { className: 'bbff-dc-opt bbff-dc-write', 'data-checked': String(written), 'data-off': String(locked), 'data-block': String(!row.options.length), 'data-yielded': String(!multi && draft.optionIds.length > 0), 'data-decision-custom': row.id },
+                  row.options.length ? h('span', { className: 'bbff-dc-mark', 'data-kind': multi ? 'check' : 'write', 'aria-hidden': 'true' }, decisionIcon(multi ? 'check' : 'write', multi ? 11 : 14)) : null,
+                  h(DecisionText, { value: draft.custom, onChange: write, placeholder: customLabel, label: customLabel, disabled: locked, block: !row.options.length })) : null))))
+      }
+      // Chosen options in the order the question listed them (the store keeps ids sorted), then the written answer.
+      const answerOf = row => [...row.options.filter(option => row.answer.optionIds.includes(option.id)).map(option => option.label), ...row.answer.optionIds.filter(id => !row.options.some(option => option.id === id)), row.answer.custom].filter(Boolean).join(' · ')
+      return h('div', { className: 'bbff-dc', 'data-decision-inbox': '' },
+        h('style', null, DECISION_CSS),
+        h('span', { className: 'bbff-dc-sr', 'data-decision-pending': total, 'aria-live': 'polite' }, total ? tr('decision.waiting', { count: total }) : tr('decision.empty')),
+        total && !canBadge ? h('div', { className: 'bbff-dc-count' }, tr('decision.waiting', { count: total })) : null,
+        withdrawn.length ? h('div', { className: 'bbff-dc-note', role: 'status', 'data-decision-withdrawn': withdrawn.length },
+          h('div', { className: 'bbff-dc-note-copy' }, h('strong', null, tr('decision.withdrawn', { count: withdrawn.length })), withdrawn.map(row => h('span', { key: row.id }, row.title))),
+          h('button', { type: 'button', className: 'bbff-dc-link', onClick: () => setWithdrawn([]) }, tr('decision.dismiss'))) : null,
+        total ? h('ol', { className: 'bbff-dc-list' }, rows.map(item)) : retryBatch ? null : h(kit.Empty, null, tr('decision.empty')),
+        total || retryBatch ? h('div', { className: 'bbff-dc-bar' },
+          failed ? status : null,
+          h('div', { className: 'bbff-dc-bar-row' },
+            feedback && !failed ? status : h('div', { className: 'bbff-dc-hint' }, hint),
+            h('button', { type: 'button', className: 'bbff-dc-submit', 'data-decision-submit': sending, disabled: busy || !execute || (!retryBatch && !answers.length), onClick: submit }, submitLabel))) : status ? h('div', { className: 'bbff-dc-after' }, status) : null,
+        view.answered?.length ? h('details', { className: 'bbff-dc-history' },
+          h('summary', { 'data-decision-answered': view.answered.length }, decisionIcon('chevron', 11), tr('decision.answered', { count: view.answered.length })),
+          view.answered.map(row => h('div', { key: row.id, className: 'bbff-dc-done' },
+            h('span', { className: 'bbff-dc-step', 'aria-hidden': 'true' }, decisionIcon('check', 11)),
+            h('div', { className: 'bbff-dc-done-copy' },
+              h('div', { className: 'bbff-dc-done-title' }, row.title),
+              h('div', { className: 'bbff-dc-done-answer' }, answerOf(row)),
+              row.delivery && row.delivery !== 'admitted' ? h('div', { className: 'bbff-dc-done-state', 'data-delivery': row.delivery }, tr('decision.delivery.' + row.delivery)) : null)))) : null)
     }
 
     function withKit(component, kit) {
@@ -1390,7 +1563,7 @@ window.__ModuleLoader__.load({
           } catch {}
           scope.inject(['remote', 'remote.commands'], (commandsScope) => {
             const registerDecision = () => ui.registerCard({
-              id: 'decision-inbox', moduleId: 'team', title: ui.msg('decision.card'), order: 13, defaultHeight: 360,
+              id: 'decision-inbox', moduleId: 'team', title: ui.msg('decision.card'), order: 13, defaultHeight: 520,
               component: withKit(props => h(DecisionCard, { ...props, execute: (...args) => commandsScope.remote.commands.execute(...args) }), ui.kit),
             })
             commandsScope.effect(registerDecision, 'oh-my-bbff-team: decision inbox card')
