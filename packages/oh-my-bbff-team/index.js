@@ -33,6 +33,7 @@ import { createRootContext } from './lib/root-context.js'
 import { createAdmin } from './lib/admin.js'
 import { createConfigStore } from './lib/config-store.js'
 import { createConfigTools } from './lib/config-tools.js'
+import { setupDecisionInbox } from './lib/decision-inbox.js'
 import { createSessionModes, effectiveRootMode, SESSION_MODES } from './lib/session-modes.js'
 import { migrateLegacyData } from './lib/migration.js'
 import { routeForBinding } from './lib/models.js'
@@ -56,7 +57,7 @@ export const FAMILY_DESCRIPTOR = Object.freeze({
   version: VERSION,
   packageName: PACKAGE_META.name,
   apiBase: API_ROUTE,
-  ui: { cards: ['team'], settings: true },
+  ui: { cards: ['team', 'decision-inbox'], settings: true },
 })
 
 export function apply(ctx, config = {}) {
@@ -126,6 +127,12 @@ export function apply(ctx, config = {}) {
 
   const definitions = [...team.tools, ...configTools]
   for (const definition of definitions) ctx.effect(() => ctx.tools.register(definition), `team:tool:${definition.name}`)
+  const profileDir = get('profileContext')?.dir
+  sessionModes.diagnostics() // Prime mode state before any synchronous tool activation.
+  const decisionInbox = setupDecisionInbox(ctx, { directory: join(profileDir || home, 'oh-my-bbff-team', 'decision-inbox'), get,
+    isLead: agent => classify(agent, get, getTeamSettings()).position === 'lead' && effectiveRootMode(sessionModes.get(agent.id), true) === 'leader',
+  })
+  definitions.push(...decisionInbox.tools)
 
   // Role policy is established by the pre-waterfall assembly provider, not this serial notification.
   if(typeof ctx.inject==='function')ctx.inject(['systemPrompt'],()=>{enforcer.installAnchor()})
@@ -349,6 +356,7 @@ export function apply(ctx, config = {}) {
           native = { changed: before !== nativeEnabled, enabled: teams.isEnabled(rootAgent) === true }
         }
         const mode = sessionModes.set(rootId, requested)
+        decisionInbox.sync(registry?.get?.(rootId))
         return json(res, 200, { ok: true, rootId, mode, native })
       }
       if (action === 'effective-catalog') {
