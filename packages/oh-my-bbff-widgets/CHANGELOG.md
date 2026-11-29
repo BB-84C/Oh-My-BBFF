@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.5 — card header badge
+
+- A card registered through bbffUi.registerCard now receives an optional setBadge(value, { tone, title }) and the root renders the badge beside the card title, in the same seat as the built-in Team tasks count, so a count stays visible when the card is collapsed. A card that never calls it renders the same header as before.
+- The contract runtime is unchanged. The addition is documented in CONTRACT.md and index.d.ts in SDK 1.0.2.
+
 ## 1.0.4 — hinted attribution and snapshot reuse
 
 - The attribution cache now covers caller-provided server hints instead of bypassing it. Keyed on the tool name plus the sorted hint set inside the same revision-keyed table, so a consumer that passes its disabled-server set on every row (the Scope panel does this for every catalog row) reuses one attribution per distinct pair instead of decoding per call. Hint order cannot change the result, so sorting the key is safe.

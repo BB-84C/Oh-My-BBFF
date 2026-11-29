@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF SDK
 
+## 1.0.2 — card header badge documentation
+
+- CONTRACT.md and index.d.ts document the optional setBadge(value, { tone, title }) seat that the root passes to cards registered through bbffUi.registerCard.
+- contract.js is unchanged in this release.
+
 ## 1.0.1 — session-read budget contract
 
 - The family contract gains the session-read budget policy: `SESSION_READ_SKIP_CODE`, `SESSION_READ_SKIP_REASON_KEY`, `SESSION_READ_LIMIT_DEFAULTS` (30 MB / 7 days), `sessionReadLimits(settings)`, `skippableSessionLog(stats, now, limits)`, `sessionReadSkipParams(verdict)`, `statSessionLog(sessionsRoot, sessionId)` and `createSessionReadBudget(...)`.

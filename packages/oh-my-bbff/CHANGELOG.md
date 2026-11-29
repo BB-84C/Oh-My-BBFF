@@ -1,5 +1,13 @@
 # Changelog — oh-my-bbff
 
+## 1.0.4 — decision inbox card, header badge, Memory archive
+
+- **Team 1.0.5:** the decision inbox arrives with its redesigned card: the pending count in the card header, numbered questions with folded reference material, native-style choices and an inline written answer, a pinned submit bar that names how many answers will be sent, history, and a clear notice when a question is withdrawn. The read route moved out of the /api prefix to /oh-my-bbff-team/decisions, and reconnects keep the last answers and drafts on screen instead of blanking the card. A team 1.0.4 was prepared but never published, so this is the first team release after 1.0.3.
+- **Widgets 1.0.5:** a registered card can report a header badge through the optional setBadge(value, { tone, title }), so a count stays visible while the card is collapsed. The contract runtime is unchanged.
+- **SDK 1.0.2:** CONTRACT.md and index.d.ts document the setBadge seat.
+- **Memory 1.0.5:** archiving works across volumes through an EXDEV fallback with a verified copy, and a session observation cancelled while waiting releases its lease.
+- Scope and Superpowers stay at 1.0.0. Requires DeepSeek Harness 0.2.2 or newer. The bundle adds no tools, cards or settings of its own.
+
 ## 1.0.3 — Widgets 1.0.4, Scope 1.0.1
 
 - **Widgets 1.0.4:** the Scope panel builds its catalog from cached attributions instead of re-deriving one per row, and a diagnostics-only ledger update no longer rebuilds the whole catalog view. Opening the panel with a large tool catalog is noticeably faster (the measured collect dropped from about 22 ms to under 4 ms), and repeated rows are no longer decoded one by one. Panel content is unchanged.

@@ -1,5 +1,12 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.5 — decision inbox card and read reconnects
+
+- The Lead gets the decision inbox: three tools to collect decisions without blocking its turn (post a question with its reference material, query the current answers, clear resolved items), with answers injected back, an idle Lead woken, and a pending-count reminder in the runtime context.
+- The inbox card now answers one question: what needs my decision now. The pending count sits in the card header through the badge the root renders, each question is a numbered item with its reference folded behind a link, choices are full-row with a visible radio or checkbox, a written answer has its own inline field, filled questions show a check and a Clear control, and the pinned submit bar names how many answers will be sent. Answered questions fold into history, a withdrawn question is named in a dismissible notice, and the default card height grows from 360 to 520 px.
+- The read route moved out of the /api prefix to /oh-my-bbff-team/decisions. When a read fails or reconnects, the card keeps the last answers and drafts visible and shows a Reconnecting state with automatic retry instead of blanking, and after repeated failures it says the inbox cannot refresh while keeping the last view.
+- This release also carries the card redesign that was prepared as 1.0.4 and never published, so npm has no team 1.0.4.
+
 ## 1.0.3 — decision inbox
 
 - **Decision inbox.** The Lead gets three tools to collect decisions from the user without blocking its turn: post a question with its reference material (single choice, multiple choice or custom input), query the current answers, and clear resolved items. A new BBFF panel card shows the pending questions and lets the user answer partially, in batches.
