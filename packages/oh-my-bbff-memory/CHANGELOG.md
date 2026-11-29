@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.5 — cross-volume archive and observation lease
+
+- **Archive across volumes.** Archiving a memory file now survives a move between different volumes: when the rename fails with EXDEV it falls back to a copy that is verified before the original is removed, so a memory store on another drive no longer fails to archive.
+- **Release session observations cancelled during await.** A session observation that is cancelled while it is waiting now releases its lease instead of leaving the store held, so later reviews are not blocked by a stale observation.
+
 ## 1.0.4 — Dreaming rotation and the family session-read budget
 
 - **Dreaming Resident rotation no longer deadlocks.** When the resident approaches the context window limit it rotates onto a fresh session, leaves a short handoff note, keeps the retired session on disk and re-delivers the wake that was deferred for the rotation. The resident can also rotate on demand from the Dreaming card.

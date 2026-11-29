@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.3 — decision inbox
+
+- **Decision inbox.** The Lead gets three tools to collect decisions from the user without blocking its turn: post a question with its reference material (single choice, multiple choice or custom input), query the current answers, and clear resolved items. A new BBFF panel card shows the pending questions and lets the user answer partially, in batches.
+- Answers are injected back into the Lead as soon as they exist, and an idle Lead is woken so it can continue. The runtime context carries a pending-count reminder so the Lead knows a decision is waiting without polling for the details.
+
 ## 1.0.2 — session-read budget
 
 - Cold-session hydration obeys the family session-read budget: a member log larger than 30 MB and untouched for 7 days is not decoded. The member fact records `skipped: {code, sizeBytes, ageMs, maxSizeMb, maxAgeDays}` instead of queuing a multi-tens-of-MB decode, and the same persistence revision is never retried.
