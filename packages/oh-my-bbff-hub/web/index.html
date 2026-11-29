@@ -2,141 +2,137 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Oh-My-BBFF Hub — DeepSeek Harness Supervisor</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Oh-My-BBFF Hub</title>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
-  <main id="app" class="hub-shell" data-connection="checking">
-    <header class="topbar">
-      <div class="brand-block">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" width="20" height="20" fill="none">
-            <circle cx="16" cy="16" r="9" stroke="currentColor" stroke-width="2.2"/>
-            <circle cx="16" cy="16" r="3.4" fill="currentColor"/>
-            <path d="M16 3.5v3M16 25.5v3M3.5 16h3M25.5 16h3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-          </svg>
-        </div>
-        <div class="brand-copy">
-          <div class="brand-row">
-            <h1>Oh-My-BBFF</h1>
-            <span class="brand-badge">HUB</span>
-          </div>
-          <p class="brand-subtitle">Local DeepSeek Harness supervisor</p>
-        </div>
-      </div>
-      <div class="conn-pill">
-        <span class="conn-dot" aria-hidden="true"></span>
-        <p id="notice" role="status">Checking Hub access…</p>
-      </div>
+  <!-- Status glyphs. Each state has its own shape, so state never depends on colour alone. -->
+  <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="g-ready" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.5" fill="currentColor"/></symbol>
+    <symbol id="g-stopped" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="g-progress" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7.5" opacity=".22"/><path d="M12 4.5a7.5 7.5 0 0 1 7.5 7.5"/></symbol>
+    <symbol id="g-retry" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.4 13.5a7.5 7.5 0 1 1-1.9-6.6L20 9.4"/><path d="M20 4.6v4.8h-4.8"/></symbol>
+    <symbol id="g-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.2 20.6 19H3.4z"/><path d="M12 10.2v3.6"/><path d="M12 16.4v.1"/></symbol>
+    <symbol id="g-failed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m7.2 7.2 9.6 9.6M16.8 7.2l-9.6 9.6"/></symbol>
+    <symbol id="g-blocked" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7.5"/><path d="m6.8 6.8 10.4 10.4"/></symbol>
+    <symbol id="g-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="10.5" width="13" height="9" rx="2.6"/><path d="M8.4 10.5V8a3.6 3.6 0 0 1 7.2 0v2.5"/></symbol>
+    <symbol id="g-open" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11 5M6 5h5v5"/></symbol>
+  </svg>
+
+  <div id="app" class="hub" data-view="loading" data-tone="idle">
+    <header class="masthead">
+      <h1 class="brand">
+        <svg class="wordmark" viewBox="0 -48 6668 958" role="img" aria-label="Oh-My-BBFF">
+          <path d="M422 712Q339 712 270 685Q200 658 148 609Q96 560 68 494Q39 428 39 350Q39 272 68 206Q96 140 148 91Q200 42 270 15Q339 -12 422 -12Q505 -12 574 15Q644 42 696 90Q748 139 776 206Q805 272 805 350Q805 428 776 494Q748 561 696 610Q644 658 574 685Q505 712 422 712ZM422 574Q484 574 534 546Q583 517 612 466Q641 416 641 350Q641 284 612 234Q583 183 534 154Q484 126 422 126Q360 126 310 154Q261 183 232 234Q203 284 203 350Q203 416 232 466Q261 517 310 546Q360 574 422 574ZM916 700V-42H1072V218Q1104 187 1148 170Q1191 154 1243 154Q1307 154 1358 180Q1408 205 1437 258Q1466 310 1466 392V700H1310V416Q1310 351 1281 320Q1252 289 1201 289Q1145 289 1108 324Q1072 360 1072 434V700ZM1587 481V356H1870V481ZM2004 700V0H2138L2400 435L2658 0H2791L2793 700H2641L2640 281L2434 626H2361L2156 288V700ZM3016 902Q2974 902 2933 889Q2892 876 2866 853L2923 742Q2962 776 3011 776Q3044 776 3064 760Q3083 745 3099 709L3101 704L2868 162H3029L3180 528L3332 162H3482L3239 733Q3200 831 3144 866Q3089 902 3016 902ZM3526 481V356H3809V481ZM3943 700V0H4285Q4417 0 4484 50Q4550 100 4550 182Q4550 235 4526 274Q4501 313 4458 336Q4516 355 4550 399Q4585 443 4585 509Q4585 599 4514 650Q4443 700 4305 700ZM4104 578H4293Q4356 578 4389 558Q4422 537 4422 492Q4422 405 4293 405H4104ZM4104 287H4265Q4387 287 4387 204Q4387 122 4265 122H4104ZM4708 700V0H5050Q5182 0 5248 50Q5315 100 5315 182Q5315 235 5290 274Q5266 313 5223 336Q5281 355 5316 399Q5350 443 5350 509Q5350 599 5279 650Q5208 700 5070 700ZM4869 578H5058Q5121 578 5154 558Q5187 537 5187 492Q5187 405 5058 405H4869ZM4869 287H5030Q5152 287 5152 204Q5152 122 5030 122H4869ZM5473 700V0H6002V130H5635V315H5959V445H5635V700ZM6112 700V0H6641V130H6274V315H6598V445H6274V700Z"/>
+        </svg>
+        <span class="brand-hub">Hub</span>
+      </h1>
+      <p class="link"><span class="link-dot" aria-hidden="true"></span><span id="notice" role="status">Connecting…</span></p>
     </header>
 
-    <section id="signin" class="surface-card signin-card" hidden aria-labelledby="signinTitle">
-      <div class="signin-head">
-        <div class="signin-icon" aria-hidden="true">
-          <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
-            <rect x="4" y="9" width="12" height="8" rx="2.5" stroke="currentColor" stroke-width="1.6"/>
-            <path d="M6.8 9V6.6a3.2 3.2 0 0 1 6.4 0V9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
+    <main class="stage">
+      <section class="overview" aria-labelledby="verdict">
+        <p class="kicker"><span>Hub</span><span id="hubHost" class="kicker-host"></span></p>
+        <h2 id="verdict" class="verdict" aria-live="polite"><span id="verdictText">Checking the Hub</span><span id="verdictStop" class="verdict-stop" aria-hidden="true">…</span></h2>
+        <p id="lede" class="lede"></p>
+        <div id="tally" class="tally" hidden>
+          <ul id="pips" class="pips" aria-label="Jump to a process"></ul>
+          <span id="tallyText" class="tally-text"></span>
         </div>
-        <div class="signin-copy">
-          <h2 id="signinTitle">Sign in with a local launch link</h2>
-          <p class="signin-lead">Your Hub session is not signed in, or the one-time launch link has expired. Open a fresh link from your terminal to manage local DeepSeek Harness profiles.</p>
-        </div>
-      </div>
-      <div class="cmd-box">
-        <code id="signinCmd">oh-my-bbff-hub open</code>
-        <button id="copyCmd" class="btn btn-secondary btn-compact" type="button">Copy</button>
-      </div>
-      <p class="signin-hint">Launch links bind to <code>127.0.0.1</code>, redeem once, and expire after 60 seconds.</p>
-    </section>
-
-    <div id="instanceList" class="instance-grid">
-      <section hidden id="instance" class="surface-card instance-card" data-status="STOPPED" data-tone="stopped" aria-labelledby="profileTitle">
-        <div class="card-top">
-          <div class="profile-identity">
-            <div class="profile-icon" aria-hidden="true">
-              <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
-                <rect x="2.5" y="3.5" width="15" height="13" rx="2.8" stroke="currentColor" stroke-width="1.5"/>
-                <path d="M2.5 7.2h15" stroke="currentColor" stroke-width="1.5"/>
-                <circle cx="5.3" cy="5.35" r="0.75" fill="currentColor"/>
-                <circle cx="7.6" cy="5.35" r="0.75" fill="currentColor"/>
-              </svg>
-            </div>
-            <div class="profile-heading">
-              <div class="title-row">
-                <h2 id="profileTitle">Web profile</h2>
-                <span class="profile-tag">web</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="status-cluster">
-            <span id="headlineMetric" class="metric-chip" hidden></span>
-            <span class="status-pill">
-              <span class="status-dot" aria-hidden="true"></span>
-              <span id="status">—</span>
-            </span>
-          </div>
-        </div>
-
-        <p id="summary" class="state-summary">Checking instance state…</p>
-
-        <p id="error" class="alert-banner" role="alert" hidden></p>
-
-        <div class="actions">
-          <button id="open" class="btn btn-open" type="button" disabled>
-            <span>Open</span>
-            <svg class="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-              <path d="M5.2 10.8 10.8 5.2M6.2 5h4.8v4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
-          <button id="start" class="btn btn-start" type="button">Start</button>
-          <button id="restart" class="btn btn-secondary" type="button">Restart</button>
-          <button id="stop" class="btn btn-danger" type="button">Stop</button>
-        </div>
-
-        <details id="diagnostics" class="diagnostics">
-          <summary class="diagnostics-summary">
-            <span class="diagnostics-label">Diagnostics &amp; recent logs</span>
-            <span id="diagPreview" class="diagnostics-preview"></span>
-          </summary>
-          <div class="diagnostics-body">
-            <dl class="meta-grid">
-              <div class="meta-cell">
-                <dt>Desired</dt>
-                <dd id="desired">—</dd>
-              </div>
-              <div class="meta-cell">
-                <dt>Process ID</dt>
-                <dd id="pid" class="mono">—</dd>
-              </div>
-              <div class="meta-cell">
-                <dt>Backend port</dt>
-                <dd id="backendPort" class="mono">—</dd>
-              </div>
-              <div class="meta-cell">
-                <dt>Memory</dt>
-                <dd id="memory" class="mono">—</dd>
-              </div>
-              <div class="meta-cell meta-wide">
-                <dt>Retry</dt>
-                <dd id="retry" class="mono">—</dd>
-              </div>
-            </dl>
-
-            <div class="log-panel">
-              <div class="log-head">
-                <h3>Recent log lines</h3>
-                <span class="log-caption">Credentials redacted</span>
-              </div>
-              <pre id="logs" class="log-output" tabindex="0">Waiting for logs…</pre>
-            </div>
-          </div>
-        </details>
       </section>
-    </div>
-  </main>
+
+      <div class="content">
+        <section id="signin" class="card signin" hidden aria-labelledby="signinTitle">
+          <header class="card-head">
+            <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-lock"/></svg></span>
+            <div class="card-id">
+              <h3 id="signinTitle">Get a fresh launch link</h3>
+              <p>Each link works once and expires after 60 seconds</p>
+            </div>
+          </header>
+          <ol class="steps">
+            <li>
+              <p>On the computer that runs this Hub, open a terminal and run</p>
+              <div class="command">
+                <code id="signinCmd">oh-my-bbff-hub open</code>
+                <button id="copyCmd" class="button button-small" type="button">Copy</button>
+              </div>
+            </li>
+            <li><p>Open the link it prints in this browser. It keeps you signed in for 8 hours.</p></li>
+          </ol>
+        </section>
+
+        <section id="processes" class="section" hidden aria-labelledby="processesTitle">
+          <header class="section-head">
+            <h2 id="processesTitle">Processes</h2>
+            <span class="section-rule" aria-hidden="true"></span>
+            <span id="processCount" class="section-count"></span>
+          </header>
+          <div id="units" class="units"></div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="colophon">
+      <p>The Hub keeps DeepSeek Harness running on this machine, and stays reachable when it is down.</p>
+    </footer>
+  </div>
+
+  <template id="pipTemplate">
+    <li><a class="pip"><svg viewBox="0 0 24 24" aria-hidden="true"><use/></svg><span class="sr-only"></span></a></li>
+  </template>
+
+  <template id="unitTemplate">
+    <article class="card unit" data-status="UNKNOWN" data-tone="stopped">
+      <header class="card-head">
+        <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use data-ref="glyph" href="#g-stopped"/></svg></span>
+        <div class="card-id">
+          <h3 data-ref="name"></h3>
+          <p class="unit-line" data-ref="line"></p>
+        </div>
+        <p class="state"><span class="sr-only">Status: </span><span data-ref="status">—</span></p>
+      </header>
+
+      <div class="unit-error" data-ref="error" role="alert" hidden>
+        <span class="unit-error-label" data-ref="errorLabel">Last error</span>
+        <p data-ref="errorText"></p>
+      </div>
+
+      <p class="unit-flash" data-ref="flash" role="alert" hidden></p>
+
+      <div class="actions">
+        <button class="button action-open" type="button" data-action="open" data-ref="open" disabled>
+          <span>Open</span>
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><use href="#g-open"/></svg>
+        </button>
+        <button class="button action-start" type="button" data-action="start" data-ref="start" disabled>Start</button>
+        <button class="button action-restart" type="button" data-action="restart" data-ref="restart" disabled>Restart</button>
+        <button class="button action-stop" type="button" data-action="stop" data-ref="stop" disabled>Stop</button>
+      </div>
+
+      <details class="more" data-ref="more">
+        <summary>
+          <span class="more-label">Details and logs</span>
+          <span class="more-preview" data-ref="preview"></span>
+        </summary>
+        <div class="more-body">
+          <dl class="facts">
+            <div><dt>Desired state</dt><dd data-ref="desired">—</dd></div>
+            <div><dt>Process ID</dt><dd data-ref="pid">—</dd></div>
+            <div><dt>Port</dt><dd data-ref="port">—</dd></div>
+            <div><dt>Memory</dt><dd data-ref="memory">—</dd></div>
+            <div><dt>Next retry</dt><dd data-ref="retry">—</dd></div>
+          </dl>
+          <div class="logs">
+            <p class="logs-head"><span>Recent log lines</span><span>Credentials redacted</span></p>
+            <pre class="logs-body" data-ref="logs" tabindex="0">Loading logs…</pre>
+          </div>
+        </div>
+      </details>
+    </article>
+  </template>
 </body>
 </html>
