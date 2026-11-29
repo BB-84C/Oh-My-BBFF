@@ -74,7 +74,7 @@ function unitFor(profile){
 function paintUnit(row){
   const {root,ref}=unitFor(row.profile), [tone,glyph]=kind(row.status), status=row.status??'UNKNOWN';
   const locked=!online||pending.has(row.profile)||!!row.operation;
-  root.dataset.status=status;root.dataset.tone=tone;root.toggleAttribute('data-stale',!online);
+  root.dataset.status=status;root.dataset.tone=tone;root.toggleAttribute('data-stale',!online);root.toggleAttribute('data-alert',!!row.memory?.alert);
   ref.glyph.setAttribute('href',`#g-${glyph}`);
   ref.status.textContent=status;
   ref.line.textContent=lineFor(row);

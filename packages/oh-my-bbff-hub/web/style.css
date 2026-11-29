@@ -627,6 +627,10 @@ ul {
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
+.unit[data-alert] .unit-line {
+  font-weight: 500;
+  color: var(--hub-warning);
+}
 
 .state {
   flex: none;
