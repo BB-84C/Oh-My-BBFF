@@ -1038,6 +1038,50 @@ window.__ModuleLoader__.load({
     function uiCardLayoutId(card) {
       return uiModuleIdOf(card) + '/' + card.id
     }
+    const CARD_BADGE_TONES = ['default', 'info', 'success', 'warning', 'danger']
+    const CARD_BADGE_MAX = 24
+    /** A header badge is one short text or a finite number; anything else means "no badge". */
+    function cardBadgeOf(value, options) {
+      const text = typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '') : typeof value === 'string' ? value.trim() : ''
+      if (!text) return null
+      const title = options && typeof options.title === 'string' ? options.title.trim() : ''
+      return {
+        text: text.length > CARD_BADGE_MAX ? text.slice(0, CARD_BADGE_MAX - 1) + '…' : text,
+        tone: options && CARD_BADGE_TONES.includes(options.tone) ? options.tone : 'default',
+        title: title.length > 200 ? title.slice(0, 199) + '…' : title,
+      }
+    }
+    /**
+     * Root-owned chrome for one registered card: the head with the collapse title, the
+     * module component as the body. The component may report a header badge through
+     * `props.setBadge(value, { tone, title })`; a card that never calls it has the same
+     * header as before. The badge belongs to the definition that reported it, so a
+     * re-registered card starts without one.
+     */
+    function ModuleCard(props) {
+      const entry = props.entry, definition = entry.definition
+      const [badge, setBadge] = React.useState(null)
+      const owner = React.useRef(null)
+      owner.current = definition
+      const last = React.useRef(null)
+      const report = React.useRef(null)
+      // One stable function per card, safe to call from an effect on every poll: the
+      // header re-renders only when the reported badge actually changes.
+      if (!report.current) report.current = (value, options) => {
+        const next = cardBadgeOf(value, options), from = owner.current, previous = last.current
+        if (next ? previous && previous.owner === from && previous.text === next.text && previous.tone === next.tone && previous.title === next.title : !previous) return
+        last.current = next ? { ...next, owner: from } : null
+        setBadge(last.current)
+      }
+      const moduleId = entry.moduleId || uiModuleIdOf(definition), kit = kitFor(moduleId)
+      const shown = badge && badge.owner === definition ? badge : null
+      return h('div', { className: 'gb-card' },
+        h('div', { className: 'gb-card-head' },
+          h('div', { className: 'gb-card-title' }, props.title),
+          shown ? h('span', { className: 'gb-badge', 'data-card-badge': entry.id, 'data-tone': shown.tone, title: shown.title || undefined }, shown.text) : null),
+        h('div', { className: 'gb-card-body' },
+          h(definition.component, { moduleId, sessionId: props.sessionId, kit, t: kit.t, setBadge: report.current })))
+    }
     function cardPreference(entry) {
       const fallback = ROOT_SETTINGS && ROOT_SETTINGS.cardPreferenceDefaults || {}
       const declared = entry.kind === 'core' ? ROOT_SETTINGS && ROOT_SETTINGS.cardDefaults && ROOT_SETTINGS.cardDefaults[entry.id] || {} : entry.definition || {}
@@ -3127,11 +3171,7 @@ window.__ModuleLoader__.load({
       // the same code paths as the core cards.
       for (const entry of catalog) {
         if (entry.kind !== 'module' || !entry.definition) continue
-        cardElements[entry.id] = h('div', { className: 'gb-card' },
-          h('div', { className: 'gb-card-head' },
-            h('div', { className: 'gb-card-title' }, titleToggle(entry.id, entry.title || entry.definition.id))),
-          h('div', { className: 'gb-card-body' },
-            h(entry.definition.component, { moduleId: entry.moduleId || uiModuleIdOf(entry.definition), sessionId, kit: kitFor(entry.moduleId || uiModuleIdOf(entry.definition)), t: kitFor(entry.moduleId || uiModuleIdOf(entry.definition)).t })))
+        cardElements[entry.id] = h(ModuleCard, { entry, sessionId, title: titleToggle(entry.id, entry.title || entry.definition.id) })
       }
 
       for (const entry of catalog) if (entry.visible === false) delete cardElements[entry.id]

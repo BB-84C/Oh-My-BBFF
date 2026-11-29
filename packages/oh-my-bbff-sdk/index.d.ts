@@ -430,6 +430,16 @@ export interface BbffCardProps {
   kit: BbffUiKit
   /** Translate in this module's package namespace: `t(key, params)`. */
   t: (key: string, params?: Record<string, unknown>) => string
+  /**
+   * Show one short badge beside the card title in the root-owned header (it stays
+   * visible while the card is collapsed). A finite number or non-empty string shows
+   * it, `null` or an empty string removes it. Stable for the life of the card and a
+   * no-op when unchanged. Absent on roots older than this addition: feature-detect.
+   */
+  setBadge?: (value: string | number | null | undefined, options?: {
+    tone?: 'default' | 'info' | 'success' | 'warning' | 'danger'
+    title?: string
+  }) => void
 }
 
 export interface BbffSettingsProps {

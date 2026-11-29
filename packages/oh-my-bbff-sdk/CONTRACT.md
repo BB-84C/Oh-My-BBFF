@@ -995,7 +995,31 @@ interface BbffCardProps {
   sessionId: string | null          // re-rendered when the active session changes
   kit: BbffUiKit
   t: (key: string, fallback?: string) => string
+  // Optional: older roots do not pass it, so feature-detect before calling.
+  setBadge?: (value: string | number | null, options?: {
+    tone?: 'default' | 'info' | 'success' | 'warning' | 'danger'
+    title?: string                  // tooltip, e.g. "6 pending decisions"
+  }) => void
 }
+```
+
+**Header badge.** The root draws the card header, so a card cannot put anything
+there itself. `props.setBadge(value, options)` asks the root to show one short
+badge beside the title, in the seat the built-in "Team tasks" count uses. It
+stays visible while the card is collapsed. A finite number or a non-empty
+string shows the badge (text longer than 24 characters is clipped); `null`,
+`undefined` or an empty string removes it. `0` is a count and is shown. The
+function is stable for the life of the card and does nothing when the badge is
+unchanged, so it is safe to call from an effect on every poll. A card that never
+calls it renders exactly as before. Remove the badge in the effect cleanup when
+the value belongs to one session:
+
+```js
+React.useEffect(() => {
+  if (typeof props.setBadge !== 'function') return
+  props.setBadge(count, { title: props.t('pendingTitle', { count }) })
+  return () => props.setBadge(null)
+}, [count])
 ```
 
 Registration:
@@ -1023,8 +1047,9 @@ cards fall back to the namespace `module/` and may collide across modules.
 
 Root guarantees (a module must not reimplement them):
 
-- card chrome: title, collapse, bottom resize, max height, drag/dock, N-way
-  split, layout persistence (localStorage), hidden retention;
+- card chrome: title, optional header badge (`props.setBadge`), collapse, bottom
+  resize, max height, drag/dock, N-way split, layout persistence (localStorage),
+  hidden retention;
 - layout ids are namespaced `moduleId/cardId`; `legacyIds` entries are migrated
   once when the card first registers;
 - rendering order: core cards, then registered cards by `order`, then `id`;
