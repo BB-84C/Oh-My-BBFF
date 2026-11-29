@@ -202,8 +202,8 @@ body::before {
 body::after {
   background-image: radial-gradient(circle at 1px 1px, var(--hub-grid-dot) 1px, transparent 1.6px);
   background-size: 24px 24px;
-  -webkit-mask-image: radial-gradient(1100px 640px at 18% 0%, #000 0%, rgba(0, 0, 0, 0.5) 45%, transparent 78%);
-  mask-image: radial-gradient(1100px 640px at 18% 0%, #000 0%, rgba(0, 0, 0, 0.5) 45%, transparent 78%);
+  -webkit-mask-image: radial-gradient(130% 120% at 8% 0%, #000 0%, rgba(0, 0, 0, 0.6) 40%, transparent 100%);
+  mask-image: radial-gradient(130% 120% at 8% 0%, #000 0%, rgba(0, 0, 0, 0.6) 40%, transparent 100%);
 }
 
 h1,
@@ -363,7 +363,7 @@ ul {
   align-content: start;
   align-items: start;
   gap: 48px 64px;
-  padding: clamp(56px, 11vh, 112px) 0 72px;
+  padding: clamp(56px, 15vh, 148px) 0 72px;
 }
 
 .colophon {
@@ -814,7 +814,6 @@ ul {
 @media (hover: hover) {
   .more > summary:hover {
     color: var(--dsw-alias-label-primary);
-    background: var(--dsw-alias-interactive-bg-hover);
   }
 }
 .more-label {
@@ -976,6 +975,46 @@ ul {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ---------- Two columns: a little more air around each card ---------- */
+
+@media (min-width: 961px) {
+  .card {
+    padding: 28px;
+  }
+  .unit::before {
+    left: 32px;
+    right: 32px;
+  }
+  .card-head {
+    gap: 16px;
+  }
+  .lamp {
+    width: 48px;
+    height: 48px;
+  }
+  .card-id h3 {
+    font-size: 20px;
+    line-height: 26px;
+  }
+  .card-id p {
+    font-size: 15px;
+    line-height: 22px;
+  }
+  .actions {
+    margin-top: 22px;
+  }
+  .more {
+    margin: 24px -28px -28px;
+  }
+  .more > summary {
+    min-height: 52px;
+    padding: 0 28px;
+  }
+  .more-body {
+    padding: 4px 28px 28px;
   }
 }
 
