@@ -1257,6 +1257,108 @@ window.__ModuleLoader__.load({
         h(Diagnostics, { kit, tr, value: { parts: data.parts, root: data.rootResolution, doctrine: data.doctrine, effectiveReason: data.effectiveReason, bindingState: data.bindingState, modeState: data.modeState, poll: data.poll, overrides: data.modelOverrides, reportRender: REPORT_RENDER, error: state.error || null } }))
     }
 
+    function DecisionCard(props) {
+      const sessionId = props.kit.useSession()
+      return sessionId ? h(DecisionSession, { ...props, key: sessionId, sessionId }) : null
+    }
+
+    function DecisionSession({ kit, t, sessionId, execute }) {
+      const tr = makeTranslator({ kit, t })
+      const [view, setView] = React.useState(null)
+      const [drafts, setDrafts] = React.useState({})
+      const [feedback, setFeedback] = React.useState(null)
+      const [retryBatch, setRetryBatch] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const mounted = React.useRef(false)
+      const readVersion = React.useRef(0)
+      const runningRead = React.useRef(false)
+      async function refresh(force = false) {
+        if (runningRead.current && !force) return
+        const version = ++readVersion.current
+        runningRead.current = true
+        try {
+          const url = new URL('api/oh-my-bbff-team/decisions', document.baseURI)
+          url.searchParams.set('sessionId', sessionId)
+          const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000) })
+          if (!response.ok) throw new Error('unavailable')
+          const result = await response.json()
+          if (mounted.current && version === readVersion.current) setView(result)
+        } catch {
+          if (mounted.current && version === readVersion.current) setView({ error: 'unavailable' })
+        } finally {
+          if (version === readVersion.current) runningRead.current = false
+        }
+      }
+      React.useEffect(() => { mounted.current = true; refresh(); return () => { mounted.current = false; ++readVersion.current } }, [sessionId])
+      kit.usePoll(refresh, 1800)
+      const fields = (row) => drafts[row.id] || { optionIds: [], custom: '' }
+      const update = (id, answer) => setDrafts(previous => ({ ...previous, [id]: answer }))
+      const errors = ['invalid', 'conflict', 'unavailable', 'full']
+      const rows = view?.pending || []
+      const answers = rows.flatMap(row => {
+        const { optionIds, custom } = fields(row)
+        return optionIds.length || custom.trim() ? [{ id: row.id, optionIds, ...(custom.trim() ? { custom } : {}) }] : []
+      })
+      async function submit() {
+        if (busy || !execute || (!retryBatch && !answers.length)) return
+        const batch = retryBatch || { batchId: globalThis.crypto.randomUUID(), answers }
+        setBusy(true); setRetryBatch(batch); setFeedback(null)
+        try {
+          const reply = await execute(sessionId, '/bbff-decision-submit ' + JSON.stringify(batch), [])
+          if (!mounted.current) return
+          const result = reply?.ok === true ? reply.value?.result : null
+          if (result?.kind !== 'success') {
+            const code = errors.includes(result?.text) ? result.text : 'unavailable'
+            if (code !== 'unavailable') setRetryBatch(null)
+            setFeedback('decision.error.' + code)
+          } else {
+            const ids = new Set(batch.answers.map(answer => answer.id))
+            setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))))
+            setRetryBatch(null); setFeedback('decision.saved')
+          }
+        } catch {
+          if (mounted.current) setFeedback('decision.error.unavailable')
+        } finally {
+          if (mounted.current) { await refresh(true); if (mounted.current) setBusy(false) }
+        }
+      }
+      if (!view) return h(kit.Spinner, { label: tr('loading') })
+      if (view.error && !retryBatch) return h(kit.ErrorText, { role: 'alert' }, tr('decision.error.unavailable'))
+      if (!view.available && !retryBatch) return h(kit.Empty, null, tr('decision.leadOnly'))
+      const locked = busy || !!retryBatch
+      const stack = { display: 'grid', gap: 6, minWidth: 0, overflowWrap: 'anywhere' }
+      const panel = { ...stack, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, margin: 0, padding: 8 }
+      return h('div', { 'data-decision-inbox': '', style: { ...stack, gap: 9 } },
+        h('strong', { 'data-decision-pending': rows.length, 'aria-live': 'polite' }, tr('decision.reminder', { count: rows.length })),
+        !rows.length && !retryBatch ? h(kit.Empty, null, tr('decision.empty')) : null,
+        rows.map(row => {
+          const draft = fields(row)
+          const multi = row.kind === 'multi'
+          return h('fieldset', { key: row.id, 'data-decision-id': row.id, disabled: locked, style: panel },
+            h('legend', { style: { fontWeight: 600, maxWidth: '95%' } }, row.title),
+            h('details', null, h('summary', null, tr('decision.reference')), markdownBlocks(row.referenceMarkdown, h)),
+            row.options.length ? h(kit.Hint, null, tr(multi ? 'decision.multi' : 'decision.single')) : null,
+            row.options.map(option => h('label', { key: option.id, style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
+              h('input', { type: multi ? 'checkbox' : 'radio', name: row.id, checked: draft.optionIds.includes(option.id), onChange: event => {
+                const checked = event.currentTarget.checked
+                const optionIds = multi ? (checked ? [...draft.optionIds, option.id] : draft.optionIds.filter(id => id !== option.id)) : [option.id]
+                update(row.id, { optionIds, custom: multi ? draft.custom : '' })
+              } }),
+              h('span', null, option.label, option.recommended ? h(kit.Badge, { tone: 'info' }, tr('decision.recommended')) : null,
+                option.description ? h(kit.Hint, null, option.description) : null))),
+            row.allowCustom ? h('label', { style: stack }, tr('decision.custom'), h('textarea', { className: 'gb-textarea', rows: 2, maxLength: 4000, value: draft.custom, style: { width: '100%', boxSizing: 'border-box' }, onChange: event => {
+              const custom = event.currentTarget.value
+              update(row.id, { optionIds: !multi && custom.trim() ? [] : draft.optionIds, custom })
+            } })) : null)
+        }),
+        rows.length || retryBatch ? h(kit.Button, { variant: 'primary', disabled: busy || !execute || (!retryBatch && !answers.length), onClick: submit }, busy ? tr('decision.submitting') : tr('decision.submit', { count: (retryBatch?.answers || answers).length })) : null,
+        feedback ? h('div', { role: 'status', 'data-decision-feedback': feedback }, tr(feedback)) : null,
+        view.answered?.length ? h('details', null, h('summary', { 'data-decision-answered': view.answered.length }, tr('decision.answered', { count: view.answered.length })),
+          view.answered.map(row => h('div', { key: row.id, style: panel }, h('strong', null, row.title),
+            h('div', null, [...row.answer.optionIds.map(id => row.options.find(option => option.id === id)?.label || id), row.answer.custom].filter(Boolean).join(' · ')),
+            row.delivery && row.delivery !== 'admitted' ? h(kit.Hint, null, tr('decision.delivery.' + row.delivery)) : null))) : null)
+    }
+
     function withKit(component, kit) {
       return function RegisteredComponent(props) {
         const merged = { ...(props || {}) }
@@ -1286,6 +1388,13 @@ window.__ModuleLoader__.load({
             if (typeof scope.effect === 'function') scope.effect(registerCard, 'oh-my-bbff-team: card team')
             else registerCard()
           } catch {}
+          scope.inject(['remote', 'remote.commands'], (commandsScope) => {
+            const registerDecision = () => ui.registerCard({
+              id: 'decision-inbox', moduleId: 'team', title: ui.msg('decision.card'), order: 13, defaultHeight: 360,
+              component: withKit(props => h(DecisionCard, { ...props, execute: (...args) => commandsScope.remote.commands.execute(...args) }), ui.kit),
+            })
+            commandsScope.effect(registerDecision, 'oh-my-bbff-team: decision inbox card')
+          })
           const register = () => ui.registerSettingsSection({
             moduleId: 'team',
             id: 'team',
