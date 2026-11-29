@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import {once} from 'node:events';
+const {createGate,listenPublic}=await import('../lib/remote/gate.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e;});
+const listen=async server=>{server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port;};
+async function setup(t,{secure=false}={}){
+  let count=0,exchange=0;let revoke;
+  const upstream=http.createServer((req,res)=>{count++;if(req.url==='/'){if(!req.headers.cookie?.includes('dsh-auth-test=')){res.writeHead(401);res.end();return;}res.end('native shell');return;}if(req.url==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: ready\n\n');return;}res.end(JSON.stringify({host:req.headers.host, origin:req.headers.origin,cookie:req.headers.cookie,authorization:req.headers.authorization,leak:req.headers['x-hop'],xfp:req.headers['x-forwarded-proto']}));});
+  const upstreamSockets=new Set();upstream.on('connection',s=>{upstreamSockets.add(s);s.once('close',()=>upstreamSockets.delete(s));});
+  upstream.on('upgrade',(_req,socket)=>{count++;socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');});
+  const backendPort=await listen(upstream);t.after(()=>{for(const s of upstreamSockets)s.destroy();upstream.close();});
+  let port;const devices={cookieName:'gate',authenticate:async h=>h?.includes('gate=valid')?{id:'device'}:null,onRevoke:fn=>{revoke=fn;return()=>{};},pair:async code=>code==='123456'?{sid:'valid'}:null,cookie:(_,s)=>`gate=valid; HttpOnly; Path=/${s?'; Secure':''}`};
+  const gate=createGate({endpoint:()=>({authority:`127.0.0.1:${port}`,scheme:secure?'https':'http'}),devices,target:async()=>({port:backendPort,generation:'g1'}),exchange:async()=>{exchange++;return 'dsh-auth-test=abc; Path=/; HttpOnly';}});
+  port=await listen(gate.server);t.after(()=>gate.close());
+  const origin=`${secure?'https':'http'}://127.0.0.1:${port}`;
+  const req=(path,headers={},method='GET',body)=>new Promise((resolve,reject)=>{const r=http.request({host:'127.0.0.1',port,path,method,headers},res=>{let data='';res.on('data',x=>data+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,data}));});r.on('error',reject);r.end(body);});
+  return {port,origin,req,revoke:()=>revoke('device'),count:()=>count,exchange:()=>exchange};
+}
+test('gate rejects foreign Host, Origin and scheme before touching upstream, strips hop and gate headers',async t=>{
+  const g=await setup(t,{secure:true});const Cookie='gate=valid; dsh-auth-test=abc';
+  assert.equal((await g.req('/api',{Host:'wrong.invalid',Cookie})).status,403);
+  assert.equal((await g.req('/api',{Origin:g.origin.replace('https','http'),Cookie,'X-Forwarded-Proto':'https'})).status,403);
+  assert.equal((await g.req('/api',{Origin:'https://misfit.invalid',Cookie})).status,403);
+  assert.equal((await g.req('/api')).status,401);assert.equal(g.count(),0);
+  const res=await g.req('/api',{Origin:g.origin,Cookie,Connection:'x-hop','X-Hop':'bad',Authorization:'Bearer gate-secret','X-Forwarded-Proto':'https'});
+  assert.equal(res.status,200);assert.deepEqual(JSON.parse(res.data),{host:`127.0.0.1:${g.port}`,origin:g.origin,cookie:'dsh-auth-test=abc'});
+});
+test('top-level native 401 exchanges once, HTTPS cookie is Secure, blocked cookies terminate rather than loop',async t=>{
+  const g=await setup(t,{secure:true});const headers={Cookie:'gate=valid',Accept:'text/html'};
+  const start=await g.req('/',headers);assert.equal(start.status,303);assert.match(start.headers.location,/^\/_bbff\/launch\//);
+  const redeem=await g.req(start.headers.location,headers);assert.equal(redeem.status,303);assert.match(redeem.headers.location,/^\/\?_bbff_tried=/);assert.match(redeem.headers['set-cookie'][0],/Secure/);
+  assert.equal((await g.req(redeem.headers.location,headers)).status,401);
+  assert.equal((await g.req(start.headers.location,headers)).status,401);assert.equal(g.exchange(),1);
+  const ok=await g.req(redeem.headers.location,{...headers,Cookie:headers.Cookie+'; dsh-auth-test=abc'});assert.equal(ok.data,'native shell');
+  assert.equal((await g.req('/?token=pretend',headers)).status,400);
+});
+test('revocation closes live SSE and websocket without closing unrelated clients',async t=>{
+  const g=await setup(t);
+  const s=net.connect(g.port,'127.0.0.1');t.after(()=>s.destroy());await once(s,'connect');
+  s.write(`GET /socket HTTP/1.1\r\nHost: 127.0.0.1:${g.port}\r\nOrigin: ${g.origin}\r\nCookie: gate=valid\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
+  const [first]=await once(s,'data');assert.match(String(first),/^HTTP\/1.1 101/);
+  const req=http.get(`http://127.0.0.1:${g.port}/events`,{headers:{Cookie:'gate=valid'}});t.after(()=>req.destroy());const [res]=await once(req,'response');const [event]=await once(res,'data');assert.match(String(event),/data: ready/);
+  const wsClosed=once(s,'close'), sseClosed=new Promise(resolve=>res.once('close',resolve));res.on('error',e=>assert.equal(e.code,'ECONNRESET'));g.revoke();await Promise.all([wsClosed,sseClosed]);
+});
+test('occupied fixed port is refused and excluded ports are never tried',async t=>{
+  const blocker=http.createServer(), occupied=await listen(blocker);t.after(()=>blocker.close());
+  for(const port of [3079,3080,3081])await assert.rejects(listenPublic(http.createServer(),port,[]),/reserved/i);
+  await assert.rejects(listenPublic(http.createServer(),occupied,[]),{code:'EADDRINUSE'});
+});

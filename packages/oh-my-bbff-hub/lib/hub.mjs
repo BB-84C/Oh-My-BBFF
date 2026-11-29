@@ -9,6 +9,8 @@ import {openAuth} from './auth.mjs';
 import {makeHttpServer} from './http.mjs';
 import {serviceReceipt,validServiceId} from './service.mjs';
 import {writeFileAtomic} from './atomic.mjs';
+import {openDevices} from './remote/devices.mjs';
+import {createGate,listenPublic} from './remote/gate.mjs';
 
 export async function readSettings(home=resolveDshHome()){
   const paths=hubPaths(home);
@@ -21,25 +23,26 @@ export async function createOpenUrl(home=resolveDshHome()){
   const auth=await openAuth(hubPaths(home),authority,{initialize:false});
   return `http://${authority}/?token=${await auth.mint()}`;
 }
-export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,...options}={}){
+export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,...options}={}){
   if(!isPort(port)||[3080,3081].includes(port))throw Error('Invalid Hub port');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
-  let paths,store,auth,supervisor,ops;
+  let paths,store,auth,supervisor,ops,devices,gate,gatePort;
+  const ready=()=>{const r=store?.snapshot().instances.web;return r?.launch&&r.process&&supervisor?.view().status==='READY'&&!supervisor.isActionPending()?r:null;};
   const api=makeHttpServer({port:()=>port,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
+    devices:()=>devices,remote:()=>({modeStates:{tailscale:'disabled',relay:'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[]},restartRequired:false,lastError:null}),
     openInstance:async generation=>{
-      const r=store?.snapshot().instances.web;
-      if(!r?.launch||!r.process||supervisor?.view().status!=='READY'||supervisor.isActionPending())return null;
+      const r=ready();if(!r)return null;
       if(generation===undefined)return {generation:r.launch.generation};
       if(r.launch.generation!==generation)return null;
-      const result=await ops.openNative(r);
-      return (!supervisor.isActionPending()&&store.snapshot().instances.web.launch?.generation===generation)?result:null;
+      const result=gatePort?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(await devices.localGrant())}:await ops.openNative(r);
+      return ready()?.launch.generation===generation?result:null;
     },
     ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
   api.listen({port,host:'127.0.0.1',exclusive:true});
   await once(api,'listening'); // singleton acquired before any directory write
   let timer;
   let closing;
-  const close=()=>closing??=(async()=>{clearInterval(timer);const drain=supervisor?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);const drain=supervisor?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;})();
   try{
     const requested=hubPaths(home);
     let actualHome;
@@ -47,14 +50,34 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     paths=hubPaths(actualHome);
     store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p)});
     auth=await openAuth(paths,`127.0.0.1:${port}`);
+    devices=await openDevices(paths);
     ops=createLaunchOps({paths,hubPort:port,adapter,...options});
-    supervisor=makeSupervisor({store,ops,memoryLimit:options.memoryLimit});
+    const saved=store.snapshot().instances.web;
+    if(saved.publicPort!==null&&publicPort!==undefined&&publicPort!=='auto'&&publicPort!==saved.publicPort)throw Error('Public port is already assigned for this profile');
+    const requestedPublic=saved.publicPort??publicPort;
+    if(requestedPublic!==undefined){
+      let checked;
+      gate=createGate({devices,onError,endpoint:()=>({authority:`127.0.0.1:${gatePort}`,scheme:'http'}),
+        target:async()=>{
+          const r=ready();if(!r)return null;
+          const gen=r.launch.generation;
+          if(checked?.gen!==gen||Date.now()-checked.time>=1000){
+            checked={gen,time:Date.now(),promise:adapter.listener(r.backendPort).then(pid=>pid===r.process.pid)};
+          }
+          return await checked.promise&&ready()?.launch.generation===gen?{port:r.backendPort,generation:gen}:null;
+        },
+        exchange:(up,authority)=>{const r=ready();return r?.launch.generation===up.generation?ops.exchangeAt(r,authority):null;}});
+      gatePort=await listenPublic(gate.server,requestedPublic,[port,saved.backendPort]);
+      if(saved.publicPort===null)await store.update(r=>{if(r.publicPort!==null)throw Error('Public port assigned concurrently');r.publicPort=gatePort;});
+    }
+    const watched={...ops,async terminate(identity){gate?.dropOld(null);return ops.terminate(identity);}};
+    supervisor=makeSupervisor({store,ops:watched,memoryLimit:options.memoryLimit});
     if(serviceId){
       const id=await adapter.inspect(process.pid);
       if(!id||id.pid!==process.pid||!id.creationKey||!id.sessionId||!id.ownerId||!id.commandLine||!id.executable)throw Error('Cannot attest Hub service process');
       await writeFileAtomic(serviceReceipt(paths),JSON.stringify({serviceId,port,id})+'\n');
     }
-    const tick=()=>supervisor.tick().catch(onError);
+    const tick=()=>supervisor.tick().then(()=>gate?.dropOld(ready()?.launch.generation)).catch(onError);
     timer=setInterval(tick,5000);timer.unref();void tick();
     return {port,paths,supervisor,close,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}

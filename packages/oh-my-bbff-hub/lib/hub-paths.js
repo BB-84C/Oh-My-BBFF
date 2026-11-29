@@ -24,5 +24,5 @@ export function hubPaths(home, profile = PROFILE) {
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) throw new Error('Invalid launch generation');
     return Object.freeze({ log: join(logs, `${profile}-${id}.log`), overlay: join(overlays, `${profile}-${id}.patch.yml`), receipt: join(run, `${profile}-${id}.json`) });
   };
-  return Object.freeze({ home, root, profile, profileDir: join(home, 'profiles', profile), logs, overlays, run, auth, runtime, cwd, state: join(root,'state.json'), authKey: join(auth,'signing.key'), pendingTokens: join(auth,'launch-tokens.json'), generation, directories: Object.freeze([root, logs, overlays, run, auth, runtime, cwd]) });
+  return Object.freeze({ home, root, profile, profileDir: join(home, 'profiles', profile), logs, overlays, run, auth, runtime, cwd, state: join(root,'state.json'), authKey: join(auth,'signing.key'), pendingTokens: join(auth,'launch-tokens.json'), deviceState: join(auth,'devices.json'), generation, directories: Object.freeze([root, logs, overlays, run, auth, runtime, cwd]) });
 }

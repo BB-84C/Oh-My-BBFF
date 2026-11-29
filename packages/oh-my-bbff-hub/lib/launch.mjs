@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
+import { get as httpGet } from 'node:http';
 import { createHash } from 'node:crypto';
 import { realpath, lstat, open, readFile, writeFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +11,7 @@ import { BACKEND_RESERVED_PORTS } from './hub-paths.js';
 import { sameIdentity } from './windows.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
+const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
 export const redactLog=text=>text.replace(/([?&]token=)[^&\s"']+/gi,'$1[redacted]').replace(/(\b(?:authorization\s*:\s*bearer|api[_ -]?key|auth[_ -]?token)\s*[:=]?\s+)[^\s"']+/gi,'$1[redacted]');
 export function parseLaunchToken(text,port){
   for(const m of text.matchAll(/(?:^|\n)\s*dsh web:\s*(http:\/\/\S*)/g)){
@@ -123,6 +125,16 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const text=r.status===200?await r.text():(await r.body?.cancel(),'');
       if(r.status===401)canaryCookie=null;
       return {...sample,healthy:r.status===200&&text.includes('DeepSeek Harness')};
+    },
+    async exchangeAt(row,authority){
+      const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
+      if(!token||await adapter.listener(row.backendPort)!==row.process?.pid)return null;
+      return new Promise((resolve,reject)=>{
+        const req=httpGet({hostname:'127.0.0.1',port:row.backendPort,path:'/?token='+token,headers:{Host:authority},signal:AbortSignal.timeout(2500)},res=>{
+          res.resume();const cookies=res.headers['set-cookie']??[], cookie=cookies[0];
+          resolve(res.statusCode===303&&res.headers.location==='./'&&cookies.length===1&&validNativeCookie(cookie)?cookie:null);
+        });req.on('error',()=>reject(Error('Native sign-in request failed')));
+      });
     },
     async openNative(row){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);

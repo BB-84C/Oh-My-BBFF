@@ -8,13 +8,13 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devices,remote,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
     const authority=`127.0.0.1:${port()}`, origin=`http://${authority}`;
     const method=req.method;
-    if(req.headers.host!==authority||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(method==='POST'&&req.headers.origin!==origin))return send(res,403,{code:'ORIGIN'});
+    if(req.headers.host!==authority||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(['POST','DELETE'].includes(method)&&req.headers.origin!==origin))return send(res,403,{code:'ORIGIN'});
     if(!req.url?.startsWith('/')||req.url.startsWith('//'))return send(res,400,{code:'BAD_REQUEST'});
     const u=new URL(req.url,origin), path=u.pathname;
     try{
@@ -28,6 +28,18 @@ export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,revis
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
       if(!auth()?.authenticated(req.headers.cookie))return send(res,401,{code:'LOGIN_REQUIRED'});
+      const store=devices?.(), routes=remote?.();
+      if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
+      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,routes);
+      if(store&&method==='POST'&&path==='/api/v1/devices/pairings'){
+        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'EXPECTED_JSON'});
+        let input;try{input=await readBody(req);}catch{return send(res,400,{code:'INVALID_BODY'});}
+        try{return send(res,201,{...await store.issue(input),destinations:routes.web.publicUrl?[routes.web.publicUrl+'/_bbff/pair']:[]});}
+        catch(e){if(e.code==='BAD_PAIRING'||e.code==='PAIRING_LIMIT')return send(res,e.code==='BAD_PAIRING'?400:409,{code:e.code});throw e;}
+      }
+      const pending=path.match(/^\/api\/v1\/devices\/pairings\/([\da-f-]{36})$/), revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
+      if(store&&method==='DELETE'&&pending)return await store.cancel(pending[1])?send(res,204):send(res,404,{code:'NOT_FOUND'});
+      if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
       if(method==='POST'&&path==='/api/v1/hub/shutdown'){
         if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
         send(res,202,{status:'draining'});void drain().catch(onError);return;

@@ -15,9 +15,9 @@ export async function main(argv=process.argv.slice(2)){
   if(command==='service-home'&&args.length===0){console.log(JSON.stringify(resolveDshHome()));return;}
   if(command==='service-control'&&args.length===3){console.log(JSON.stringify(await controlService(args[0],args[1],qty(args[2],'port'))));return;}
   if(command!=='serve')throw Error('Unknown command; use --help');
-  const {values}=parseArgs({args,options:{port:{type:'string'},'dsh-entry':{type:'string'},'dsh-node':{type:'string'},'heap-mib':{type:'string'},'memory-alert-mib':{type:'string'},'trusted-host':{type:'string',multiple:true},'service-id':{type:'string'}}});
+  const {values}=parseArgs({args,options:{port:{type:'string'},'dsh-entry':{type:'string'},'dsh-node':{type:'string'},'heap-mib':{type:'string'},'memory-alert-mib':{type:'string'},'trusted-host':{type:'string',multiple:true},'public-port':{type:'string'},'service-id':{type:'string'}}});
   const opt=(k)=>values[k]===undefined?undefined:qty(values[k],k);
-  const hub=await serveHub({port:opt('port'),entry:values['dsh-entry'],dshNode:values['dsh-node'],heapMiB:opt('heap-mib'),memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
+  const hub=await serveHub({port:opt('port'),publicPort:values['public-port']==='auto'?'auto':opt('public-port'),entry:values['dsh-entry'],dshNode:values['dsh-node'],heapMiB:opt('heap-mib'),memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
   process.once('SIGINT',()=>void hub.close());process.once('SIGTERM',()=>void hub.close());
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }
