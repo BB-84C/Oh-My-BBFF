@@ -10,6 +10,8 @@ const clock=date=>date.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',s
 const mib=row=>row.memory?.rss==null?null:`${Math.round(row.memory.rss/1048576).toLocaleString('en-US')} MiB`;
 const attempts=row=>{const n=row.retry?.consecutiveFailures??0;return n?`${n} failed ${n===1?'attempt':'attempts'}`:'';};
 const names=list=>list.map(row=>row.profile).join(', ');
+// Write only on change: the verdict and the error box are live regions, and a rewrite is re-announced.
+const put=(el,text)=>{if(el.textContent!==text)el.textContent=text;};
 function secondsUntil(stamp){
   const at=Date.parse(stamp??'');
   return Number.isNaN(at)?null:Math.max(0,Math.ceil((at-Date.now()-skew)/1000));
@@ -75,23 +77,23 @@ function paintUnit(row){
   const {root,ref}=unitFor(row.profile), [tone,glyph]=kind(row.status), status=row.status??'UNKNOWN';
   const locked=!online||pending.has(row.profile)||!!row.operation;
   root.dataset.status=status;root.dataset.tone=tone;root.toggleAttribute('data-stale',!online);root.toggleAttribute('data-alert',!!row.memory?.alert);
-  ref.glyph.setAttribute('href',`#g-${glyph}`);
-  ref.status.textContent=status;
-  ref.line.textContent=lineFor(row);
+  if(ref.glyph.getAttribute('href')!==`#g-${glyph}`)ref.glyph.setAttribute('href',`#g-${glyph}`);
+  put(ref.status,status);
+  put(ref.line,lineFor(row));
   ref.error.hidden=!row.lastError;
-  ref.errorLabel.textContent=status==='READY'?'Earlier error':'Last error';
-  ref.errorText.textContent=row.lastError??'';
+  put(ref.errorLabel,status==='READY'?'Earlier error':'Last error');
+  put(ref.errorText,row.lastError??'');
   ref.open.disabled=locked||status!=='READY';
   ref.start.disabled=locked||['STARTING','READY','UNHEALTHY'].includes(status);
   ref.restart.disabled=locked||status==='STOPPED';
   ref.stop.disabled=locked||status==='STOPPED';
-  ref.desired.textContent=row.desired??'—';
-  ref.pid.textContent=row.pid??'—';
-  ref.port.textContent=row.backendPort??'—';
-  ref.memory.textContent=(mib(row)??'—')+(row.memory?.alert?' · above alert threshold':'');
+  put(ref.desired,String(row.desired??'—'));
+  put(ref.pid,String(row.pid??'—'));
+  put(ref.port,String(row.backendPort??'—'));
+  put(ref.memory,(mib(row)??'—')+(row.memory?.alert?' · above alert threshold':''));
   const next=Date.parse(row.retry?.nextAttemptAtUtc??'');
-  ref.retry.textContent=row.retry?.latched?'Paused':Number.isNaN(next)?'—':clock(new Date(next));
-  ref.preview.textContent=row.pid==null?'':`PID ${row.pid}${row.backendPort==null?'':` · port ${row.backendPort}`}`;
+  put(ref.retry,row.retry?.latched?'Paused':Number.isNaN(next)?'—':clock(new Date(next)));
+  put(ref.preview,row.pid==null?'':`PID ${row.pid}${row.backendPort==null?'':` · port ${row.backendPort}`}`);
 }
 
 function paintPips(){
@@ -113,20 +115,20 @@ function paint(){
   for(const row of rows)paintUnit(row);
   const answer=verdict();
   app.dataset.tone=answer.tone;
-  $('verdictText').textContent=answer.title;
-  $('verdictStop').textContent=answer.stop??'.';
-  $('lede').textContent=answer.lede;
+  put($('verdictText'),answer.title);
+  put($('verdictStop'),answer.stop??'.');
+  put($('lede'),answer.lede);
   document.title=`${answer.title} · Oh-My-BBFF Hub`;
   $('signin').hidden=view!=='signin';
   $('processes').hidden=!listed;
   $('tally').hidden=!listed;
   if(listed){
     const up=rows.filter(row=>row.status==='READY').length;
-    $('tallyText').textContent=`${up} of ${rows.length} up`;
-    $('processCount').textContent=String(rows.length);
+    put($('tallyText'),`${up} of ${rows.length} up`);
+    put($('processCount'),String(rows.length));
     paintPips();
   }
-  $('notice').textContent=view==='live'?'Live':view==='signin'?'Locked':view==='offline'?'Offline':'Connecting…';
+  put($('notice'),view==='live'?'Live':view==='signin'?'Locked':view==='offline'?'Offline':'Connecting…');
 }
 
 function show(view){app.dataset.view=view;paint();}
@@ -146,7 +148,7 @@ async function loadLogs(profile){
     const response=await fetch(`./api/v1/instances/${encodeURIComponent(profile)}/logs`,{signal:AbortSignal.timeout(3500),cache:'no-store'});
     if(!response.ok)return;
     const body=await response.json();
-    unit.ref.logs.textContent=body.lines.length?body.lines.join('\n'):'No launch logs yet.';
+    put(unit.ref.logs,body.lines.length?body.lines.join('\n'):'No launch logs yet.');
   }catch{}
 }
 
