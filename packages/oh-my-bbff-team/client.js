@@ -1373,9 +1373,29 @@ window.__ModuleLoader__.load({
       return h('textarea', { ref, className: 'bbff-dc-text', rows: block ? 2 : 1, maxLength: 4000, value, placeholder, 'aria-label': label, disabled, onChange: event => onChange(event.currentTarget.value) })
     }
 
+    const DECISION_POLL_MS = 1800
+    function decisionReadState(previous, view, now) {
+      if (view !== null) return { view, phase: 'ready', failures: 0, retryAt: 0 }
+      const failures = previous.failures + 1
+      const delay = Math.min(15000, DECISION_POLL_MS * 2 ** Math.min(failures, 4))
+      return { view: previous.view, phase: failures >= 3 ? 'unavailable' : 'reconnecting', failures, retryAt: now + delay }
+    }
+
+    function decodeDecisionView(value) {
+      const item = row => typeof row?.id === 'string' && typeof row.title === 'string' && Array.isArray(row.options)
+      if (!value || value.error || (value.available !== false && (value.available !== true ||
+        !Array.isArray(value.pending) || !value.pending.every(item) ||
+        !Array.isArray(value.answered) || !value.answered.every(row => item(row) && Array.isArray(row.answer?.optionIds))))) {
+        throw new Error('unavailable')
+      }
+      return value
+    }
+
     function DecisionSession({ kit, t, sessionId, execute, setBadge }) {
       const tr = makeTranslator({ kit, t })
-      const [view, setView] = React.useState(null)
+      const [read, setRead] = React.useState({ view: null, phase: 'loading', failures: 0, retryAt: 0 })
+      const latestRead = React.useRef(read)
+      const { view, phase } = read
       const [drafts, setDrafts] = React.useState({})
       const [feedback, setFeedback] = React.useState(null)
       const [retryBatch, setRetryBatch] = React.useState(null)
@@ -1384,7 +1404,7 @@ window.__ModuleLoader__.load({
       const [withdrawn, setWithdrawn] = React.useState([])
       const mounted = React.useRef(false)
       const readVersion = React.useRef(0)
-      const runningRead = React.useRef(false)
+      const runningRead = React.useRef(null)
       const onScreen = React.useRef(new Map())
       // The read route lists pending and answered questions only. One that was on screen and is now in
       // neither list was withdrawn by the Lead: say so once, for as long as this page stays open.
@@ -1400,24 +1420,31 @@ window.__ModuleLoader__.load({
         setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))))
       }
       async function refresh(force = false) {
-        if (runningRead.current && !force) return
+        if (!force && (runningRead.current || Date.now() < latestRead.current.retryAt)) return
+        runningRead.current?.abort()
         const version = ++readVersion.current
-        runningRead.current = true
+        const controller = new AbortController()
+        runningRead.current = controller
+        let result = null
         try {
-          const url = new URL('api/oh-my-bbff-team/decisions', document.baseURI)
+          const url = new URL('oh-my-bbff-team/decisions', document.baseURI)
           url.searchParams.set('sessionId', sessionId)
-          const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000) })
-          if (!response.ok) throw new Error('unavailable')
-          const result = await response.json()
-          if (mounted.current && version === readVersion.current) { noteWithdrawn(result); setView(result) }
-        } catch {
-          if (mounted.current && version === readVersion.current) setView({ error: 'unavailable' })
-        } finally {
-          if (version === readVersion.current) runningRead.current = false
-        }
+          const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) })
+          if (response.ok) result = decodeDecisionView(await response.json())
+        } catch { /* Transport and malformed payloads are read failures, not submit failures. */ }
+        if (!mounted.current || version !== readVersion.current) return
+        runningRead.current = null
+        if (result) noteWithdrawn(result)
+        const next = decisionReadState(latestRead.current, result, Date.now())
+        latestRead.current = next
+        setRead(next)
       }
-      React.useEffect(() => { mounted.current = true; refresh(); return () => { mounted.current = false; ++readVersion.current } }, [sessionId])
-      kit.usePoll(refresh, 1800)
+      React.useEffect(() => {
+        mounted.current = true
+        refresh()
+        return () => { mounted.current = false; ++readVersion.current; runningRead.current?.abort(); runningRead.current = null }
+      }, [sessionId])
+      kit.usePoll(refresh, DECISION_POLL_MS)
       const fields = (row) => drafts[row.id] || { optionIds: [], custom: '' }
       const update = (id, answer) => { setFeedback(null); setDrafts(previous => ({ ...previous, [id]: answer })) }
       const discard = (id) => { setFeedback(null); setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id))) }
@@ -1434,7 +1461,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { if (canBadge) setBadge(waiting || null, { tone: 'info', title: waitingText }) }, [canBadge, waiting, waitingText])
       React.useEffect(() => () => { if (canBadge) setBadge(null) }, [canBadge])
       async function submit() {
-        if (busy || !execute || (!retryBatch && !answers.length)) return
+        if (busy || !execute || (!retryBatch && (phase !== 'ready' || !answers.length))) return
         const batch = retryBatch || { batchId: globalThis.crypto.randomUUID(), answers }
         setBusy(true); setRetryBatch(batch); setFeedback(null)
         try {
@@ -1444,21 +1471,23 @@ window.__ModuleLoader__.load({
           if (result?.kind !== 'success') {
             const code = errors.includes(result?.text) ? result.text : 'unavailable'
             if (code !== 'unavailable') setRetryBatch(null)
-            setFeedback('decision.error.' + code)
+            setFeedback(code === 'unavailable' ? 'decision.submit.uncertain' : 'decision.error.' + code)
           } else {
             const ids = new Set(batch.answers.map(answer => answer.id))
             setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !ids.has(id))))
             setRetryBatch(null); setFeedback('decision.saved')
           }
         } catch {
-          if (mounted.current) setFeedback('decision.error.unavailable')
+          if (mounted.current) setFeedback('decision.submit.uncertain')
         } finally {
           if (mounted.current) { await refresh(true); if (mounted.current) setBusy(false) }
         }
       }
-      if (!view) return h(kit.Spinner, { label: tr('loading') })
-      if (view.error && !retryBatch) return h(kit.ErrorText, { role: 'alert' }, tr('decision.error.unavailable'))
-      if (!view.available && !retryBatch) return h(kit.Empty, null, tr('decision.leadOnly'))
+      const reconnecting = phase === 'reconnecting' ? h('div', { className: 'bbff-dc-hint', role: 'status', 'data-decision-connection': 'reconnecting' }, tr('decision.read.reconnecting')) : null
+      const readError = phase === 'unavailable' ? h(kit.ErrorText, { role: 'alert' }, tr('decision.read.unavailable')) : null
+      if (readError && !retryBatch) return readError
+      if (!view && !retryBatch) return reconnecting || h(kit.Spinner, { label: tr('loading') })
+      if (!view?.available && !retryBatch) return reconnecting || h(kit.Empty, null, tr('decision.leadOnly'))
       const locked = busy || !!retryBatch
       const total = rows.length
       const sending = (retryBatch?.answers || answers).length
@@ -1513,6 +1542,7 @@ window.__ModuleLoader__.load({
         h('style', null, DECISION_CSS),
         h('span', { className: 'bbff-dc-sr', 'data-decision-pending': total, 'aria-live': 'polite' }, total ? tr('decision.waiting', { count: total }) : tr('decision.empty')),
         total && !canBadge ? h('div', { className: 'bbff-dc-count' }, tr('decision.waiting', { count: total })) : null,
+        reconnecting || readError,
         withdrawn.length ? h('div', { className: 'bbff-dc-note', role: 'status', 'data-decision-withdrawn': withdrawn.length },
           h('div', { className: 'bbff-dc-note-copy' }, h('strong', null, tr('decision.withdrawn', { count: withdrawn.length })), withdrawn.map(row => h('span', { key: row.id }, row.title))),
           h('button', { type: 'button', className: 'bbff-dc-link', onClick: () => setWithdrawn([]) }, tr('decision.dismiss'))) : null,
@@ -1521,7 +1551,7 @@ window.__ModuleLoader__.load({
           failed ? status : null,
           h('div', { className: 'bbff-dc-bar-row' },
             feedback && !failed ? status : h('div', { className: 'bbff-dc-hint' }, hint),
-            h('button', { type: 'button', className: 'bbff-dc-submit', 'data-decision-submit': sending, disabled: busy || !execute || (!retryBatch && !answers.length), onClick: submit }, submitLabel))) : status ? h('div', { className: 'bbff-dc-after' }, status) : null,
+            h('button', { type: 'button', className: 'bbff-dc-submit', 'data-decision-submit': sending, disabled: busy || !execute || (!retryBatch && (phase !== 'ready' || !answers.length)), onClick: submit }, submitLabel))) : status ? h('div', { className: 'bbff-dc-after' }, status) : null,
         view.answered?.length ? h('details', { className: 'bbff-dc-history' },
           h('summary', { 'data-decision-answered': view.answered.length }, decisionIcon('chevron', 11), tr('decision.answered', { count: view.answered.length })),
           view.answered.map(row => h('div', { key: row.id, className: 'bbff-dc-done' },

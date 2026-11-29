@@ -2,7 +2,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import copy from '../locale/en.json' with { type: 'json' }
 import { createDecisionGate, createDecisionStore, DecisionError, decisionReminder, deliverAnswer } from './decision-store.js'
 
-export const DECISION_ROUTE = '/api/oh-my-bbff-team/decisions'
+export const DECISION_ROUTE = '/oh-my-bbff-team/decisions'
 const COMMAND = 'bbff-decision-submit'
 const SOURCE = 'bbff-decision-answer'
 const codeOf = error => error instanceof DecisionError ? error.code : 'unavailable'
@@ -144,12 +144,27 @@ export function setupDecisionInbox(ctx, { directory, isLead, get }) {
       },
     }), 'team:decision-submit')
   })
-  ctx.inject(['connection'], scope => {
-    scope.effect(() => scope.connection.fetch.register({ path: DECISION_ROUTE, methods: ['GET'], requestBody: 'buffered', async fetch(request) {
-      const agent = get('agents')?.get?.(new URL(request.url).searchParams.get('sessionId'))
-      if (!eligible(agent)) return Response.json({ available: false }, { headers: { 'cache-control': 'no-store' } })
-      try { return Response.json({ available: true, ...store.view(String(agent.id)) }, { headers: { 'cache-control': 'no-store' } }) }
-      catch (error) { warn(error); return Response.json({ available: true, error: codeOf(error) }, { status: 503, headers: { 'cache-control': 'no-store' } }) }
+  ctx.inject(['connection', 'webServer'], scope => {
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: DECISION_ROUTE, handler(request, response) {
+      const json = (status, body, extra = {}) => {
+        response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra })
+        response.end(JSON.stringify(body))
+      }
+      // A named route outside /api does not inherit Connection's auth. Use the
+      // same admission and owner check as its shared exact Fetch routes.
+      const admission = scope.connection.admit(request)
+      if ('rejection' in admission) return json(admission.rejection, { error: 'unauthorized' })
+      if (admission.peer.principal.kind !== 'owner') return json(403, { error: 'forbidden' })
+      if (request.method !== 'GET') return json(405, { error: 'method' }, { allow: 'GET' })
+      const sessionId = new URL(request.url, 'http://localhost').searchParams.get('sessionId')
+      if (!sessionId) return json(400, { error: 'invalid' })
+      const agent = get('agents')?.get?.(sessionId)
+      // A root not yet attached is not a definitive non-team result: retain the
+      // previous view rather than resetting it during a session transition.
+      if (!agent) return json(503, { error: 'unavailable' })
+      if (!eligible(agent)) return json(200, { available: false })
+      try { return json(200, { available: true, ...store.view(String(agent.id)) }) }
+      catch (error) { warn(error); return json(503, { error: codeOf(error) }) }
     } }), 'team:decision-view')
   })
   return { tools, sync }
