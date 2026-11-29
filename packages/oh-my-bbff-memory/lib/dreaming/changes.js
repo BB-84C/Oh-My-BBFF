@@ -137,6 +137,32 @@ function backupSuffix(target) {
   return target.scope === 'global' ? join('global', target.file) : join('workspace', sha1(target.workspaceDir), target.directory, target.file)
 }
 function appendRows(paths, rows, io = fs) { io.mkdirSync(dirname(paths.changelogPath), { recursive: true });io.writeFileSync(paths.changelogPath, rows.map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'a' }) }
+
+function moveToArchive({ io, archiveRoot, from, to, sourceBytes, verifyLease }) {
+  try { io.renameSync(from, to);return }
+  catch (error) { if (error.code !== 'EXDEV') throw error }
+
+  // Cross-volume publication: copy the validated snapshot to a private sibling on
+  // the destination volume. Never unlink the source until a complete copy is visible.
+  const temporary = assertOwned(archiveRoot, to + '.' + randomUUID() + '.copy.tmp')
+  const fd = io.openSync(temporary, 'wx', 0o600)
+  let published = false
+  try {
+    try { io.writeFileSync(fd, sourceBytes);io.fsyncSync(fd) }
+    finally { io.closeSync(fd) }
+    if (!io.readFileSync(temporary).equals(sourceBytes)) throw new Error('Archive copy verification failed: ' + to)
+    io.renameSync(temporary, to)
+    published = true
+    verifyLease?.()
+    if (!io.lstatSync(from).isFile() || !io.readFileSync(from).equals(sourceBytes)) throw new Error('Memory source changed during archive copy: ' + from)
+    // If unlink fails, keep the verified archive as uncommitted recovery evidence.
+    // The live file is intact, and the transaction will not publish a commit row.
+    io.unlinkSync(from)
+  } finally {
+    if (!published) removeOwned(archiveRoot, temporary)
+  }
+}
+
 export { assertOwned as assertMemoryOwnedPath }
 export function commitStage(input) { input.verifyLease?.();return withMutationLock(input.paths, () => commitStageUnlocked(input)) }
 function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, settings, verifyLease, fsOps = {} }) {
@@ -185,7 +211,7 @@ function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, set
     prepared.push({ op: { ...op, sha1After: afterHash }, target, before, content, beforeHash, sourcePath, sourceBefore, sourceHash, backup: sourceBefore === null ? null : assertOwned(paths.historyRoot, join(historyDir, backupSuffix(target))), temporary: null, archivedTo: op.kind === 'remove' ? assertOwned(paths.archiveRoot, join(paths.archiveRoot, stamp, transactionId, backupSuffix(target))) : null })
   }
   const journalPath = historyDir ? join(historyDir, 'transaction.json') : null
-  const journal = { version: 1, transactionId, runId, at: now, status: 'prepared', operations: prepared.map(item => ({ targetPath: item.target.targetPath, backup: item.backup, beforeHash: item.beforeHash, afterHash: item.op.sha1After })) }
+  const journal = { version: 1, transactionId, runId, at: now, status: 'prepared', operations: prepared.map(item => ({ targetPath: item.target.targetPath, backup: item.backup, archivedTo: item.archivedTo, beforeHash: item.beforeHash, afterHash: item.op.sha1After })) }
   const writeJournal = () => { if (journalPath) { io.mkdirSync(dirname(journalPath), { recursive: true });io.writeFileSync(journalPath, JSON.stringify(journal, null, 2) + '\n', 'utf8') } }
   const appliedItems = [], warnings = []
   try {
@@ -203,7 +229,7 @@ function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, set
       if (item.op.kind === 'remove') {
         io.mkdirSync(dirname(item.archivedTo), { recursive: true })
         if (item.op.shadowArchive) { io.copyFileSync(item.sourcePath, item.archivedTo);io.renameSync(item.temporary, item.target.targetPath) }
-        else io.renameSync(item.target.targetPath, item.archivedTo)
+        else moveToArchive({ io, archiveRoot: paths.archiveRoot, from: item.target.targetPath, to: item.archivedTo, sourceBytes: item.before, verifyLease })
       } else io.renameSync(item.temporary, item.target.targetPath)
       appliedItems.push(item)
       records.push({ id: 'change-' + randomUUID(), at: now, runId, transactionId, kind: item.op.kind === 'remove' ? 'archive' : item.sourceBefore === null ? 'create' : 'replace', action: item.op.kind === 'remove' ? 'archive' : item.sourceBefore === null ? 'create' : 'replace', scope: item.target.scope, file: item.target.file, directory: item.target.directory, workspaceDir: item.target.workspaceDir, targetPath: item.target.targetPath, backup: item.backup, archivedTo: item.archivedTo, bytesBefore: item.sourceBefore?.length || 0, bytesAfter: item.content?.length || 0, sha1Before: item.sourceHash, sha1After: item.op.sha1After, sourcePath: item.sourcePath, canonicalCreated: item.target.scope === 'workspace' && item.before === null, shadowArchive: Boolean(item.op.shadowArchive), reason: item.op.reason, evidence: item.op.evidence, ...extra })
@@ -226,7 +252,9 @@ function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, set
     }
     journal.status = rollback.some(row => !row.restored) ? 'partial' : 'rolled-back';journal.rollback = rollback;journal.error = String(error?.message || error)
     try { writeJournal() } catch {}
-    const failure = new Error('Memory transaction failed; stage/checkpoint preserved. Recovery: ' + journal.status + '. ' + String(error?.message || error));failure.recovery = { journalPath, rollback };throw failure
+    const blocked = process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) && ['rename', 'unlink'].includes(error?.syscall)
+    const hint = blocked ? ' Windows refused the file operation. Check open handles and permissions before attempting a fresh preview or retry.' : ''
+    const failure = new Error('Memory transaction failed; stage/checkpoint preserved. Recovery: ' + journal.status + '. ' + String(error?.message || error) + hint, { cause: error });failure.recovery = { journalPath, rollback };throw failure
   } finally {
     for (const item of prepared) if (item.temporary && fs.existsSync(item.temporary)) removeOwned(item.target.root, item.temporary)
   }

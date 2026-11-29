@@ -106,14 +106,15 @@ export function createSessionReadCache(ctx, { getSettings, now = Date.now, check
     if (covers&&(live?old.live===live&&(!Number.isSafeInteger(live.seq)||old.cursor>=live.seq):!old.live&&old.identity===identity)&&(!Number.isSafeInteger(minimumCursor)||old.cursor>=minimumCursor)&&(expectedRevision===undefined||!!live||String(old.revision)===String(expectedRevision))&&now()-old.at<settings.sessionReadReuseMs){metrics.hits++;return store(id,purpose,old)}
     if(live){
       if(covers&&old.live===live&&Number.isSafeInteger(live.seq)&&old.cursor===live.seq){metrics.hits++;old.at=now();return store(id,purpose,old)}
-      const observation=await get('sessionQuery')?.observeSession?.(id,{projectionMode:'none',signal});metrics.observations++;stop()
-      if(!observation||observation.source!=='live'){observation?.[Symbol.dispose]?.();throw new Error('Attached projection-free observation unavailable; no prepared replay fallback.')}
+      const observation=await get('sessionQuery')?.observeSession?.(id,{projectionMode:'none',signal});metrics.observations++
       try{
+        stop();signal?.throwIfAborted?.()
+        if(!observation||observation.source!=='live')throw new Error('Attached projection-free observation unavailable; no prepared replay fallback.')
         if(poll&&old&&observation.cursor+1<old.cursor)throw new Error('Polled source shrank; explicit recovery required, not a full historical refold.')
         const base=covers&&old.live===live&&old.cursor<=observation.cursor+1?old:fresh(Math.min(from,observation.cursor+1),poll)
         fold(base,observation.events.slice(base.cursor),metrics);for(const event of pending.get(key)||[])if(event.seq>=base.cursor)fold(base,[event],metrics)
         base.live=live;base.at=now();return store(id,purpose,base)
-      }finally{observation[Symbol.dispose]?.()}
+      }finally{observation?.[Symbol.dispose]?.()}
     }
     if(!persistence?.open)throw new Error('Public readonly persistence unavailable; no full-query fallback.')
     snapshot ||= await persistence.stat?.(id)
