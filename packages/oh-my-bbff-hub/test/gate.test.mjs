@@ -44,6 +44,11 @@ test('revocation closes live SSE and websocket without closing unrelated clients
   const req=http.get(`http://127.0.0.1:${g.port}/events`,{headers:{Cookie:'gate=valid'}});t.after(()=>req.destroy());const [res]=await once(req,'response');const [event]=await once(res,'data');assert.match(String(event),/data: ready/);
   const wsClosed=once(s,'close'), sseClosed=new Promise(resolve=>res.once('close',resolve));res.on('error',e=>assert.equal(e.code,'ECONNRESET'));g.revoke();await Promise.all([wsClosed,sseClosed]);
 });
+test('pairing form preserves its same-origin POST Origin without sending cross-origin referrers',async t=>{
+  const g=await setup(t);const form=await g.req('/_bbff/pair');
+  assert.equal(form.status,200);assert.equal(form.headers['referrer-policy'],'same-origin');
+  assert.equal((await g.req('/_bbff/pair',{Origin:'null','Content-Type':'application/x-www-form-urlencoded'},'POST','code=123456')).status,403);
+});
 test('occupied fixed port is refused and excluded ports are never tried',async t=>{
   const blocker=http.createServer(), occupied=await listen(blocker);t.after(()=>blocker.close());
   for(const port of [3079,3080,3081])await assert.rejects(listenPublic(http.createServer(),port,[]),/reserved/i);

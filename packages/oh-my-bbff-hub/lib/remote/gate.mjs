@@ -64,7 +64,9 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
     const id=randomUUID();tickets.set(id,{device:device.id,cookie:cookieKey(req.headers.cookie),generation:up.generation,authority:route.authority,expires:now+15000});return id;
   }
   async function pair(req,res,route){
-    if(req.method==='GET')return send(res,200,html,{'Content-Type':'text/html; charset=utf-8'});
+    // A no-referrer navigation policy turns the Origin of a native HTML form POST into null.
+    // This form contains no URL secret; allow only its same-origin referrer and keep strict Origin admission.
+    if(req.method==='GET')return send(res,200,html,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
     if(req.method!=='POST')return send(res,405,'Method not allowed.');
     const now=Date.now(), addr=req.socket.remoteAddress??'';
     for(const [k,b] of budgets)if(b.reset<=now)budgets.delete(k);
