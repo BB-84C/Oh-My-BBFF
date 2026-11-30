@@ -6,7 +6,9 @@ import {buildArgv} from '../lib/launch.mjs';
 
 test('setup uses a Web profile by default and layers user overlays in order',()=>{
  const home=resolve('.'), defaults=validateHubConfig({},home);
- assert.equal(defaults.profile,'web');assert.equal(defaults.hubPort,3079);assert.equal(defaults.gatePort,'auto');assert.equal(defaults.heapMiB,undefined);
+ assert.equal(defaults.profile,'web');assert.equal(defaults.hubPort,3079);assert.equal(defaults.gatePort,3080);assert.equal(defaults.heapMiB,undefined);
+ assert.equal(validateHubConfig({gatePort:'auto'},home).gatePort,'auto');
+ assert.throws(()=>validateHubConfig({legacyPort:3080},home),/unknown field/i);
  const c=validateHubConfig({profile:'work',hubPort:42979,gatePort:3081,heapMiB:4096,overlayFiles:['a.yml','b.yml']},home,'alternate');
  const a=buildArgv({shim:'shim',entry:'entry',overlay:'generation.yml',overlayFiles:c.overlayFiles,heapMiB:c.heapMiB,profile:c.profile,port:48100});
  assert.deepEqual(a.slice(a.indexOf('--profile'),a.indexOf('--host')),['--profile','alternate','--patch','generation.yml','--patch',resolve(home,'a.yml'),'--patch',resolve(home,'b.yml')]);

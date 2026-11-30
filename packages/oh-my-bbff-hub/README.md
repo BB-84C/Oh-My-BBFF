@@ -35,8 +35,7 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 {
   "profile": "web",
   "hubPort": 3079,
-  "legacyPort": 3080,
-  "gatePort": "auto",
+  "gatePort": 3080,
   "heapMiB": 4096,
   "overlayFiles": ["overlays/my-profile.patch.yml"]
 }
@@ -44,8 +43,7 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 
 - `profile`: managed Web application profile. `--profile` takes precedence at setup.
 - `hubPort`: loopback onboarding port. Defaults to `3079`.
-- `legacyPort`: old DSH port checked before installing. Defaults to `3080`.
-- `gatePort`: loopback browser gate. Defaults to an allocated port. Use a number to keep a fixed port.
+- `gatePort`: loopback browser gate. Defaults to `3080`, the stock DSH Web port, so existing bookmarks still work after setup. Use `"auto"` to allocate a free port, or set a different fixed port.
 - `heapMiB`: optional Node heap limit. Omit to use Node defaults.
 - `overlayFiles`: ordered DSH `--patch` files applied after the profile. The Hub does not edit them.
 

@@ -17,13 +17,12 @@ import {tailscalePlan} from './remote/transports.mjs';
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
 const namedTask=home=>'Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
-const portKeys=['hubPort','gatePort','legacyPort'];
-const allowed=new Set(['profile','hubPort','gatePort','legacyPort','heapMiB','overlayFiles','tailscale']);
+const allowed=new Set(['profile','hubPort','gatePort','heapMiB','overlayFiles','tailscale']);
 export const managementPath=home=>join(home,'profiles','bbff-hub','hub-registration.json');
 export function validateHubConfig(raw={},home,override){
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!allowed.has(key)))throw Error('Invalid Hub configuration: unknown field');
-  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,gatePort:raw.gatePort??'auto',legacyPort:raw.legacyPort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),overlayFiles:raw.overlayFiles??[],...(raw.tailscale===undefined?{}:{tailscale:raw.tailscale})};
-  if(!isHubProfile(config.profile)||!portKeys.every(k=>k==='gatePort'&&config[k]==='auto'||isPort(config[k]))||config.hubPort===3080||config.hubPort===config.gatePort||config.hubPort===config.legacyPort)throw Error('Invalid Hub profile or port assignment');
+  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,gatePort:raw.gatePort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),overlayFiles:raw.overlayFiles??[],...(raw.tailscale===undefined?{}:{tailscale:raw.tailscale})};
+  if(!isHubProfile(config.profile)||!isPort(config.hubPort)||!(config.gatePort==='auto'||isPort(config.gatePort))||config.hubPort===3080||config.hubPort===config.gatePort)throw Error('Invalid Hub profile or port assignment');
   if(config.heapMiB!==undefined&&(!Number.isInteger(config.heapMiB)||config.heapMiB<128))throw Error('Invalid Hub heap limit');
   if(!Array.isArray(config.overlayFiles)||config.overlayFiles.length>16||config.overlayFiles.some(p=>typeof p!=='string'||!p||/[\r\n\0]/.test(p)))throw Error('Invalid Hub overlay list');
   config.overlayFiles=config.overlayFiles.map(p=>resolve(home,p));
@@ -119,7 +118,7 @@ export async function managedCommand(command,options={},deps={}){
     const config=validateHubConfig(await json(join(home,'hub.config.json'))??{},home,options.profile), caller=await adapter.inspect(process.pid);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
     await refuseForeignDsh(adapter,[caller]);
-    for(const port of new Set([config.hubPort,config.legacyPort,...(config.gatePort==='auto'?[]:[config.gatePort])]))if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
+    for(const port of [config.hubPort,...(config.gatePort==='auto'?[]:[config.gatePort])])if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
     const native=await (deps.dshInvocation??dshInvocation)();
     // Verify the DSH loader accepts this profile and declared overlays before starting any service.
     try{await (deps.compose??compose)(native,home,config);}
