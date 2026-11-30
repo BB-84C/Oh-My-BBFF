@@ -1946,6 +1946,7 @@ a.button {
   border-top: 1px solid var(--dsw-alias-border-l2);
   padding: 14px 0 12px;
 }
+.cutover :is(h4, h5, h6), .cutover-dialog h4 { margin: 0; }
 .cutover h4, .cutover-dialog h4 { font-size: 1rem; line-height: 1.3; }
 .cutover h5 { font-size: .875rem; line-height: 1.3; }
 .cutover h6 { font-size: .75rem; color: var(--dsw-alias-label-secondary); }
@@ -2073,8 +2074,10 @@ a.button {
 .cutover-dialog p { margin-top: 8px; color: var(--dsw-alias-label-secondary); text-wrap: pretty; }
 .cutover-dialog .cutover-actions { justify-content: flex-end; margin-top: 18px; }
 @media (max-width: 540px) {
-  .cutover-head { grid-template-columns: auto minmax(0, 1fr); }
-  .cutover-head .cutover-tag { grid-column: 2; }
+  .cutover-head { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; }
+  .cutover-head .card-id h3 { align-self: center; }
+  .cutover-head .card-id p { margin-top: 5px; }
+  .cutover-head .cutover-tag { grid-column: 1 / -1; margin-top: 4px; }
   .cutover-plan-rows, .cutover-route-pair { grid-template-columns: minmax(0, 1fr); }
   .cutover-destination { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .cutover-actions .button { flex: 1 1 auto; }
