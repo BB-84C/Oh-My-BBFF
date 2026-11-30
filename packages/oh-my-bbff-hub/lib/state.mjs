@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {lstat, mkdir, readFile} from 'node:fs/promises';
+import {isAbsolute} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {BACKEND_RESERVED_PORTS,PROFILE,isHubProfile} from './hub-paths.js';
 
@@ -8,13 +9,34 @@ const stamp = v => typeof v==='string' && Number.isFinite(Date.parse(v));
 const integer = v => Number.isSafeInteger(v) && v>=0;
 const nonempty = v => typeof v === 'string' && v.length>0;
 const uuid = v => typeof v==='string'&&/^[0-9a-f-]{36}$/.test(v);
+const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
+const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+export const DREAMING_PROFILE='bbff-dreaming';
+// Additional protection for the profile names used as Windows path components.
+export const isInstanceProfile=name=>isHubProfile(name)&&!name.endsWith('.')&&!/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)&&name.toLowerCase()!==DREAMING_PROFILE;
 export const zeroRetry = () => ({consecutiveFailures:0,nextAttemptAtUtc:null,latched:false});
+export const emptyInstance=(now=Date.now)=>({desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:zeroRetry(),lastFailure:null,lastTransitionUtc:new Date(now()).toISOString()});
+export const newInstance=({autoStart=false,publicPort=null,httpsPort=null,now=Date.now}={})=>({...emptyInstance(now),autoStart,publicPort,settingsRevision:randomUUID(),publish:{enabled:false,httpsPort}});
+export const isV2=s=>s?.schemaVersion===2;
 export function validateState(s) {
   const primary=s?.profile??PROFILE;
   const bad=()=>{throw Error('Invalid Hub state (schema, identity, revision or port); preserved without changes');};
-  if(s?.schemaVersion!==1||!integer(s.revision)||!uuid(s.homeId)||!isPort(s.hubPort)||!isHubProfile(primary)||!Object.hasOwn(s.instances??{},primary)||Object.keys(s.instances).some(k=>k!==primary))bad();
-  const occupied=new Set();
-  for(const r of Object.values(s.instances)){
+  if(![1,2].includes(s?.schemaVersion)||!integer(s.revision)||!uuid(s.homeId)||!isPort(s.hubPort)||!isHubProfile(primary)||!object(s.instances)||!Object.hasOwn(s.instances,primary))bad();
+  const names=Object.keys(s.instances), v2=isV2(s);
+  if(!v2&&names.some(k=>k!==primary))bad();
+  if(v2){
+    if(!isInstanceProfile(s.escapeProfile)||!Object.hasOwn(s.instances,s.escapeProfile)||s.instances[s.escapeProfile]?.publicPort!==3080||s.defaultWorkProfile===s.escapeProfile||s.defaultWorkProfile!==null&&!Object.hasOwn(s.instances,s.defaultWorkProfile))bad();
+    if(names.some(k=>!isInstanceProfile(k))||new Set(names.map(k=>k.toLowerCase())).size!==names.length)bad();
+    if(!object(s.topology)||!['fresh','partitioned'].includes(s.topology.phase)||s.topology.phase==='partitioned'&&!hex(s.topology.activationId)||s.topology.phase==='fresh'&&Object.hasOwn(s.topology,'activationId'))bad();
+    if(!object(s.profiles)||Object.keys(s.profiles).some(k=>!isInstanceProfile(k)||!object(s.profiles[k]))||!Array.isArray(s.workspaceRules)||s.workspaceRules.some(r=>!object(r)||typeof r.path!=='string'||!isAbsolute(r.path)||r.profile===s.escapeProfile||!Object.hasOwn(s.instances,r.profile)))bad();
+  }
+  const occupied=new Set(), exposed=new Set();
+  for(const [name,r] of Object.entries(s.instances)){
+  if(v2){
+    const p=r?.publish;
+    if(typeof r?.autoStart!=='boolean'||!nonempty(r.settingsRevision)||r.settingsRevision.length>128||!object(p)||typeof p.enabled!=='boolean'||p.httpsPort!==null&&!isPort(p.httpsPort)||p.enabled&&(p.httpsPort===null||r.publicPort===null)||name!==s.escapeProfile&&r.publicPort===3080)bad();
+    if(p.httpsPort!==null){if(exposed.has(p.httpsPort))bad();exposed.add(p.httpsPort);}
+  }
   if(!r||!['stopped','running'].includes(r.desired)||!stamp(r.lastTransitionUtc)||!(r.lastFailure===null||nonempty(r.lastFailure))||!r.retry||!integer(r.retry.consecutiveFailures)||typeof r.retry.latched!=='boolean'||!(r.retry.nextAttemptAtUtc===null||stamp(r.retry.nextAttemptAtUtc)))bad();
   const portValid=n=>n===null||(isPort(n)&&n!==s.hubPort&&!BACKEND_RESERVED_PORTS.includes(n));
   if(!portValid(r.backendPort)||!(r.publicPort===null||isPort(r.publicPort)&&r.publicPort!==s.hubPort)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
@@ -36,8 +58,7 @@ export async function openState(paths,port,{ now=Date.now, preparePrivate }={}) 
   await ensureDir(paths.root);
   await preparePrivate?.(paths.root);
   for(const dir of paths.directories.slice(1))await ensureDir(dir);
-  const empty=()=>({desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:zeroRetry(),lastFailure:null,lastTransitionUtc:new Date(now()).toISOString()});
-  const initial=()=>({schemaVersion:1,profile:paths.profile,revision:0,homeId:randomUUID(),hubPort:port,instances:{[paths.profile]:empty()}});
+  const initial=()=>({schemaVersion:1,profile:paths.profile,revision:0,homeId:randomUUID(),hubPort:port,instances:{[paths.profile]:emptyInstance(now)}});
   const read=async()=>{
     try{const info=await lstat(paths.state);if(!info.isFile()||info.isSymbolicLink())throw Error('Unsafe Hub state file');}
     catch(e){if(e.code==='ENOENT')return null;throw e;}
@@ -52,15 +73,21 @@ export async function openState(paths,port,{ now=Date.now, preparePrivate }={}) 
     if(old){if((old.profile??PROFILE)!==paths.profile)throw Error('Hub already manages a different profile');return old;}
     const s=initial();await commit(s);return s;
   });
+  const mutate=mutator=>withFileLock(paths.state,async()=>{
+    const prior=await read();if(!prior||(prior.profile??PROFILE)!==paths.profile||prior.homeId!==current.homeId||prior.schemaVersion!==current.schemaVersion)throw Error('Initialized Hub state changed outside the running Hub');
+    const next=structuredClone(prior), result=mutator(next);
+    if(result&&typeof result.then==='function')throw Error('State mutator must be synchronous');
+    next.revision++;
+    await commit(next);current=next;return structuredClone(result);
+  });
   return Object.freeze({
     snapshot:()=>structuredClone(current),
-    async update(mutator,profile=paths.profile){return withFileLock(paths.state,async()=>{
-      const prior=await read();if(!prior)throw Error('Missing initialized Hub state');
-      const next=structuredClone(prior), row=next.instances[profile];
-      if(!row)throw Error('Unknown supervisor profile');
+    mutate,
+    update(mutator,profile=paths.profile){return mutate(next=>{
+      if(!Object.hasOwn(next.instances,profile))throw Error('Unknown supervisor profile');
+      const row=next.instances[profile];
       const result=mutator(row);if(result&&typeof result.then==='function')throw Error('State mutator must be synchronous');
-      next.revision++;row.lastTransitionUtc=new Date(now()).toISOString();
-      await commit(next);current=next;return structuredClone(row);
+      row.lastTransitionUtc=new Date(now()).toISOString();return row;
     });}
   });
 }
