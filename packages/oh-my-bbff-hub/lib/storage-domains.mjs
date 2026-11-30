@@ -1,104 +1,170 @@
-// Versioned offline format adapter; does not load DSH or start a scheduler.
-import {isAbsolute,normalize,resolve,parse} from 'node:path';
-const WK='workspace.json', SC='schedule.json';
+// Versioned offline format adapter; no DSH imports and no scheduler side effects.
+import {isAbsolute,parse,relative,resolve,sep} from 'node:path';
+
+export const WORKER_PROFILE='bbff-dreaming';
+export const WORKSPACE_FILE='workspace.json', SCHEDULE_FILE='schedule.json';
 const CACHE=/^session_projcache\/sessions\/([a-zA-Z0-9][\w-]{0,180})\.json$/;
-const key=v=>{if(typeof v!=='string'||!v||!isAbsolute(v)||resolve(v)===parse(resolve(v)).root)throw Error('Invalid absolute workspace ownership path');const p=resolve(normalize(v));return process.platform==='win32'?p.toLowerCase():p;};
-const obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
-const list=(v,label)=>{if(!Array.isArray(v)||v.some(x=>typeof x!=='string'||!x)||new Set(v).size!==v.length)throw Error(`Invalid ${label} sequence`);return v;};
-const bytes=v=>Buffer.from(JSON.stringify(v,null,2)+'\n');
-const own=(o,k)=>Object.hasOwn(o,k);
+const reserved=new Set(['web','bbff-hub',WORKER_PROFILE]);
+const has=(o,k)=>Object.hasOwn(o,k);
 const dict=()=>Object.create(null);
-const cachePaths=f=>Object.keys(f).filter(k=>CACHE.test(k));
-function envelope(files,file,name,version){
-  let value;try{value=JSON.parse(files[file]);}catch(e){throw Error(`Invalid/missing ${file}`,{cause:e});}
-  if(value?.unit?.name!==name||!version.includes(value?.unit?.version))throw Error(`Unsupported ${name} domain version`);
-  if(!obj(value.tables))throw Error(`Invalid ${name} tables`);return value;
+const object=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const identity=v=>typeof v==='string'&&v.length>0&&v.trim()===v;
+const bytes=v=>Buffer.from(JSON.stringify(v,null,2)+'\n');
+const profileName=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(v)&&!reserved.has(v)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(v);
+export function pathKey(value){
+  if(!identity(value)||!isAbsolute(value)||resolve(value)===parse(resolve(value)).root)throw Error('Invalid absolute workspace ownership path');
+  const p=resolve(value);return process.platform==='win32'?p.toLowerCase():p;
 }
-function load(files){
-  if(!obj(files))throw Error('Invalid storage file inventory');
-  for(const [name,b] of Object.entries(files))if(!Buffer.isBuffer(b)||![WK,SC].includes(name)&&!CACHE.test(name))throw Error(`Unknown native storage input: ${name}`);
-  const w=envelope(files,WK,'workspace',[2]), s=envelope(files,SC,'schedule',[1,2]);
+export function containsPath(base,path){
+  const rel=relative(base,path);return rel===''||(!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep));
+}
+function sequence(value,label){
+  if(!Array.isArray(value)||value.some(v=>!identity(v))||new Set(value).size!==value.length)throw Error(`Invalid ${label} sequence`);
+  return value;
+}
+function envelope(files,file,name,versions){
+  let doc;try{doc=JSON.parse(files[file]);}catch(cause){throw Error(`Invalid/missing ${file}`,{cause});}
+  if(doc?.unit?.name!==name||!versions.includes(doc.unit.version)||!object(doc.tables))throw Error(`Unsupported ${name} domain version or shape`);
+  return doc;
+}
+export function readStorages(files){
+  if(!object(files))throw Error('Invalid storage file inventory');
+  const cache=dict();
+  for(const [name,b] of Object.entries(files)){
+    if(!Buffer.isBuffer(b)||name!==WORKSPACE_FILE&&name!==SCHEDULE_FILE&&!CACHE.test(name))throw Error(`Unknown native storage input: ${name}`);
+    if(CACHE.test(name))cache[name]=b;
+  }
+  const w=envelope(files,WORKSPACE_FILE,'workspace',[2]), s=envelope(files,SCHEDULE_FILE,'schedule',[1,2]);
   const g=w.global, ws=w.tables.workspaces, ts=s.tables.tasks;
-  if(!obj(g)||g.initialized!==true||Object.keys(g).some(k=>!['initialized','workspaceIds','defaultWorkspaceId','pinnedSessionIds','archivedSessionIds','pendingMutation'].includes(k))||!obj(ws)||!obj(ts)||Object.keys(w.tables).length!==1||Object.keys(s.tables).length!==1||s.global!==null)throw Error('Invalid native domain shape (initialized v2 workspace and native task table required)');
+  if(!object(g)||g.initialized!==true||Object.keys(g).some(k=>!['initialized','workspaceIds','defaultWorkspaceId','pinnedSessionIds','archivedSessionIds','pendingMutation'].includes(k))||!object(ws)||!object(ts)||Object.keys(w.tables).length!==1||Object.keys(s.tables).length!==1||s.global!==null)throw Error('Invalid native domain shape (initialized v2 workspace and native task table required)');
   if(g.pendingMutation!=null)throw Error('Pending workspace mutation must be recovered before migration');
-  const ids=list(g.workspaceIds,'workspace IDs');
-  if(ids.length!==Object.keys(ws).length||ids.some(id=>!own(ws,id))||(g.defaultWorkspaceId!==undefined&&!own(ws,g.defaultWorkspaceId)))throw Error('Unknown or dangling workspace ID');
-  const pins=list(g.pinnedSessionIds??[],'pinned IDs'), archives=list(g.archivedSessionIds??[],'archived IDs');
-  if(pins.some(id=>archives.includes(id)))throw Error('One session is both pinned and archived');
-  for(const row of Object.values(ws)){if(!obj(row))throw Error('Invalid workspace row');key(row.path);list(row.sessionIds,'workspace sessions');}
-  for(const [id,row] of Object.entries(ts))if(!obj(row?.record)||row.record.id!==id||!['active','paused','ended','inactive'].includes(row.status??'active')||!Number.isFinite(Date.parse(row.record.scheduledAt)))throw Error('Invalid native schedule row');
-  return {files,w,s,g,ws,ts,pins,archives};
+  const ids=sequence(g.workspaceIds,'workspace IDs');
+  if(ids.length!==Object.keys(ws).length||ids.some(id=>!has(ws,id))||(g.defaultWorkspaceId!==undefined&&!has(ws,g.defaultWorkspaceId)))throw Error('Unknown or dangling workspace ID');
+  const pins=sequence(g.pinnedSessionIds??[],'pinned IDs'), archives=sequence(g.archivedSessionIds??[],'archived IDs');
+  const markers=new Set(pins);
+  if(archives.some(id=>markers.has(id)))throw Error('One session is both pinned and archived');
+  for(const row of Object.values(ws)){
+    if(!object(row))throw Error('Invalid workspace row');pathKey(row.path);sequence(row.sessionIds,'workspace sessions');
+  }
+  for(const [id,row] of Object.entries(ts))if(!identity(id)||!object(row?.record)||row.record.id!==id||!['active','paused','ended','inactive'].includes(row.status??'active')||!Number.isFinite(Date.parse(row.record.scheduledAt)))throw Error('Invalid native schedule row');
+  return {w,s,g,ws,ts,pins,archives,cache};
 }
-function rules(spec){
-  const resident=spec?.residentSessionId, taskId=spec?.residentTaskId;
-  if(typeof resident!=='string'||!resident||typeof taskId!=='string'||!taskId||!obj(spec?.sessionCwds))throw Error('Verified Resident and schedule IDs and session ownership are required');
-  const dir=key(spec.dreamingCwd), cwdOwner=p=>key(p)===dir?'dreaming':'web';
-  if(!own(spec.sessionCwds,resident)||cwdOwner(spec.sessionCwds[resident])!=='dreaming')throw Error('Resident session ownership differs from Dreaming cwd');
-  const which=id=>{
-    if(typeof id!=='string'||!own(spec.sessionCwds,id))throw Error(`Unverified session ownership: ${String(id)}`);
-    return cwdOwner(spec.sessionCwds[id]);
+export function ownershipSpec(spec){
+  if(!object(spec)||!identity(spec.residentSessionId)||!identity(spec.residentTaskId)||!object(spec.sessionCwds)||spec.residentPresetId!=='oh-my-bbff-memory-dreaming')throw Error('Verified Resident identity, private preset, and schedule are required');
+  const workProfiles=sequence(spec.workProfiles,'work profiles').slice().sort();
+  if(!workProfiles.length||workProfiles.length>64||workProfiles.some(p=>!profileName(p))||!workProfiles.includes(spec.defaultProfile)||!Array.isArray(spec.workspaceRules)||spec.workspaceRules.length>4096)throw Error('Invalid work profile mapping');
+  const dreamingCwd=pathKey(spec.dreamingCwd), routes=new Map();
+  for(const row of spec.workspaceRules){
+    if(!object(row)||!workProfiles.includes(row.profile))throw Error('Unknown workspace routing profile');
+    const path=pathKey(row.path);
+    if(containsPath(dreamingCwd,path)||routes.has(path)&&routes.get(path)!==row.profile)throw Error('Conflicting workspace routing rules');
+    routes.set(path,row.profile);
+  }
+  const resident=spec.residentSessionId, previous=sequence(spec.previousResidentSessionIds??[],'retired Resident IDs');
+  if(previous.includes(resident))throw Error('Current Resident is also marked retired');
+  const sessionCwds=dict();
+  for(const [id,path] of Object.entries(spec.sessionCwds)){
+    if(!identity(id))throw Error('Invalid Session header identity');
+    // A header without a cwd is an unknown ordinary owner, not a contradiction.
+    if(path!==undefined&&path!==null&&path!=='')sessionCwds[id]=pathKey(path);
+  }
+  if(sessionCwds[resident]!==dreamingCwd||previous.some(id=>has(sessionCwds,id)&&sessionCwds[id]!==dreamingCwd))throw Error('Verified Resident header does not match private workspace');
+  return {
+    workProfiles:[spec.defaultProfile,...workProfiles.filter(profile=>profile!==spec.defaultProfile)],defaultProfile:spec.defaultProfile,
+    workspaceRules:[...routes].sort(([a],[b])=>b.length-a.length||a.localeCompare(b)).map(([path,profile])=>({path,profile})),
+    dreamingCwd,residentSessionId:resident,residentTaskId:spec.residentTaskId,residentPresetId:spec.residentPresetId,
+    previousResidentSessionIds:previous,sessionCwds,
   };
-  const workspace=row=>{const side=cwdOwner(row.path);for(const id of row.sessionIds)if(which(id)!==side)throw Error(`Workspace/session ownership mismatch: ${id}`);return side;};
+}
+function owners(spec,workspaces){
+  const p=ownershipSpec(spec), memberships=new Map(), seenPaths=new Set(), reservedIds=new Set([p.residentSessionId,...p.previousResidentSessionIds]);
+  const byCwd=path=>{const key=pathKey(path);return key===p.dreamingCwd?WORKER_PROFILE:p.workspaceRules.find(row=>containsPath(row.path,key))?.profile??p.defaultProfile;};
+  for(const row of Object.values(workspaces)){
+    const key=pathKey(row.path), owner=byCwd(key);
+    if(seenPaths.has(key))throw Error('Duplicate workspace path');seenPaths.add(key);
+    for(const id of row.sessionIds){
+      if(memberships.has(id))throw Error(`Conflicting workspace membership: ${id}`);
+      if(reservedIds.has(id)&&owner!==WORKER_PROFILE)throw Error('Resident membership conflicts with private workspace');
+      memberships.set(id,owner);
+    }
+  }
+  const known=id=>reservedIds.has(id)?WORKER_PROFILE:memberships.get(id)??(has(p.sessionCwds,id)?byCwd(p.sessionCwds[id]):null);
+  const session=id=>known(id)??p.defaultProfile;
   function task(id,row){
-    const t=row.target;
-    if(t!==undefined&&(!obj(t)||!['session','new','new_once'].includes(t.kind)||t.kind==='session'&&typeof t.sessionId!=='string'||t.kind==='new'&&t.sessionId!==undefined))throw Error('Invalid schedule target');
-    const sid=t?t.sessionId:row.sessionId;
-    if(id===taskId&&(sid!==resident||t?.kind==='new'))throw Error('Resident schedule target does not match its saved session');
-    const facts=[];
-    if(sid!==undefined&&own(spec.sessionCwds,sid))facts.push(which(sid));
-    else if(sid!==undefined&&(!t||t.kind==='session'))throw Error('Unverified schedule target ownership');
-    if(t?.create?.cwd!==undefined)facts.push(cwdOwner(t.create.cwd));
-    const recorded=row.pendingDelivery?.targetSessionId;
-    if(recorded!==undefined&&own(spec.sessionCwds,recorded))facts.push(which(recorded));
-    if(!facts.length||new Set(facts).size!==1)throw Error(`Missing or conflicting schedule ownership: ${id}`);
-    const side=facts[0];
-    if(side==='dreaming'&&id!==taskId)throw Error(`Unexpected non-Resident schedule in Dreaming: ${id}`);
-    return side;
+    const t=row.target, pending=row.pendingDelivery;
+    if(t!==undefined&&(!object(t)||!['session','new','new_once'].includes(t.kind)||t.kind==='session'&&!identity(t.sessionId)||t.kind==='new'&&has(t,'sessionId')||t.kind==='new_once'&&has(t,'sessionId')&&!identity(t.sessionId)||t.create!==undefined&&!object(t.create)))throw Error('Invalid schedule target');
+    if(!t&&has(row,'sessionId')&&!identity(row.sessionId))throw Error('Invalid legacy schedule binding');
+    if(pending!==undefined&&(!object(pending)||!identity(pending.targetSessionId)))throw Error('Invalid native pending delivery');
+    const sid=t?t.sessionId:row.sessionId, reservedTarget=pending?.targetSessionId;
+    if(id===p.residentTaskId){
+      if(sid!==p.residentSessionId||t&&t.kind!=='session'||reservedTarget!==undefined&&reservedTarget!==sid)throw Error('Resident schedule target does not match its saved session');
+      return WORKER_PROFILE;
+    }
+    if(sid!==undefined&&reservedTarget!==undefined&&sid!==reservedTarget)throw Error(`Conflicting schedule destination and pending delivery: ${id}`);
+    const facts=[sid===undefined?null:known(sid),reservedTarget===undefined?null:known(reservedTarget),t?.create?.cwd===undefined?null:byCwd(t.create.cwd)].filter(v=>v!==null);
+    if(new Set(facts).size>1)throw Error(`Conflicting schedule ownership: ${id}`);
+    const owner=facts[0]??p.defaultProfile;
+    if(owner===WORKER_PROFILE)throw Error(`Unexpected non-Resident schedule in Dreaming: ${id}`);
+    return owner;
   }
-  return {resident,taskId,workspace,task,which};
+  return {profiles:[...p.workProfiles,WORKER_PROFILE],p,session,task,workspace:row=>byCwd(row.path)};
 }
-function proveMembership(rows){
-  const pathKeys=new Set(), ids=new Set();
-  for(const row of Object.values(rows)){
-    const path=key(row.path);if(pathKeys.has(path))throw Error('Duplicate workspace path');pathKeys.add(path);
-    for(const id of row.sessionIds){if(ids.has(id))throw Error(`Duplicate workspace ownership: ${id}`);ids.add(id);}
-  }
+function encode(template,global,workspaces,tasks,cache){
+  return {...cache,[WORKSPACE_FILE]:bytes({...template.w,global,tables:{workspaces}}),[SCHEDULE_FILE]:bytes({...template.s,tables:{tasks}})};
 }
-function encode(dest,part){
-  return {...part.cache,[WK]:bytes({...dest.w,global:part.global,tables:{workspaces:part.ws}}),[SC]:bytes({...dest.s,tables:{tasks:part.ts}})};
-}
-function classify(x,r,side){
-  const part={ws:dict(),ts:dict(),cache:dict(),global:{initialized:true,workspaceIds:[],pinnedSessionIds:[],archivedSessionIds:[]}};
-  for(const id of x.g.workspaceIds)if(r.workspace(x.ws[id])===side){part.global.workspaceIds.push(id);part.ws[id]=x.ws[id];}
-  if(own(part.ws,x.g.defaultWorkspaceId))part.global.defaultWorkspaceId=x.g.defaultWorkspaceId;
-  part.global.pinnedSessionIds=x.pins.filter(id=>r.which(id)===side);part.global.archivedSessionIds=x.archives.filter(id=>r.which(id)===side);
-  for(const [id,row] of Object.entries(x.ts))if(r.task(id,row)===side)part.ts[id]=row;
-  for(const path of cachePaths(x.files))if(r.which(CACHE.exec(path)[1])===side)part.cache[path]=Buffer.from(x.files[path]);
-  return part;
-}
-const pair=(a,b,label)=>{for(const k of Object.keys(b))if(own(a,k))throw Error(`Duplicate ${label} in storage partitions: ${k}`);return {...a,...b};};
-
-/** Reverse merge uses the latest disjoint rows, not stale pre-migration snapshots. */
-export function mergeStorages({web,dreaming},spec){
-  const w=load(web), d=load(dreaming), r=rules(spec);
-  if(w.s.unit.version!==d.s.unit.version)throw Error('Schedule domain versions disagree');
-  const ws=pair(w.ws,d.ws,'workspace'), ts=pair(w.ts,d.ts,'schedule'), cache=pair(Object.fromEntries(cachePaths(web).map(k=>[k,web[k]])),Object.fromEntries(cachePaths(dreaming).map(k=>[k,dreaming[k]])),'cache row');
-  proveMembership(ws);
-  const wp=classify(w,r,'web'), dp=classify(d,r,'dreaming');
-  const counted=Object.keys(wp.ws).length+Object.keys(dp.ws).length+Object.keys(wp.ts).length+Object.keys(dp.ts).length+Object.keys(wp.cache).length+Object.keys(dp.cache).length+wp.global.pinnedSessionIds.length+dp.global.pinnedSessionIds.length+wp.global.archivedSessionIds.length+dp.global.archivedSessionIds.length;
-  if(counted!==Object.keys(ws).length+Object.keys(ts).length+Object.keys(cache).length+w.pins.length+d.pins.length+w.archives.length+d.archives.length)throw Error('Row is in the wrong partition');
-  if(!own(dp.ts,r.taskId))throw Error('Resident task missing from Dreaming partition');
-  const g={initialized:true,workspaceIds:[...w.g.workspaceIds,...d.g.workspaceIds],pinnedSessionIds:[...w.pins,...d.pins],archivedSessionIds:[...w.archives,...d.archives]};
-  if(w.g.defaultWorkspaceId!==undefined)g.defaultWorkspaceId=w.g.defaultWorkspaceId;
-  return encode(w,{global:g,ws,ts,cache:{...wp.cache,...dp.cache}});
-}
-
+const subset=(entries,keep)=>Object.fromEntries(Object.entries(entries).filter(([id,row])=>keep(id,row)));
+const ordered=(prior,current)=>{const remaining=new Set(current);return [...prior.filter(id=>remaining.delete(id)),...remaining];};
 export function splitStorages(files,spec){
-  const x=load(files), r=rules(spec);proveMembership(x.ws);
-  if(!own(x.ts,r.taskId))throw Error('Saved Resident schedule is missing');
-  const w=classify(x,r,'web'), d=classify(x,r,'dreaming');
-  if(!own(d.ts,r.taskId))throw Error('Resident schedule ownership is not Dreaming');
-  const residentPreviousStatus=d.ts[r.taskId].status??'active';
-  if(residentPreviousStatus==='active')d.ts[r.taskId]={...d.ts[r.taskId],status:'paused'};
-  return {web:encode(x,w),dreaming:encode(x,d),residentPreviousStatus};
+  const x=readStorages(files), r=owners(spec,x.ws), row=x.ts[r.p.residentTaskId];
+  if(!has(x.ts,r.p.residentTaskId))throw Error('Saved Resident schedule is missing');
+  const residentPreviousStatus=row.status??'active';
+  if(!['active','paused'].includes(residentPreviousStatus))throw Error('Resident schedule must be active or paused before commissioning');
+  const taskOwners=Object.fromEntries(Object.entries(x.ts).map(([id,task])=>[id,r.task(id,task)]));
+  const partitions=dict();
+  for(const profile of r.profiles){
+    const ws=subset(x.ws,(_id,value)=>r.workspace(value)===profile), ts=subset(x.ts,id=>taskOwners[id]===profile);
+    if(profile===WORKER_PROFILE)ts[r.p.residentTaskId]={...row,status:'paused'};
+    const g={...x.g,workspaceIds:x.g.workspaceIds.filter(id=>has(ws,id)),pinnedSessionIds:x.pins.filter(id=>r.session(id)===profile),archivedSessionIds:x.archives.filter(id=>r.session(id)===profile)};
+    if(!has(ws,g.defaultWorkspaceId))delete g.defaultWorkspaceId;
+    // Native hints are rebuildable and may be consulted by every process sharing sessions/.
+    partitions[profile]=encode(x,g,ws,ts,x.cache);
+  }
+  return {partitions,residentPreviousStatus,taskOwners};
+}
+function combine(into,from,label){for(const [key,value] of Object.entries(from)){if(has(into,key))throw Error(`Duplicate ${label} in storage partitions: ${key}`);into[key]=value;}}
+export function mergeStorages(partitions,spec,{original,restoreUnarmed=false}={}){
+  const p=ownershipSpec(spec), profiles=[...p.workProfiles,WORKER_PROFILE];
+  if(!object(partitions)||Object.keys(partitions).length!==profiles.length||profiles.some(profile=>!has(partitions,profile)))throw Error('Incomplete storage partitions');
+  const ws=dict(),ts=dict(), byProfile=dict(), workspaceIds=[], pins=[], archives=[], cache=dict(), seen=new Set();
+  for(const profile of profiles){
+    const row=byProfile[profile]=readStorages(partitions[profile]);
+    combine(ws,row.ws,'workspace');combine(ts,row.ts,'schedule');workspaceIds.push(...row.g.workspaceIds);
+    for(const [source,target] of [[row.pins,pins],[row.archives,archives]])for(const id of source){
+      if(seen.has(id))throw Error('Duplicate pinned or archived session ownership');seen.add(id);target.push(id);
+    }
+  }
+  const baseline=original?readStorages(original):null, first=byProfile[p.defaultProfile], r=owners(p,ws);
+  if(!has(ts,p.residentTaskId))throw Error('Resident task missing from Dreaming partition');
+  for(const profile of profiles){
+    const row=byProfile[profile];
+    if(row.s.unit.version!==first.s.unit.version)throw Error('Schedule domain versions disagree');
+    if(Object.values(row.ws).some(w=>r.workspace(w)!==profile)||Object.entries(row.ts).some(([id,t])=>r.task(id,t)!==profile)||[...row.pins,...row.archives].some(id=>r.session(id)!==profile))throw Error('Row is in the wrong partition');
+    for(const [key,value] of Object.entries(row.cache)){
+      // Prefer the session owner's current hint. Duplicated cache rows are never authoritative.
+      if(!has(cache,key)||r.session(CACHE.exec(key)[1])===profile)cache[key]=value;
+    }
+  }
+  const g={initialized:true,workspaceIds:ordered(baseline?.g.workspaceIds??[],workspaceIds),pinnedSessionIds:ordered(baseline?.pins??[],pins),archivedSessionIds:ordered(baseline?.archives??[],archives)};
+  const priorDefault=baseline?.g.defaultWorkspaceId;
+  const defaultSide=priorDefault&&has(ws,priorDefault)?r.workspace(ws[priorDefault]):p.defaultProfile;
+  const defaultId=byProfile[defaultSide].g.defaultWorkspaceId??first.g.defaultWorkspaceId;
+  if(defaultId!==undefined)g.defaultWorkspaceId=defaultId;
+  if(restoreUnarmed){
+    if(!baseline||!has(baseline.ts,p.residentTaskId)||ts[p.residentTaskId].status!=='paused')throw Error('Missing or inconsistent unarmed Resident rollback evidence');
+    const latest=ts[p.residentTaskId], saved=baseline.ts[p.residentTaskId];
+    // Undo only the imposed pause, keeping all other newest fields and native receipts.
+    if(!['active','paused'].includes(saved.status??'active'))throw Error('Invalid pre-migration Resident status');
+    ts[p.residentTaskId]={...latest,status:saved.status??'active'};
+  }
+  return encode(first,g,ws,ts,cache);
 }

@@ -3,22 +3,26 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdir,mkdtemp,readFile,writeFile,rename,symlink} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p3-e2e/',import.meta.url));
+const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/migration/',import.meta.url));
 const load=async name=>import(name).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(name,import.meta.url).href)return {};throw e;});
 const svc=await load('../lib/migrate-storages.mjs');
 const ownership=await load('../../oh-my-bbff-sdk/storage-ownership.js');
 const codec=o=>Buffer.from(JSON.stringify(o,null,2)+'\n');
 const decode=b=>JSON.parse(b.toString());
 const hash=b=>createHash('sha256').update(b).digest('hex');
-async function fixture(){await mkdir(artifact,{recursive:true});const home=await mkdtemp(join(artifact,'fixture-'));return {home,web:join(home,'profiles','web','storages'),dreaming:join(home,'profiles','bbff-dreaming','storages'),legacy:join(home,'storages'),out:join(home,'rollback'),manifest:join(home,'journal.json')};}
+async function fixture(){
+  await mkdir(artifact,{recursive:true});const home=await mkdtemp(join(artifact,'fixture-'));
+  for(const name of ['base','re','aip','bbff-dreaming'])await mkdir(join(home,'profiles',name),{recursive:true});
+  return {home,base:join(home,'profiles','base','storages'),dreaming:join(home,'profiles','bbff-dreaming','storages'),legacy:join(home,'storages'),frozen:join(home,'storages.bbff-frozen'),manifest:join(home,'hub','partition','activation.json')};
+}
 const word=(entries,order,extra={})=>codec({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:order,pinnedSessionIds:[],archivedSessionIds:[],...extra},tables:{workspaces:entries}});
 const sched=(tasks,version=2)=>codec({unit:{name:'schedule',version},global:null,tables:{tasks}});
 const target=(id,sid)=>({record:{id,kind:'rrule',scheduledAt:'2026-12-01T12:30:00.000Z'},status:'active',target:{kind:'session',sessionId:sid},pendingDelivery:{targetSessionId:sid},lastDelivery:{scheduledAt:'2026-11-28T12:30:00.000Z',messageId:`msg-${id}`,targetSessionId:sid},deliveryHistory:{records:[{messageId:`msg-${id}`}],earlierRecordsUnavailable:false}});
 function source(f){const resident=target('resident-task','session-resident'), ordinary=target('web-task','session-web');const d=join(f.home,'dreaming'), w=join(f.home,'ordinary');
-  return {resident,ordinary,owners:{dreamingCwd:d,residentSessionId:'session-resident',residentTaskId:'resident-task',sessionCwds:{'session-web':w,'session-resident':d}}, files:{
+  return {resident,ordinary,owners:{dreamingCwd:d,residentSessionId:'session-resident',residentTaskId:'resident-task',residentPresetId:'oh-my-bbff-memory-dreaming',defaultProfile:'base',workProfiles:['base','re','aip'],workspaceRules:[],sessionCwds:{'session-web':w,'session-resident':d}}, files:{
     'workspace.json':word({dream:{path:d,sessionIds:['session-resident']},web:{path:w,sessionIds:['session-web']}},['dream','web'],{defaultWorkspaceId:'web',pinnedSessionIds:['session-web','session-resident']}),
     'schedule.json':sched({'resident-task':resident,'web-task':ordinary}),
     'session_projcache/sessions/session-web.json':Buffer.from('{"opaque":"web-cache"}\n'),
@@ -27,29 +31,63 @@ function source(f){const resident=target('resident-task','session-resident'), or
 }
 const fspec=async(root, files)=>{for(const [p,b] of Object.entries(files)){const whole=join(root,...p.split('/'));await mkdir(join(whole,'..'),{recursive:true});await writeFile(whole,b);}};
 
-test('rollback merge preserves latest per-owner schedule receipts and cache bytes, not stale snapshot rows',async()=>{
-  const f=await fixture(),s=source(f), newer={...s.resident,record:{...s.resident.record,scheduledAt:'2026-12-02T12:30:00.000Z'},lastDelivery:{messageId:'latest-resident-receipt'}};
-  const web={'workspace.json':word({web:{path:s.owners.sessionCwds['session-web'],sessionIds:['session-web']}},['web'],{defaultWorkspaceId:'web',pinnedSessionIds:['session-web']}),'schedule.json':sched({'web-task':s.ordinary}),'session_projcache/sessions/session-web.json':s.files['session_projcache/sessions/session-web.json']};
-  const dreaming={'workspace.json':word({dream:{path:s.owners.dreamingCwd,sessionIds:['session-resident']}},['dream']),'schedule.json':sched({'resident-task':newer}),'session_projcache/sessions/session-resident.json':s.files['session_projcache/sessions/session-resident.json']};
-  const result=svc.mergeStorages({web,dreaming},s.owners);
-  assert.deepEqual(decode(result['schedule.json']).tables.tasks,{'resident-task':newer,'web-task':s.ordinary});
-  assert.deepEqual(decode(result['workspace.json']).global.workspaceIds,['web','dream']);
-  assert.deepEqual(result['session_projcache/sessions/session-resident.json'],dreaming['session_projcache/sessions/session-resident.json']);
-  const dup={...web,'schedule.json':sched({'web-task':s.ordinary,'resident-task':newer})};assert.throws(()=>svc.mergeStorages({web:dup,dreaming},s.owners),/duplicate|wrong partition/i);
+test('maps N-way by membership, path segments, and trusted scheduling facts, copying every cache',async()=>{
+  const f=await fixture(), s=source(f), lab=join(f.home,'lab'), analysis=join(f.home,'analysis'), lookalike=lab+'-tools';
+  const owners={...s.owners,defaultProfile:'base',workProfiles:['base','lab-work','analysis-work'],workspaceRules:[{path:lab,profile:'lab-work'},{path:analysis,profile:'analysis-work'}],residentPresetId:'oh-my-bbff-memory-dreaming',sessionCwds:{...s.owners.sessionCwds,'session-web':join(analysis,'header-is-not-membership'),'session-ungrouped':join(analysis,'sub')}};
+  const tasks={'resident-task':s.resident,'lab-owner':target('lab-owner','session-web'),'unknown':target('unknown','missing'),'one':{...target('one','session-ungrouped'),target:{kind:'new_once',sessionId:'session-ungrouped',create:{cwd:analysis}}},'new':{...target('new','unknown-reservation'),target:{kind:'new',create:{cwd:lookalike}}}};
+  const files={...s.files,'workspace.json':word({lab:{path:join(lab,'sub'),sessionIds:['session-web']},edge:{path:lookalike,sessionIds:[]},dream:{path:s.owners.dreamingCwd,sessionIds:['session-resident']}},['lab','edge','dream'],{defaultWorkspaceId:'lab',pinnedSessionIds:['session-web','missing']}),'schedule.json':sched(tasks)};
+  const {partitions,residentPreviousStatus}=svc.splitStorages(files,owners);
+  const ids=(profile,file,table)=>Object.keys(decode(partitions[profile][file]).tables[table]);
+  assert.deepEqual(Object.keys(partitions),['base','analysis-work','lab-work','bbff-dreaming']);
+  assert.deepEqual(ids('base','workspace.json','workspaces'),['edge']);assert.deepEqual(ids('lab-work','workspace.json','workspaces'),['lab']);
+  assert.deepEqual(ids('base','schedule.json','tasks'),['unknown','new']);assert.deepEqual(ids('lab-work','schedule.json','tasks'),['lab-owner']);assert.deepEqual(ids('analysis-work','schedule.json','tasks'),['one']);
+  assert.deepEqual(decode(partitions.base['workspace.json']).global.pinnedSessionIds,['missing']);
+  assert.equal(decode(partitions['bbff-dreaming']['schedule.json']).tables.tasks['resident-task'].status,'paused');assert.equal(residentPreviousStatus,'active');
+  for(const side of Object.values(partitions))for(const [name,bytes] of Object.entries(s.files).filter(([k])=>k.startsWith('session_projcache/')))assert.deepEqual(side[name],bytes);
+  const rolled=svc.mergeStorages(partitions,owners,{original:files});
+  assert.deepEqual(decode(rolled['workspace.json']).global.workspaceIds,['lab','edge','dream']);
+  assert.deepEqual(decode(rolled['schedule.json']).tables.tasks['lab-owner'],tasks['lab-owner']);
 });
-test('offline plan splits exact sequences and pauses only the existing Resident; rollback retains changed receipts',async()=>{
+
+test('reverse merge keeps latest authoritative receipts and deduplicates rebuildable caches',async()=>{
+  const f=await fixture(),s=source(f), {partitions}=svc.splitStorages(s.files,s.owners);
+  const newer={...s.resident,record:{...s.resident.record,scheduledAt:'2026-12-02T12:30:00.000Z'},lastDelivery:{messageId:'latest-resident-receipt'}};
+  const hints='session_projcache/sessions/session-resident.json';partitions['bbff-dreaming'][hints]=Buffer.from('latest-worker-hint');
+  partitions['bbff-dreaming']['schedule.json']=sched({'resident-task':newer});
+  const result=svc.mergeStorages(partitions,s.owners,{original:s.files});
+  assert.deepEqual(decode(result['schedule.json']).tables.tasks,{'resident-task':newer,'web-task':s.ordinary});
+  assert.deepEqual(decode(result['workspace.json']).global.workspaceIds,['dream','web']);
+  assert.deepEqual(result[hints],partitions['bbff-dreaming'][hints]);
+  partitions.base['schedule.json']=sched({'web-task':s.ordinary,'resident-task':newer});
+  assert.throws(()=>svc.mergeStorages(partitions,s.owners),/duplicate|wrong partition/i);
+});
+test('final freeze keeps exact legacy bytes; reverse merge promotes latest receipts back to native default',async()=>{
   const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
-  const cfg={...f,ownership:s.owners,inspectOffline:()=>[]};const plan=await svc.planMigration(cfg);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]};const plan=await svc.planMigration(cfg);
   const receipt=await svc.applyMigration(cfg,plan.id);assert.equal(receipt.phase,'activated');
-  assert.deepEqual(decode(await readFile(join(f.web,'workspace.json'))).global.workspaceIds,['web']);
+  await assert.rejects(lstat(f.legacy),{code:'ENOENT'});
+  assert.deepEqual(await readFile(join(f.frozen,'schedule.json')),s.files['schedule.json']);
+  assert.deepEqual(decode(await readFile(join(f.base,'workspace.json'))).global.workspaceIds,['web']);
   const moved=decode(await readFile(join(f.dreaming,'schedule.json'))).tables.tasks;
   assert.deepEqual(moved,{'resident-task':{...s.resident,status:'paused'}});assert.equal(receipt.residentPreviousStatus,'active');
-  assert.deepEqual(await readFile(join(f.web,'session_projcache','sessions','session-web.json')),s.files['session_projcache/sessions/session-web.json']);
-  assert.equal(receipt.outputs.web['schedule.json'],hash(await readFile(join(f.web,'schedule.json'))));
+  assert.deepEqual(await readFile(join(f.base,'session_projcache','sessions','session-resident.json')),s.files['session_projcache/sessions/session-resident.json']);
+  assert.equal(receipt.outputs.base['schedule.json'],hash(await readFile(join(f.base,'schedule.json'))));
   assert.equal((await svc.applyMigration(cfg,plan.id)).alreadyApplied,true);
   await writeFile(join(f.dreaming,'schedule.json'),sched({'resident-task':{...moved['resident-task'],lastDelivery:{messageId:'latest'}}}));
-  const restore=await svc.planMigration({...cfg,direction:'merge'});await svc.applyMigration({...cfg,direction:'merge'},restore.id);
-  assert.equal(decode(await readFile(join(f.out,'schedule.json'))).tables.tasks['resident-task'].lastDelivery.messageId,'latest');
+  const rollback={...cfg,direction:'merge',activationId:plan.id};const restore=await svc.planMigration(rollback);await svc.applyMigration(rollback,restore.id);
+  const merged=decode(await readFile(join(f.legacy,'schedule.json'))).tables.tasks;
+  assert.equal(merged['resident-task'].lastDelivery.messageId,'latest');assert.equal(merged['resident-task'].status,'active');
+  assert.deepEqual(await readFile(join(f.frozen,'schedule.json')),s.files['schedule.json']);
+});
+test('crash after the last same-volume rename recovers without exposing a legacy root',async()=>{
+  const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]},p=await svc.planMigration(cfg);
+  await assert.rejects(svc.applyMigration({...cfg,renameDirectory:async(a,b)=>{await rename(a,b);if(b===f.frozen)throw Error('power loss after freeze');}},p.id),/power loss/);
+  assert.equal(decode(await readFile(f.manifest)).phase,'prepared');
+  await assert.rejects(lstat(f.legacy),{code:'ENOENT'});assert.deepEqual(await readFile(join(f.frozen,'schedule.json')),s.files['schedule.json']);
+  assert.equal((await svc.applyMigration(cfg,p.id)).phase,'activated');
+  const rollback={...cfg,direction:'restore',activationId:p.id},restore=await svc.planMigration(rollback);
+  assert.equal((await svc.applyMigration(rollback,restore.id)).phase,'rolled-back');
   assert.deepEqual(await readFile(join(f.legacy,'schedule.json')),s.files['schedule.json']);
 });
 test('refuses alias, an active process, pre-existing target, unknown domain and mutated approval',async()=>{
@@ -57,17 +95,17 @@ test('refuses alias, an active process, pre-existing target, unknown domain and 
   const cfg={...f,ownership:s.owners,inspectOffline:()=>[]};
   await assert.rejects(svc.planMigration({...cfg,inspectOffline:()=>[{pid:42}]}),/offline|writer/i);
   const plan=await svc.planMigration(cfg);
-  await mkdir(f.web,{recursive:true});await assert.rejects(svc.applyMigration(cfg,plan.id),/target.*exists/i);
-  await rename(f.web,f.web+'.held');
+  await mkdir(f.base,{recursive:true});await assert.rejects(svc.applyMigration(cfg,plan.id),/target.*exists/i);
+  await rename(f.base,f.base+'.held');
   await writeFile(join(f.legacy,'schedule.json'),sched({'web-task':s.ordinary,'resident-task':{...s.resident,status:'paused'}}));
   await assert.rejects(svc.applyMigration(cfg,plan.id),/fingerprint|approval/i);
   await mkdir(join(f.dreaming,'..'),{recursive:true});await symlink(f.legacy,f.dreaming,process.platform==='win32'?'junction':'dir');
   await assert.rejects(svc.planMigration(cfg),/alias|link/i);
   for(const files of [{...s.files,'schedule.json':sched({},99)},{...s.files,'unknown.json':codec({})}])assert.throws(()=>svc.splitStorages(files,s.owners),/version|unknown/i);
 });
-test('refuses wrong Resident target, unknown schedule ownership and pending workspace mutation',async()=>{
+test('refuses wrong Resident target, conflicting known destinations and pending workspace mutation',async()=>{
   const f=await fixture(),s=source(f);
-  for(const [tasks,error] of [[{'resident-task':target('resident-task','session-web')},/resident.*target/i],[{'resident-task':s.resident,'unknown-task':target('unknown-task','session-other')},/ownership/i]])assert.throws(()=>svc.splitStorages({...s.files,'schedule.json':sched(tasks)},s.owners),error);
+  for(const [tasks,error] of [[{'resident-task':target('resident-task','session-web')},/resident.*target/i],[{'resident-task':s.resident,'conflict':{...s.ordinary,record:{...s.ordinary.record,id:'conflict'},pendingDelivery:{targetSessionId:'session-other'}}},/conflicting schedule destination/i]])assert.throws(()=>svc.splitStorages({...s.files,'schedule.json':sched(tasks)},s.owners),error);
   const w=decode(s.files['workspace.json']);w.global.pendingMutation={operation:'delete'};assert.throws(()=>svc.splitStorages({...s.files,'workspace.json':codec(w)},s.owners),/pending workspace/i);
 });
 test('failed second directory rename is journaled; exact retry finishes, tampered stage refuses',async()=>{
@@ -75,7 +113,7 @@ test('failed second directory rename is journaled; exact retry finishes, tampere
   const cfg={...f,ownership:s.owners,inspectOffline:()=>[]};const plan=await svc.planMigration(cfg);
   await assert.rejects(svc.applyMigration({...cfg,renameDirectory:(a,b)=>b===f.dreaming?Promise.reject(Error('fault stage rename')):rename(a,b)},plan.id),/fault stage rename/);
   assert.equal(JSON.parse(await readFile(f.manifest,'utf8')).phase,'prepared');
-  const stage=JSON.parse(await readFile(f.manifest,'utf8')).stages.dreaming;
+  const stage=JSON.parse(await readFile(f.manifest,'utf8')).stages['bbff-dreaming'];
   const path=join(stage,'schedule.json'), good=await readFile(path);await writeFile(path,'tompered');
   await assert.rejects(svc.applyMigration(cfg,plan.id),/hash|changed/i);await writeFile(path,good);
   assert.equal((await svc.applyMigration(cfg,plan.id)).phase,'activated');
