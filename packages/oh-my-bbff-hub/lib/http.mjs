@@ -9,7 +9,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devices,remote,published,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,published,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -52,7 +52,7 @@ export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devic
         if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
         send(res,202,{status:'draining'});void drain().catch(onError);return;
       }
-      if(method==='POST'&&path==='/api/v1/instances/web/open'){
+      if(method==='POST'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/open'){
         const launch=await openInstance?.();if(!launch)return send(res,409,{code:'NOT_READY'});
         const id=randomUUID(), expire=Date.now()+15000;
         for(const [key,t] of tickets)if(t.expire<=Date.now())tickets.delete(key);
@@ -68,12 +68,12 @@ export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devic
         return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
       }
       if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{revision:revision(),instances:[ctl.view()]});
-      if(method==='GET'&&path==='/api/v1/instances/web/logs'){
+      if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);
         if(!/^\d{1,3}$/.test(param)||n<1||n>200)return send(res,400,{code:'INVALID_LINES'});
         return send(res,200,await ctl.logs(n));
       }
-      if(method==='POST'&&path==='/api/v1/instances/web/actions'){
+      if(method==='POST'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/actions'){
         if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'EXPECTED_JSON'});
         let body;try{body=await readBody(req);}catch{return send(res,400,{code:'INVALID_BODY'});}
         if(!body||Object.keys(body).length!==1||!['start','stop','restart'].includes(body.action))return send(res,400,{code:'INVALID_ACTION'});

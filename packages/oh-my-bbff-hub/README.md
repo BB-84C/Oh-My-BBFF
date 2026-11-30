@@ -1,20 +1,58 @@
 # Oh-My-BBFF Hub
 
-Standalone local supervisor for one installed DeepSeek Harness `web` profile. The Hub requires Node 22 or newer. DSH has its own Node requirement and is not installed by this package.
+The Hub runs one DeepSeek Harness Web profile under a per-user Windows scheduled task. It requires Node 22+ and DSH 0.2.2-rc.2 or newer. Lifecycle installation is supported on **Windows only**. The Hub does not install DSH or change your DSH credentials, profiles, sessions, or workspace data.
 
-```text
-oh-my-bbff-hub serve --dsh-entry <absolute-path-to-dsh-lib-bin.js>
-oh-my-bbff-hub open
+## Install and start
+
+```sh
+dsh plugin --profile bbff-hub add oh-my-bbff-hub
 ```
 
-Open the complete link printed by `serve` or `open`. It expires after 60 seconds or one successful use. The onboarding page is loopback-only and lists the child status, memory alert, controls, and recent redacted logs. The first launch does **not** start DSH. Set `DSH_HOME` as for DSH, and let the Hub create its own files. Use a new home for experiments, not an active home. Never start a second DSH on the same home’s storage. If another DSH cannot be distinguished from a same-home instance, Hub refuses to start a replacement.
+Stop your existing DSH process and any launcher that would restart it, then run:
 
-When the instance is READY, **Open** opens the native DSH interface in a new tab. The Hub exchanges the native launch token privately; the token is not returned to the browser. The Hub binding defaults to 3079 and does not claim native DSH ports 3080 or 3081. No proxy, mobile gateway, pairing, or multi-profile management is included.
+```sh
+dsh bbff-hub setup
+```
 
-## Windows interactive logon
+Open the complete one-time link from the command within 60 seconds. The onboarding page shows the managed profile. Select **Open** to sign into its Web UI through the local gate. `dsh bbff-hub open` prints a fresh link. Never paste a link or pairing code into logs or chat.
 
-From a stable installation, run the packaged `scripts/service.ps1` with `install`, then `start`. Installation initially leaves the current user's task disabled. `status` verifies the owned listener. `stop` disables the task first, then asks the Hub to drain and checks that it exited. `uninstall` performs the same stop and then deletes only the matching registration. Use the same home, port and executable arguments across calls. `oh-my-bbff-hub open` opens the local onboarding sign-in flow for a scheduled Hub. These commands do not adopt an unrelated native DSH installation.
+The dedicated `bbff-hub` profile only dispatches these commands. Do not install application bundles into it. The managed DSH profile defaults to `web` and can be selected with `dsh bbff-hub setup --profile NAME`. Setup refuses to start if another DSH may own the same storage or if an expected port is occupied. It does not stop or adopt an existing process. Running setup on a verified healthy installation prints a new sign-in link without installing or launching a duplicate.
 
-macOS and Linux child lifecycle return `UNSUPPORTED`; `scripts/service.sh` is an **untested template renderer**, not a registration or installation action.
+```sh
+dsh bbff-hub status
+dsh bbff-hub open
+dsh bbff-hub pair "My phone"
+dsh bbff-hub uninstall
+```
 
-Stopping the Hub foreground process deliberately keeps its owned DSH child alive so a later Hub can adopt it. If you intend to stop both, use the onboarding Stop action and wait for `STOPPED` before closing the Hub. A live but unhealthy child and high memory both alert without automatic termination.
+Uninstall disables the owned registration before stopping its verified DSH and Hub processes. It then removes the scheduled task. DSH user data and configuration are retained. Repeated uninstall returns an uninstalled status without touching another process.
+
+## Optional settings
+
+Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not generated or modified by setup. Relative overlay paths are relative to the DSH home.
+
+```json
+{
+  "profile": "web",
+  "hubPort": 3079,
+  "legacyPort": 3080,
+  "gatePort": "auto",
+  "heapMiB": 4096,
+  "overlayFiles": ["overlays/my-profile.patch.yml"]
+}
+```
+
+- `profile`: managed Web application profile. `--profile` takes precedence at setup.
+- `hubPort`: loopback onboarding port. Defaults to `3079`.
+- `legacyPort`: old DSH port checked before installing. Defaults to `3080`.
+- `gatePort`: loopback browser gate. Defaults to an allocated port. Use a number to keep a fixed port.
+- `heapMiB`: optional Node heap limit. Omit to use Node defaults.
+- `overlayFiles`: ordered DSH `--patch` files applied after the profile. The Hub does not edit them.
+
+The Hub reads the service settings captured by setup, not changes made later to the input file. Uninstall and run setup again to change the configuration.
+
+## Optional remote access
+
+To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. Use `dsh bbff-hub remote plan` for the exact `tailscale serve` mappings and `dsh bbff-hub remote status` to verify them after applying the displayed commands. **Setup and uninstall never modify Tailscale.** Remove any Serve mappings you applied when you no longer need them. This feature uses a separate device gate and does not import a previous pairing store.
+
+For first phone sign-in, issue a code with `dsh bbff-hub pair "My phone"`. Enter it on the published Hub page, then select **Open**. A signed-out request is sent to pairing, never to a native DSH token.

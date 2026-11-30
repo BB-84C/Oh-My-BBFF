@@ -47,10 +47,10 @@ test('effective overlay rejects a wrong storage root even for the correct role a
  assert.throws(()=>api.assertComposition(workerRows.replace("ctx.get('profileContext').dir + '/storages'","dshHomePath('storages')"),'bbff-dreaming'),/effective storage/i);
  assert.throws(()=>api.assertComposition(workerRows.replace('- id: schedule\n  disabled: true','- id: schedule'),'bbff-dreaming'),/schedule/i);
 });
-test('worker argv assigns an explicit nonreserved loopback port and no public authority',()=>{
+test('a named profile argv assigns an explicit nonreserved loopback port',()=>{
  const settings={profile:'bbff-dreaming',shim:'shim',entry:'bin',overlay:'overlay',port:48177};
  const args=buildArgv(settings);assert.deepEqual(args.slice(3),['--profile','bbff-dreaming','--patch','overlay','--host','127.0.0.1','--port','48177','--no-open']);
- assert.throws(()=>buildArgv({...settings,port:3080}),/port/);assert.throws(()=>buildArgv({...settings,authorities:['public.invalid:443']}),/private|worker/i);
+ assert.throws(()=>buildArgv({...settings,port:3080}),/port/);assert.throws(()=>buildArgv({...settings,profile:'../outside'}),/profile/i);
 });
 test('shared startup mutex refuses overlapping process work even across profile controllers',async()=>{
  const serialize=api.partitionStartup();let ready,release;const entered=new Promise(r=>ready=r);

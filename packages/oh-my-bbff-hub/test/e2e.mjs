@@ -17,13 +17,15 @@ const under=(parent,child)=>{const r=relative(parent,child);return !r.startsWith
 const parent=await realpath(resolve(process.argv[2]??cap));
 assert.ok(under(await realpath(cap),parent),'E2E path must be under dedicated artifact root');
 const root=mkdtempSync(join(parent,'live-')), home=join(root,'home'),tmp=join(root,'tmp');
-const baseline=JSON.parse(readFileSync(join(cap,'baseline.json'),'utf8').replace(/^\uFEFF/,''));
+const baselinePath=process.argv[4];
+const baseline=baselinePath?JSON.parse(readFileSync(await realpath(resolve(baselinePath)),'utf8').replace(/^\uFEFF/,'')):null;
 const record=(name,data)=>appendFileSync(join(root,'events.jsonl'),JSON.stringify({at:new Date().toISOString(),name,...data})+'\n');
 const file=(name,value)=>writeFileSync(join(root,name),JSON.stringify(value,null,2)+'\n');
 const env={...Object.fromEntries(Object.entries(process.env).filter(([k])=>['SYSTEMROOT','WINDIR','COMSPEC','PATH','PATHEXT','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMDATA','USERNAME','USERDOMAIN','SYSTEMDRIVE','OS','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS'].includes(k.toUpperCase()))),DSH_HOME:home,HOME:join(root,'user'),USERPROFILE:join(root,'user'),APPDATA:join(root,'user','roaming'),LOCALAPPDATA:join(root,'user','local'),TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(root,'store'),npm_config_cache:join(root,'cache'),NO_COLOR:'1',DO_NOT_TRACK:'1'};
 for(const p of [tmp,env.APPDATA,env.LOCALAPPDATA,env.npm_config_store_dir])mkdirSync(p,{recursive:true});
 Object.assign(process.env,{TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:env.npm_config_store_dir});
-const entry=resolve(process.argv[3]??'C:/Users/Administrator/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/lib/bin.js');
+assert.ok(process.argv[3],'Usage: node test/e2e.mjs <artifact-directory> <DSH entry> [exact baseline receipt]');
+const entry=await realpath(resolve(process.argv[3]));
 const preload=fileURLToPath(new URL('../lib/no-console-window.cjs',import.meta.url));
 const native=windowsAdapter(), created=[];
 const adapter={...native,async inventory(){
@@ -31,7 +33,7 @@ const adapter={...native,async inventory(){
   // This exemption exists only in the owned, virgin-home harness. The live producer is unchanged
   // from before the random test home existed, and was never a child of this run. No generic allowlist.
   return {...result,processes:result.processes.filter(row=>!sameIdentity(row,baseline))};
-},async terminate(identity){assert.notEqual(identity.pid,baseline.pid);assert.ok(identity.commandLine.includes(home));record('owned-terminate',{pid:identity.pid,creationKey:identity.creationKey});await native.terminate(identity);}};
+},async terminate(identity){assert.notEqual(identity.pid,baseline?.pid);assert.ok(identity.commandLine.includes(home));record('owned-terminate',{pid:identity.pid,creationKey:identity.creationKey});await native.terminate(identity);}};
 const port=await (async()=>{const reserve=createServer();reserve.listen(0,'127.0.0.1');await once(reserve,'listening');const p=reserve.address().port;await new Promise(r=>reserve.close(r));assert.ok(![3079,3080,3081].includes(p));return p;})();
 const hubErrors=[];
 let hub;
@@ -42,7 +44,7 @@ const go=async (what)=>{while(hub.supervisor.isBusy())await nap(200);return hub.
 const state=()=>JSON.parse(readFileSync(hubPaths(home).state,'utf8')).instances.web;
 try {
   assert.equal(existsSync(home),false);
-  assert.ok(sameIdentity(await native.inspect(baseline.pid),baseline),'Production identity changed before test');
+  assert.ok(!baseline||sameIdentity(await native.inspect(baseline.pid),baseline),'Production identity changed before test');
   hub=await serveHub({home,port,entry,dshNode:process.execPath,env,adapter,onError:e=>{hubErrors.push(e.message);record('hub-error',{message:e.message});}});
   const paths=hub.paths;for(const d of paths.directories)assert.ok(existsSync(d),d);
   assert.equal(hub.supervisor.view().status,'STOPPED');assert.equal(state().process,null);
@@ -91,7 +93,7 @@ finally {
     if(hub){const row=state();if(row.process&&!created.some(x=>sameIdentity(row.process,x)))created.push(row.process);if(row.launch)await go('stop');await hub.close();}
     for(const p of created){const current=await native.inspect(p.pid);if(sameIdentity(current,p))await adapter.terminate(p);assert.ok(!sameIdentity(await native.inspect(p.pid),p));}
     const inventory=await native.inventory();const remaining=inventory.processes.filter(p=>p.commandLine?.includes(home));
-    assert.deepEqual(remaining,[]);assert.ok(sameIdentity(await native.inspect(baseline.pid),baseline));
+    assert.deepEqual(remaining,[]);assert.ok(!baseline||sameIdentity(await native.inspect(baseline.pid),baseline));
     file('finished.json',{exit:process.exitCode??0,productionUnchanged:true,remaining,created:created.map(({pid,creationKey})=>({pid,creationKey})),hubErrors});
   }catch(error){record('cleanup-error',{message:error.message});throw error;}
 }

@@ -9,9 +9,7 @@ env("DSH_HOME") = WScript.Arguments(0)
 cmd = q & WScript.Arguments(1) & q & " " & q & WScript.Arguments(2) & q & " serve --port " & WScript.Arguments(3) & " --service-id " & WScript.Arguments(4)
 If WScript.Arguments.Count >= 6 Then cmd = cmd & " --dsh-entry " & q & WScript.Arguments(5) & q
 If WScript.Arguments.Count = 7 Then
-  If Len(env("DEEPSEEK_API_KEY")) = 0 Then env("DEEPSEEK_API_KEY") = shell.Environment("USER")("DEEPSEEK_API_KEY")
-  If Len(env("DEEPSEEK_API_KEY")) = 0 Then env("DEEPSEEK_API_KEY") = shell.Environment("SYSTEM")("DEEPSEEK_API_KEY")
-  cmd = cmd & " --cutover-config " & q & WScript.Arguments(6) & q
+  cmd = cmd & " --managed-config " & q & WScript.Arguments(6) & q
 End If
 result = shell.Run(cmd, 0, True)
 WScript.Quit result

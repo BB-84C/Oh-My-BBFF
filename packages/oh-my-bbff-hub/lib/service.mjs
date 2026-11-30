@@ -7,7 +7,7 @@ import {openAuth} from './auth.mjs';
 import {isPort} from './state.mjs';
 export const validServiceId=s=>typeof s==='string'&&/^[a-f0-9]{32}$/.test(s);
 export const serviceReceipt=paths=>join(paths.run,'windows-service.json');
-async function readReceipt(home){
+export async function readServiceReceipt(home){
   const receipt=serviceReceipt(hubPaths(home));
   try{const file=await lstat(receipt);if(!file.isFile()||file.isSymbolicLink()||file.size>32768)throw Error('Invalid service receipt');return JSON.parse(await readFile(receipt,'utf8'));}
   catch(e){if(e.code==='ENOENT')return null;throw e;}
@@ -21,7 +21,7 @@ export async function requestVerifiedDrain(record,{adapter,sessionCookie,request
 }
 export async function controlService(action,serviceId,port,{home=resolveDshHome(),adapter=windowsAdapter()}={}){
   if(!validServiceId(serviceId)||!isPort(port))throw Error('Invalid service registration parameters');
-  const record=await readReceipt(home), listener=await adapter.listener(port);
+  const record=await readServiceReceipt(home), listener=await adapter.listener(port);
   if(listener===null){
     if(record?.serviceId===serviceId&&sameIdentity(await adapter.inspect(record.id.pid),record.id))throw Error('Hub process lives without its expected listener; refusing blind termination');
     return {running:false,port};

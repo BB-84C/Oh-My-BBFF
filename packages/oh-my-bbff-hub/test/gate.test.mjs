@@ -51,6 +51,7 @@ test('pairing form preserves its same-origin POST Origin without sending cross-o
 });
 test('occupied fixed port is refused and excluded ports are never tried',async t=>{
   const blocker=http.createServer(), occupied=await listen(blocker);t.after(()=>blocker.close());
-  for(const port of [3079,3080,3081])await assert.rejects(listenPublic(http.createServer(),port,[]),/reserved/i);
+  await assert.rejects(listenPublic(http.createServer(),3079,[]),/reserved/i);
+  for(const port of [3080,3081])await assert.rejects(listenPublic(http.createServer(),port,[port]),/reserved/i);
   await assert.rejects(listenPublic(http.createServer(),occupied,[]),{code:'EADDRINUSE'});
 });

@@ -15,7 +15,7 @@ if (![exe,cli,home].every(x=>isAbsolute(x)&&!/\p{Cc}/u.test(x)&&parse(x).root!==
 const xml=x=>x.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const unit=x=>'"'+x.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$','$$')+'"';
 if(platform==='darwin')console.log(`<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Label</key><string>com.bb84c.oh-my-bbff-hub</string>
+<plist version="1.0"><dict><key>Label</key><string>org.oh-my-bbff.hub</string>
 <key>ProgramArguments</key><array>${[exe,cli,'serve','--port',port].map(x=>`<string>${xml(x)}</string>`).join('')}</array>
 <key>EnvironmentVariables</key><dict><key>DSH_HOME</key><string>${xml(home)}</string></dict>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>AbandonProcessGroup</key><true/>

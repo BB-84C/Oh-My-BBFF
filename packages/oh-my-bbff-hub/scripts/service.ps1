@@ -1,19 +1,18 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory,Position=0)][ValidateSet('validate','install','start','disable','stop','status','uninstall')][string]$Action,
-  [ValidatePattern('^(Oh-My-BBFF-Hub|BBFF-Hub-Spike-[A-Za-z0-9-]{1,50})$')][string]$TaskName='Oh-My-BBFF-Hub',
+  [ValidatePattern('^Oh-My-BBFF-Hub(?:-[a-f0-9]{16})?$')][string]$TaskName='Oh-My-BBFF-Hub',
   [ValidateRange(1,65535)][int]$Port=3079,
   [Alias('Home')][string]$DshHome,
   [string]$Node=(Get-Command node.exe -ErrorAction Stop).Source,
   [string]$Cli,
   [string]$DshEntry,
-  [string]$CutoverConfig
+  [string]$ManagedConfig
 )
 $ErrorActionPreference='Stop'
 function Item($path){ $i=Get-Item -LiteralPath $path; if($i.PSIsContainer){throw 'Expected a file'}; $i.FullName }
 function Q($s){if($s -match '["%\r\n]' -or $s.EndsWith('\')){throw 'Unsupported path in scheduled action'}; '"'+$s+'"'}
 function X($s){[Security.SecurityElement]::Escape([string]$s)}
-if($Port -in @(3080,3081) -or ($TaskName.StartsWith('BBFF-Hub-Spike-') -and $Port -eq 3079)){throw 'Refusing reserved port'}
 $oldHome=$env:DSH_HOME
 $phase='TASK_PATHS'
 try{
@@ -21,7 +20,7 @@ try{
   if(!$Cli){$Cli=Join-Path $PSScriptRoot '..\bin\oh-my-bbff-hub.mjs'}
   $Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot 'run-hidden.vbs'); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
   if($DshEntry){$DshEntry=Item $DshEntry}
-  if($CutoverConfig){if(!$DshEntry){throw 'DSH entry required in cutover mode'};$CutoverConfig=Item $CutoverConfig}
+  if($ManagedConfig){if(!$DshEntry){throw 'DSH entry required with managed settings'};$ManagedConfig=Item $ManagedConfig}
   $phase='TASK_HOME'
   if($DshHome){$env:DSH_HOME=$DshHome}
   $text=& $Node $Cli service-home
@@ -30,12 +29,12 @@ try{
   if(![IO.Path]::IsPathRooted($homePath) -or [IO.Path]::GetPathRoot($homePath).TrimEnd('\') -eq $homePath.TrimEnd('\')){throw 'Invalid service home'}
   $env:DSH_HOME=$homePath
   $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $hash=[Security.Cryptography.SHA256]::Create(); try{$bytes=$hash.ComputeHash([Text.Encoding]::UTF8.GetBytes("$sid|$TaskName|$homePath|$Port|$Node|$Cli|$DshEntry$(if($CutoverConfig){'|'+$CutoverConfig})"))}finally{$hash.Dispose()}
+  $hash=[Security.Cryptography.SHA256]::Create(); try{$bytes=$hash.ComputeHash([Text.Encoding]::UTF8.GetBytes("$sid|$TaskName|$homePath|$Port|$Node|$Cli|$DshEntry$(if($ManagedConfig){'|'+$ManagedConfig})"))}finally{$hash.Dispose()}
   $id=([BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()).Substring(0,32)
   $description="Oh-My-BBFF Hub registration $id"
   $arguments='//B //Nologo '+(Q $vbs)+' '+(Q $homePath)+' '+(Q $Node)+' '+(Q $Cli)+' '+$Port+' '+$id
   if($DshEntry){$arguments+=' '+(Q $DshEntry)}
-  if($CutoverConfig){$arguments+=' '+(Q $CutoverConfig)}
+  if($ManagedConfig){$arguments+=' '+(Q $ManagedConfig)}
   $cwd=Split-Path -Parent $Cli
   function Lookup { Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue }
   function Owned {
@@ -105,7 +104,7 @@ try{
       $task=Owned
       if(!$task){[ordered]@{installed=$false;taskName=$TaskName}|ConvertTo-Json -Compress;break}
       $running=Control 'status'
-      [ordered]@{installed=$true;enabled=[bool]$task.Settings.Enabled;taskName=$TaskName;runtime=$running} | ConvertTo-Json -Depth 4 -Compress
+      [ordered]@{installed=$true;enabled=[bool]$task.Settings.Enabled;taskName=$TaskName;serviceId=$id;runtime=$running} | ConvertTo-Json -Depth 4 -Compress
     }
     'start' {
       if(!(Owned)){throw 'Hub task not installed'}
@@ -116,7 +115,7 @@ try{
       do {try{$runtime=Control 'status';if($runtime.running){$runtime|ConvertTo-Json -Compress;return}}catch{};Start-Sleep -Milliseconds 500}while((Get-Date) -lt $end)
       throw 'Scheduled Hub listener did not verify in time'
     }
-    'disable' { DisableOwned; @{enabled=$false}|ConvertTo-Json -Compress }
+    'disable' { if(!(Owned)){@{installed=$false;enabled=$false}|ConvertTo-Json -Compress;break}; DisableOwned; @{installed=$true;enabled=$false}|ConvertTo-Json -Compress }
     'stop' { StopOwned | ConvertTo-Json -Compress }
     'uninstall' {
       if(Owned){$null=StopOwned; Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false}

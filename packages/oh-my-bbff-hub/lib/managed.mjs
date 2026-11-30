@@ -1,0 +1,176 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {createHash} from 'node:crypto';
+import {readFile,realpath,lstat,unlink} from 'node:fs/promises';
+import {dirname,isAbsolute,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {PROFILE,HUB_PORT,hubPaths,isHubProfile,resolveDshHome} from './hub-paths.js';
+import {isPort} from './state.mjs';
+import {windowsAdapter,sameIdentity} from './windows.mjs';
+import {readServiceReceipt} from './service.mjs';
+import {openAuth} from './auth.mjs';
+import {withFileLock,writeFileAtomic} from './atomic.mjs';
+import {readSettings} from './hub.mjs';
+import {tailscalePlan} from './remote/transports.mjs';
+
+const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
+const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
+const namedTask=home=>'Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
+const portKeys=['hubPort','gatePort','legacyPort'];
+const allowed=new Set(['profile','hubPort','gatePort','legacyPort','heapMiB','overlayFiles','tailscale']);
+export const managementPath=home=>join(home,'profiles','bbff-hub','hub-registration.json');
+export function validateHubConfig(raw={},home,override){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!allowed.has(key)))throw Error('Invalid Hub configuration: unknown field');
+  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,gatePort:raw.gatePort??'auto',legacyPort:raw.legacyPort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),overlayFiles:raw.overlayFiles??[],...(raw.tailscale===undefined?{}:{tailscale:raw.tailscale})};
+  if(!isHubProfile(config.profile)||!portKeys.every(k=>k==='gatePort'&&config[k]==='auto'||isPort(config[k]))||config.hubPort===3080||config.hubPort===config.gatePort||config.hubPort===config.legacyPort)throw Error('Invalid Hub profile or port assignment');
+  if(config.heapMiB!==undefined&&(!Number.isInteger(config.heapMiB)||config.heapMiB<128))throw Error('Invalid Hub heap limit');
+  if(!Array.isArray(config.overlayFiles)||config.overlayFiles.length>16||config.overlayFiles.some(p=>typeof p!=='string'||!p||/[\r\n\0]/.test(p)))throw Error('Invalid Hub overlay list');
+  config.overlayFiles=config.overlayFiles.map(p=>resolve(home,p));
+  if(config.tailscale){
+    if(typeof config.tailscale!=='object'||Array.isArray(config.tailscale)||Object.keys(config.tailscale).some(k=>!['hostname','hubHttpsPort','webHttpsPort'].includes(k)))throw Error('Invalid Tailscale settings');
+    tailscalePlan({...config.tailscale,hubPort:config.hubPort,webPort:config.gatePort==='auto'?(config.hubPort===1?2:1):config.gatePort});
+  }
+  return config;
+}
+async function json(path){
+  try{const t=await lstat(path);if(!t.isFile()||t.isSymbolicLink()||t.size>65536)throw Error('Invalid Hub settings file');return JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''));}
+  catch(e){if(e.code==='ENOENT')return null;throw e;}
+}
+/** Resolve the current native DSH carrier using the owning package's public bin field. */
+export async function dshInvocation(scriptPath=process.argv[1],exe=process.execPath){
+  const entry=await realpath(scriptPath);let dir=dirname(entry);
+  for(;;){
+    const manifest=await json(join(dir,'package.json'));
+    if(manifest?.name==='@deepseek-ai/dsh'&&typeof manifest.bin?.dsh==='string'&&await realpath(resolve(dir,manifest.bin.dsh))===entry)return {entry,exe:await realpath(exe)};
+    const parent=dirname(dir);if(parent===dir)break;dir=parent;
+  }
+  throw Error('Run this command through the installed DSH launcher: dsh bbff-hub');
+}
+export function isSetupCarrier(identity,{entry,exe}){
+  const argv=[...(identity?.commandLine??'').matchAll(/"([^"]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
+  const casePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
+  if(!casePath(argv[0],exe)||!casePath(identity.executable,exe)||!casePath(argv[1],entry))return false;
+  const args=argv.slice(2), control=args[0]==='--profile'?args.splice(0,2)[1]:args.shift();
+  return control==='bbff-hub'&&args.shift()==='setup'&&(args.length===0||args.length===2&&args[0]==='--profile'&&isHubProfile(args[1]));
+}
+export async function readManagement(home,path=managementPath(home)){
+  const s=await json(path);if(!s)return null;
+  if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s))throw Error('Invalid Hub registration receipt');
+  return {...s,config:validateHubConfig(s.config,home)};
+}
+export function nativeService(s){
+  return async action=>{
+    try{
+      const {stdout}=await exec('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,action,'-TaskName',s.taskName,'-DshHome',s.home,'-Port',String(s.config.hubPort),'-Node',s.exe,'-Cli',helper,'-DshEntry',s.entry,'-ManagedConfig',managementPath(s.home)],{windowsHide:true,timeout:75000,maxBuffer:65536});
+      return JSON.parse(stdout.trim());
+    }catch(e){const phase=e.stderr?.match(/\bBBFF_SERVICE_CHECK (TASK_[A-Z_]+) (0x[\dA-F]{8})\b/);throw Error(`Hub service ${action} failed${phase?` (${phase[1]} ${phase[2]})`:''}.`,{cause:e});}
+  };
+}
+function client(reg,request=fetch){
+ const p=reg.config, paths=hubPaths(reg.home,p.profile), authority=`127.0.0.1:${p.hubPort}`, origin='http://'+authority;
+ async function cookie(){const a=await openAuth(paths,authority,{initialize:false});return (await a.redeem(await a.mint())).split(';')[0];}
+ async function call(path,{method='GET',body}={}){
+   return request(origin+path,{method,redirect:'manual',signal:AbortSignal.timeout(6000),headers:{Origin:origin,Cookie:await cookie(),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ }
+ return {
+   async status(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===p.profile);if(!row)throw Error('Managed profile does not match running Hub');return row;},
+   async action(action){const r=await call('/api/v1/instances/'+encodeURIComponent(p.profile)+'/actions',{method:'POST',body:{action}});if(![200,202].includes(r.status))throw Error(`Hub refused ${action} (${r.status})`);},
+   async pair(name){const r=await call('/api/v1/devices/pairings',{method:'POST',body:{name,access:'operator'}});if(r.status!==201)throw Error(`Hub could not issue a pair code (${r.status})`);const {code,expiresAt}=await r.json();return {code,expiresAt};},
+   async open(){const a=await openAuth(paths,authority,{initialize:false});return `${origin}/?token=${await a.mint()}`;}
+ };
+}
+async function wait(label,fn,ms=90000){const end=Date.now()+ms;while(Date.now()<end){const result=await fn();if(result)return result;await sleep(550);}throw Error(label);}
+const isCandidate=(r,rows)=>!r.ownerId||r.ownerId===rows.ownerId;
+export async function refuseForeignDsh(adapter,known){
+ const rows=await adapter.inventory();
+ const foreign=rows.processes.filter(r=>isCandidate(r,rows)&&!known.some(p=>sameIdentity(r,p)));
+ if(foreign.length)throw Object.assign(Error(`Stop DSH first. Other possible DSH processes: ${foreign.map(p=>p.pid).filter(Number.isInteger).join(', ')||'unknown'}. Nothing was stopped.`),{code:'DSH_ALREADY_RUNNING'});
+}
+export async function managedCommand(command,options={},deps={}){
+  const adapter=deps.adapter??windowsAdapter();if(!adapter.supported)throw Error('Hub lifecycle installation is currently supported on Windows only');
+  const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
+  const useClient=s=>client(s,deps.request??fetch);
+  if(!['setup','uninstall','status','open','pair','remote'].includes(command))throw Error('Unknown Hub command');
+  if(command==='remote')return remoteCommand(await readManagement(home),options);
+  if(command==='status'||command==='open'||command==='pair'){
+    const saved=await readManagement(home);
+    if(!saved){if(command==='status')return {installed:false};throw Error('Run dsh bbff-hub setup first.');}
+    const service=await serviceFor(saved)('status');
+    if(command==='status')return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,...(service.runtime?.running?{instance:await useClient(saved).status()}: {})};
+    if(!service.runtime?.running)throw Error('Hub is not running; run dsh bbff-hub setup');
+    return command==='open'?useClient(saved).open():useClient(saved).pair(options.name);
+  }
+  return withFileLock(path,async()=>{
+    let saved=await readManagement(home);
+    if(command==='uninstall'){
+      if(!saved)return {installed:false};
+      await removeManaged(saved,serviceFor(saved),adapter,useClient(saved));await unlink(path);return {installed:false};
+    }
+    if(saved){
+      if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');
+      const live=await serviceFor(saved)('status');
+      if(live.runtime?.running){
+        const view=await useClient(saved).status();
+        if(view.status==='READY')return {profile:view.profile,url:await useClient(saved).open(),alreadyInstalled:true};
+      }
+      throw Error('Hub is already registered but not ready. Inspect status or uninstall before retrying setup.');
+    }
+    const config=validateHubConfig(await json(join(home,'hub.config.json'))??{},home,options.profile), caller=await adapter.inspect(process.pid);
+    if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
+    await refuseForeignDsh(adapter,[caller]);
+    for(const port of new Set([config.hubPort,config.legacyPort,...(config.gatePort==='auto'?[]:[config.gatePort])]))if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
+    const native=await (deps.dshInvocation??dshInvocation)();
+    // Verify the DSH loader accepts this profile and declared overlays before starting any service.
+    try{await (deps.compose??compose)(native,home,config);}
+    catch(e){throw Error('DSH profile or overlay could not be composed. No service was installed.',{cause:e});}
+    await refuseForeignDsh(adapter,[caller]);
+    saved={...native,home,taskName:namedTask(home),carrier:caller,config};
+    await writeFileAtomic(path,JSON.stringify(saved)+'\n');
+    const service=serviceFor(saved), web=useClient(saved);
+    try{
+      const staged=await service('install');if(!staged.installed||staged.enabled!==false)throw Error('Hub task did not install disabled');
+      const started=await service('start');
+      const id=(await readServiceReceipt(home))?.id;
+      if(!started?.running||started.pid!==id?.pid||started.creationKey!==id.creationKey||!sameIdentity(await adapter.inspect(id.pid),id))throw Error('Hub task does not own its listener');
+      await refuseForeignDsh(adapter,[caller,id]);
+      const inert=await web.status();if(inert.status!=='STOPPED'||inert.pid!==null||inert.desired!=='stopped')throw Error('Hub is not inert before profile Start');
+      await web.action('start');
+      await wait('Managed DSH did not become ready',async()=>{const v=await web.status();if(['CONFLICT','FAILED','BACKOFF'].includes(v.status))throw Error('Managed DSH did not start: '+(v.lastError??v.status));return v.status==='READY';});
+      return {profile:config.profile,url:await web.open(),alreadyInstalled:false};
+    }catch(e){
+      try{await removeManaged(saved,service,adapter,web);await unlink(path);}
+      catch(rollback){throw Error(`${e.message} Automatic cleanup could not be verified; run dsh bbff-hub status.`,{cause:rollback});}
+      throw e;
+    }
+  });
+}
+async function compose(native,home,config){
+  const {stdout}=await exec(native.exe,[native.entry,'--profile',config.profile,...config.overlayFiles.flatMap(p=>['--patch',p]),'--dump-config'],{env:{...process.env,DSH_HOME:home},windowsHide:true,timeout:25000,maxBuffer:4**20});
+  if(!/^\- id: webserver\s*$/m.test(stdout)||!/^\- id: web-runtime\s*$/m.test(stdout))throw Error('The selected DSH profile is not a Web application');
+}
+async function removeManaged(saved,service,adapter,web){
+  const disabled=await service('disable');
+  if(disabled?.enabled!==false)throw Error('Hub task disable could not be verified');
+  if(disabled.installed===false)return;
+  const live=await service('status');
+  if(live.runtime?.running){
+    const v=await web.status();
+    if(v.status!=='STOPPED'||v.desired!=='stopped'||v.pid!==null){await web.action('stop');await wait('Managed DSH did not stop',async()=>{const r=await web.status();if(r.status==='CONFLICT')throw Error('Managed DSH identity conflict');return r.status==='STOPPED'&&r.pid===null&&r.desired==='stopped';});}
+  }else{
+    const savedState=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+    if(savedState?.instances?.[saved.config.profile]?.launch)throw Error('Hub is not running to attest the saved DSH child; refusing blind removal');
+  }
+  const off=await service('uninstall');
+  if(off.installed!==false||await adapter.listener(saved.config.hubPort)!==null)throw Error('Hub task or listener did not disappear');
+}
+async function remoteCommand(saved,{action='plan'}={}){
+  if(!saved)throw Error('Run dsh bbff-hub setup first.');
+  if(!saved.config.tailscale)throw Error('Configure tailscale in hub.config.json before setup.');
+  const state=await readSettings(saved.home), webPort=state.instances[saved.config.profile].publicPort;
+  const plan=tailscalePlan({...saved.config.tailscale,hubPort:saved.config.hubPort,webPort});
+  if(action==='plan')return plan;
+  if(action!=='status')throw Error('Use dsh bbff-hub remote plan or remote status. Apply the displayed Serve commands explicitly.');
+  const {stdout}=await exec('tailscale',['serve','status','--json'],{windowsHide:true,timeout:7000,maxBuffer:65536});
+  const current=JSON.parse(stdout);return Object.fromEntries(Object.entries(plan).map(([k,v])=>[k,{authority:v.authority,configured:current?.Web?.[v.authority.includes(':')?v.authority:v.authority+':443']?.Handlers?.['/']?.Proxy===v.args.at(-1)}]));
+}
