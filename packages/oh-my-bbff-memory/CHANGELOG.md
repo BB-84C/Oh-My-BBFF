@@ -1,7 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
-## Unreleased
+## 1.0.6 — independent Dreaming profile
 
+- **Separate interactive Memory from Dreaming.** The Hub can run ordinary Memory in working profiles and the existing Resident in a dedicated worker without loading it twice. Standalone installs still use the default combined entry.
+- **Protect the shared session store.** Split roles check write ownership before opening native session logs. Dreaming can read committed ordinary-session history without taking over the session. A held Resident writer is reported without creating a replacement.
+- **Serialize shared settings and memory writes.** Split writers use compatible PID locks and preserve the shared stores across profiles.
 - **Recover incompatible Memory lock records explicitly.** An old JSON mutation lock now reports its path and recorded PID without retrying or removing it. The upgrade and rollback instructions cover both lock formats.
 - **Publish candidate proposals atomically.** Inventory only sees completed proposals, not their temporary files.
 

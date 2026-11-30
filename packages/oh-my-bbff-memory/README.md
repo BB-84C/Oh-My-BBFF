@@ -12,8 +12,8 @@ and can merge, rewrite or archive entries while keeping history and a revert pat
 - DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
 - [oh-my-bbff-widgets](../oh-my-bbff-widgets/README.md) for the Memory and Dreaming cards and the
   settings page.
-- A DSH model route for the Resident if you want Dreaming to run. It uses your current DSH model
-  unless you pin one.
+- A DSH model route for Dreaming. A newly created Resident can inherit the DSH default. An
+  existing Resident keeps its own saved route unless you set a fixed route in Memory settings.
 
 ## Install
 
