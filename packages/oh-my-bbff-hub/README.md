@@ -71,6 +71,10 @@ The scheduled service uses the current Windows user's Task Scheduler logon envir
 3. Compare `instances.<profile>.process` in `$DSH_HOME/hub/state.json` and `id` in `$DSH_HOME/hub/run/windows-service.json` with current Windows process metadata. `Get-CimInstance Win32_Process -Filter 'ProcessId=<saved PID>'` shows creation time, command line, and executable for that exact PID. If a process exists but the birth or another identity field does not match, do not signal it. If the Hub cannot verify a live child or descendant, inspect the reported PID before proceeding.
 4. Prefer retrying `dsh bbff-hub uninstall`. Only after confirming the task is absent, both saved processes are gone, and all Hub and child ports are free, archive stale Hub runtime receipts if they still block setup: `hub/state.json`, `hub/run/windows-service.json`, and `profiles/bbff-hub/hub-registration.json`. Leave `hub.config.json`, overlays, DSH profiles, and sessions untouched.
 
+## Recover a held profile cutover
+
+If verification fails before the first write, cancel from the local Hub. After a write, the Hub holds the affected profiles offline. Use the isolated repair assistant and the [recovery guide](docs/RECOVERY.md). Do not start another work DSH or replace newer data with an old backup. A completed switch has a separate **Undo**.
+
 ## Optional remote access
 
 To use Tailscale, configure your tailnet `hostname` and the Hub’s `hubHttpsPort` before setup. In the multi-profile topology, use **Remote access** in the local Hub to publish approved addresses or preview and confirm a port change. Hub snapshots the prior Serve rules, refuses foreign rules, and verifies the new mappings without restarting DSH. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. Never forward these loopback listeners through a raw TCP tunnel or proxy (such as Tailscale `--tcp`, Windows portproxy, or `ssh -L`). Use the configured HTTPS routes.

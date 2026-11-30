@@ -56,21 +56,17 @@ test('unknown native failure remains held across triggers, without unconfirmed r
   const exact=await eventually(async()=>{const [,v]=await api(c);return v.can.apply&&v.plan;});
   assert.equal((await api(c,'apply',{planId:exact.id,confirm:true}))[0],202);
   let calls=0;
-  const deps={home,apply:async(_r,step,mark)=>{calls++;await step('storage');await mark();throw Error('Foreign changed');}};
+  const deps={home,apply:async(_r,step,mark)=>{calls++;await step('storage');await mark();throw Object.assign(Error('Serve changed'),{code:'REMOTE_CONFLICT'});}};
   assert.equal((await executeCutover(deps)).phase,'held');assert.equal((await executeCutover(deps)).phase,'held');assert.equal(calls,1);
   const rebuilt=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>({prior:{},blockers:[],stop:[]}),
-    recover:async()=>({binding:{recovery:true},public:{}}),recycle:async()=>{},resume:()=>assert.fail('Cancel recovery cannot boot the prior still-mutated topology')});
-  assert.equal(rebuilt.frozen(),true);assert.equal((await api(rebuilt))[1].can.previewRollback,true);
-  assert.equal((await api(rebuilt,'preview',{direction:'rollback'}))[0],202);
-  let recovery=await eventually(async()=>{const [,v]=await api(rebuilt);return v.can.rollback&&v.plan;});
-  assert.equal(recovery.recovery,true);assert.equal(recovery.exact,true);
-  assert.equal((await api(rebuilt,'cancel',{planId:recovery.id,confirm:true},'other'))[0],200);
-  assert.equal((await cutoverJournal(home).read()).phase,'held');assert.equal((await cutoverJournal(home).read()).previous,undefined);
-  assert.equal((await api(rebuilt,'preview',{direction:'rollback'}))[0],202);
-  recovery=await eventually(async()=>{const [,v]=await api(rebuilt);return v.can.rollback&&v.plan;});
-  assert.equal((await api(rebuilt,'rollback',{planId:recovery.id,confirm:true},'other'))[0],202);
-  assert.equal((await executeCutover({home,rollback:async(record,step,mark)=>{assert.equal(record.plan.recovery,true);await step('serve');await mark();}})).phase,'rolled-back');
-  const normal=await createCutover({home,config:{},topology:()=> 'legacy'});assert.equal((await api(normal))[1].can.preview,false);
+    recycle:()=>assert.fail('Cannot automatically retry a partial apply'),resume:()=>assert.fail('Cannot cancel a partial apply')});
+  assert.equal(rebuilt.frozen(),true);
+  const [,first]=await api(rebuilt);assert.equal(first.checking,true);assert.ok(Object.values(first.can).every(v=>v===false));
+  assert.equal(first.repair.needed,true);
+  assert.equal((await api(rebuilt,'preview',{direction:'rollback'}))[0],409);
+  assert.equal((await api(rebuilt,'apply',{planId:exact.id,confirm:true},'other'))[0],409);
+  assert.equal((await api(rebuilt,'cancel',{planId:exact.id,confirm:true},'other'))[0],409);
+  assert.equal((await cutoverJournal(home).read()).phase,'held');
 });
 
 test('browser observation is single flight and never waits for a slow native census',async()=>{

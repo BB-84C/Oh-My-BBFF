@@ -265,28 +265,6 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     return {public:{...view,workspaces,schedule,resident:{sessionId:own.residentSessionId,taskId:own.residentTaskId},profileState:{...view.profileState,inboxCount:custody.inboxes.length,uiRows:custody.uiAdded}},
       binding:{direction,input,overlays,installed,compositions,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
   }
-  async function planRecovery(held,inspectOffline){
-    await requireOffline(inspectOffline,home);
-    const b=held.exact, {input,own}=b;
-    const profile=await loadPartitionRecord(paths,paths.profileState), storage=await loadPartitionRecord(paths,paths.journal);
-    const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline};
-    const c=profile?await planProfileStateRollback(relocation,b.custodyId):null;
-    const {planStorageRollback}=await import('./migrate-storages.mjs');
-    const m=storage?await planStorageRollback({home,ownership:own,activationId:b.activationId,inspectOffline},{mode:'compensate'}):null;
-    let remote=null;
-    if(b.remote){
-      const {hostname,states,before,after}=b.remote, raw=await nativeRoutes(tailscaleRunner,hostname);
-      if(!states.some(s=>same(s,raw)))throw fail('REMOTE_CONFLICT','Serve does not match a known cutover state. No rule was changed.');
-      const active=[...before,...after].filter(r=>raw.Web[hostname+':'+r.httpsPort]?.Handlers?.['/']?.Proxy===r.target);
-      remote=descriptor(hostname,raw,active,before);
-    }
-    await requireOffline(inspectOffline,home);
-    const {stop,id,exact,direction,...base}=held.plan;
-    return {public:{...base,recovery:true,workspaces:base.workspaces.map(r=>({...r,profile:'web'})),schedule:base.schedule.map(r=>({...r,profile:'web'})),
-      teams:{scope:'shared-home',defaultProfile:'web'},profileState:{...base.profileState,source:input.defaultProfile,target:'web',stockReset:false},
-      instances:Object.entries(b.restore.instances).map(([profile,r])=>({profile,autoStart:r.desired==='running',publicPort:r.publicPort,httpsPort:remote?.after.find(x=>x.profile===profile)?.httpsPort??null,publish:!!remote?.after.some(x=>x.profile===profile)})),serve:{before:remote?.before??[],after:remote?.after??[]}},
-      binding:{direction:'rollback',recovery:true,input,own,restore:b.restore,activationId:b.activationId,migrationId:m?.id??null,custodyId:c?b.custodyId:null,custodyRollbackId:c?.id??null,remote}};
-  }
   async function boot(record,step,mark){
     const {cutoverInspector,applyHubCutover}=await import('./managed.mjs'), inspectOffline=cutoverInspector(adapter,{hubPort:port});
     const b=record.exact, {input,own,overlays}=b, relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline,beforeMutation:mark};
@@ -314,19 +292,10 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     }else{
       const reverse={...storage,activationId:b.activationId,direction:'merge'};
       if(b.custodyId)approved((await planProfileStateRollback(relocation,b.custodyId)).id,b.custodyRollbackId,'Profile rollback');
-      if(b.recovery){
-        const {planStorageRollback,applyStorageRollback}=await import('./migrate-storages.mjs'), mode='compensate';
-        if(b.migrationId&&migrationJournal?.phase!=='rolled-back')approved((await planStorageRollback(reverse,{mode})).id,b.migrationId,'Native compensation');
-        if(!b.migrationId&&migrationJournal||!b.custodyId&&profileJournal)throw fail('STALE_PLAN','A newer migration stage exists. Preview restoration again.');
-        await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);
-        await step('profile-state');if(b.custodyId)await rollbackProfileState(relocation,b.custodyId,b.custodyRollbackId);
-        await step('storage');if(b.migrationId)await applyStorageRollback(reverse,{mode,approval:b.migrationId});
-      }else{
-        if(migrationJournal?.phase!=='rolled-back')approved((await planMigration(reverse)).id,b.migrationId,'Native rollback');
-        await step('profile-state');await rollbackProfileState(relocation,b.custodyId,b.custodyRollbackId);
-        await step('storage');await applyMigration(reverse,b.migrationId);
-        await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);
-      }
+      if(migrationJournal?.phase!=='rolled-back')approved((await planMigration(reverse)).id,b.migrationId,'Native rollback');
+      await step('profile-state');await rollbackProfileState(relocation,b.custodyId,b.custodyRollbackId);
+      await step('storage');await applyMigration(reverse,b.migrationId);
+      await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);
       const path=hubPaths(home).state;
       await withFileLock(path,async()=>{
         await requireOffline(inspectOffline,home);const old=validateState(JSON.parse(await readFile(path,'utf8')));
@@ -338,7 +307,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     }
     await step('restart');
   }
-  return {planDraft,planExact,planRecovery,boot};
+  return {planDraft,planExact,boot};
 }
 
 /** Spawned only by the scheduler-owned Hub bootstrap; no request payload or

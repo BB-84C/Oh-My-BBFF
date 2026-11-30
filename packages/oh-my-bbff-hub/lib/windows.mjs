@@ -1,7 +1,5 @@
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-const execute=promisify(execFile);
+import {windowsPowerShell} from './windows-powershell.mjs';
 const helper=fileURLToPath(new URL('./windows-identity.ps1',import.meta.url));
 const fields=['pid','creationKey','executable','commandLine','sessionId','ownerId'];
 export const sameIdentity=(a,b)=>!!a&&!!b&&fields.every(k=>a[k]===b[k]);
@@ -9,7 +7,7 @@ export function windowsAdapter(platform=process.platform) {
   const call=async args=>{
     if(platform!=='win32')throw Object.assign(Error('UNSUPPORTED: Hub child lifecycle has only a Windows implementation'),{code:'UNSUPPORTED'});
     let stdout;
-    try{({stdout}=await execute('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',helper,...args],{windowsHide:true,timeout:args[0]==='terminate'?65000:12000,maxBuffer:2*1024*1024}));}
+    try{({stdout}=await windowsPowerShell(['-File',helper,...args],{timeout:args[0]==='terminate'?65000:12000,maxBuffer:2*1024*1024}));}
     catch(e){throw Error('Windows process verification failed; no replacement was started',{cause:e});}
     return JSON.parse(stdout.trim());
   };

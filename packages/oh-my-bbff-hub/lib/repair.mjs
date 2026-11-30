@@ -1,0 +1,58 @@
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {hubPaths} from './hub-paths.js';
+import {vetPartitionPath} from './migrate-storages.mjs';
+import {openState} from './state.mjs';
+import {makeSupervisor} from './supervisor.mjs';
+import {createLaunchOps} from './launch.mjs';
+import {nativeProfileRunner} from './profiles.mjs';
+import {sameIdentity} from './windows.mjs';
+const exec=promisify(execFile);
+const conflict=(message)=>Object.assign(Error(message),{status:409,code:'REPAIR_UNAVAILABLE'});
+export const repairHome=home=>join(home,'hub','repair','home');
+
+/** The rescue process uses a separate DSH_HOME, not just a replacement storage
+ * row. It cannot acquire ordinary session writers or read live profile patches
+ * by accident. Direct owner opens its loopback URL, never via Serve. */
+export async function createRepairAssistant({home,port,registration,adapter,identity,env=process.env,onError=()=>{}}){
+  const nested=repairHome(home), paths=hubPaths(nested), {entry,exe}=registration;
+  const conform=async()=>{
+    for(const p of [nested,join(nested,'profiles'),join(nested,'profiles','web'),join(nested,'storages'),join(nested,'sessions')])await vetPartitionPath(home,p);
+  };
+  let ctl,store,ops,starting=false,closed=false,error=null,timer;
+  const current=()=>store?.snapshot().instances.web;
+  async function init(){
+    if(ctl)return;
+    await conform();await mkdir(nested,{recursive:true,mode:0o700});await conform();
+    const nativeEnv={...env,DSH_HOME:nested};
+    const boot=await exec(exe,[entry,'--profile','web','--dump-config'],{cwd:nested,env:nativeEnv,windowsHide:true,timeout:45000,maxBuffer:8*1024*1024});
+    if(!/^- id: webserver\s*$/m.test(boot.stdout))throw conflict('Cannot verify a stock repair Web.');
+    const runner=nativeProfileRunner({home:nested,entry,dshNode:exe,env:nativeEnv});await runner(['profiles','stock','web']);
+    store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p)});
+    ops=createLaunchOps({paths,hubPort:port,adapter,entry,dshNode:exe,env:nativeEnv,stock:true,peer:p=>sameIdentity(p,identity)});
+    ctl=makeSupervisor({store,ops,profile:'web'});
+    timer=setInterval(()=>void ctl.tick().catch(onError),2000);timer.unref();
+  }
+  return {
+    view(){const v=ctl?.view();return {status:error?'FAILED':starting?'STARTING':v?.status==='READY'?'READY':v?.status==='STARTING'?'STARTING':['CONFLICT','FAILED','UNHEALTHY','BACKOFF'].includes(v?.status)?'FAILED':'STOPPED',error:error??v?.lastError??null};},
+    start(){
+      if(closed||starting)throw conflict('Repair assistant is not ready to start.');
+      if(ctl?.view().status==='READY')return false;
+      starting=true;error=null;
+      setImmediate(()=>void (async()=>{
+        try{await init();if(!await ctl.action('start'))throw conflict('Repair assistant launch did not verify.');}
+        catch(e){error=e.message;onError(e);}finally{starting=false;}
+      })());return true;
+    },
+    async open(){
+      if(!ctl||ctl.view().status!=='READY')throw conflict('Repair assistant is not ready.');
+      const row=current(), result=await ops.openNative(row), url=new URL(result?.location??'http://invalid');
+      if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||Number(url.port)!==row.backendPort||await adapter.listener(row.backendPort)!==row.process?.pid)throw conflict('Repair assistant listener could not be attested.');
+      return url.href;
+    },
+    async stop(){if(starting)throw conflict('Wait for the repair assistant launch to settle.');if(!ctl)return true;return await ctl.action('stop')===true;},
+    async close(){closed=true;clearInterval(timer);await ctl?.close();}
+  };
+}

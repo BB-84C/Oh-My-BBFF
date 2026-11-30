@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {createServer} from 'node:net';
+import {once} from 'node:events';
+import {mkdir,mkdtemp,readFile,writeFile,realpath,rename} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+import {partitionFence} from '../lib/partition-launch.mjs';
+import {applyMigration,partitionPaths,planMigration,applyStorageRollback,planStorageRollback,fingerprint} from '../lib/migrate-storages.mjs';
+import {applyProfileState,planProfileState,planProfileStateRollback,rollbackProfileState} from '../lib/profile-state.mjs';
+import {cutoverJournal,interruptedCutover} from '../lib/cutover.mjs';
+import {cutoverNative} from '../lib/cutover-native.mjs';
+import {serveHub} from '../lib/hub.mjs';
+import {windowsAdapter} from '../lib/windows.mjs';
+
+const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/native-chain');
+const entry=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
+const gated={skip:!entry?'Set DSH_HUB_NATIVE_TEST_ENTRY to installed DSH native entry':false};
+const json=(path,v)=>writeFile(path,JSON.stringify(v,null,2)+'\n');
+const load=async p=>JSON.parse(await readFile(p,'utf8'));
+async function ephemeral(){const s=createServer().listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise((yes,no)=>s.close(e=>e?no(e):yes()));return p;}
+async function sample(){
+  const nativeFile=await realpath(entry), req=createRequire(nativeFile), mod=name=>import(pathToFileURL(req.resolve(name)).href);
+  const [boot,bundles]=await Promise.all([mod('@deepseek-ai/dsh-app-boot'),mod('@deepseek-ai/dsh-official-bundles')]);
+  await mkdir(scratch,{recursive:true});const home=await realpath(await mkdtemp(join(scratch,'chain-'))), paths=partitionPaths(home);
+  for(const p of ['web','base','bbff-dreaming'])boot.initProfile(join(home,'profiles',p),bundles.PROFILE_TEMPLATES.web.bundles);
+  const dream=join(home,'dreaming'), work=join(home,'work');await mkdir(dream);await mkdir(work);await mkdir(paths.legacy);
+  const row=(id,target)=>({record:{id,title:id,scheduledAt:'2039-12-01T12:00:00.000Z'},status:'active',target:{kind:'session',sessionId:target}});
+  const doc={unit:{name:'schedule',version:2},global:null,tables:{tasks:{resident:row('resident','session-resident'),ordinary:row('ordinary','session-work')}}};
+  await json(join(paths.legacy,'schedule.json'),doc);
+  await json(join(paths.legacy,'workspace.json'),{unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:['dream','work']},tables:{workspaces:{dream:{path:dream,sessionIds:['session-resident']},work:{path:work,sessionIds:['session-work']}}}});
+  const own={dreamingCwd:dream,residentSessionId:'session-resident',residentTaskId:'resident',residentPresetId:'oh-my-bbff-memory-dreaming',defaultProfile:'base',workProfiles:['base'],workspaceRules:[],sessionCwds:{'session-resident':dream,'session-work':work}};
+  const platform=windowsAdapter();
+  // Same sole census seam as the wider rehearsal. Never read or signal
+  // unrelated owners from this test; real loopback listener/Hub are untouched.
+  const adapter={...platform,inventory:async()=>{const r=await platform.inventory();return {...r,processes:r.processes.filter(p=>p.commandLine?.toLowerCase().includes(home.toLowerCase())),uninspectablePids:[]};}};
+  const inspectOffline=async()=>platform.supported?(await adapter.inventory()).processes:[];
+  const custody={home,entry:nativeFile,sourceProfile:'web',targetProfile:'base',inspectOffline};
+  const port=await ephemeral(), restore={schemaVersion:1,homeId:'22222222-2222-4222-8222-222222222222',hubPort:port,profile:'web',revision:0,instances:{web:{desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:{consecutiveFailures:0,nextAttemptAtUtc:null,latched:false},lastFailure:null,lastTransitionUtc:new Date().toISOString()}}};
+  await mkdir(join(home,'hub'),{recursive:true});await json(join(home,'hub','state.json'),restore);
+  const profileStateId=(await planProfileState(custody)).id, cfg={home,ownership:own,profileStateId,inspectOffline};
+  const m=await planMigration(cfg);
+  return {home,paths,doc,restore,cfg,custody,profileStateId,m,nativeFile,adapter,port,own};
+}
+async function assertLegacyHub(f){
+  // No fake Hub startup/readiness, launch implementation or handler.
+  const server=await serveHub({home:f.home,port:f.port,entry:f.nativeFile});
+  try{
+    const url=await server.launchUrl(), auth=await fetch(url,{redirect:'manual'});assert.equal(auth.status,303);
+    const cookie=auth.headers.get('set-cookie').split(';')[0], r=await fetch(`http://127.0.0.1:${f.port}/api/v1/instances`,{headers:{Cookie:cookie}});
+    assert.equal(r.status,200);const body=await r.json();assert.equal(body.schemaVersion,undefined);assert.deepEqual(body.instances.map(x=>x.profile),['web']);assert.equal(body.instances[0].status,'STOPPED');
+  }finally{await server.close();}
+}
+
+test('Windows Hub ACL check runs from a PowerShell 7 parent without its module path', {skip:process.platform!=='win32'||!process.env.DSH_HUB_TEST_PS7_MODULE_PATH},async()=>{
+  await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'winps-'));
+  const before=process.env.PSModulePath;
+  process.env.PSModulePath=process.env.DSH_HUB_TEST_PS7_MODULE_PATH;
+  try{await windowsAdapter().privateDirectory(home);assert.equal(process.env.PSModulePath,process.env.DSH_HUB_TEST_PS7_MODULE_PATH);}
+  finally{if(before===undefined)delete process.env.PSModulePath;else process.env.PSModulePath=before;}
+});
+
+test('native split interrupted before custody: exact compensation clears fence and the real legacy Hub boots',gated,async()=>{
+  const f=await sample(), {paths}=f;
+  await assert.rejects(applyMigration({...f.cfg,renameDirectory:async(a,b)=>{await rename(a,b);if(b===paths.frozen)throw Error('lost power after split rename');}},f.m.id),/lost power/);
+  assert.equal((await partitionFence({home:f.home})).phase,'pending');
+  const cfg={...f.cfg,activationId:f.m.id}, plan=await planStorageRollback(cfg,{mode:'compensate'});
+  await applyStorageRollback(cfg,{mode:'compensate',approval:plan.id});
+  assert.equal((await partitionFence({home:f.home})).phase,'rolled-back');assert.deepEqual(await load(join(paths.legacy,'schedule.json')),f.doc);
+  await assertLegacyHub(f);
+});
+
+for(const cut of ['before-final-rename','after-final-rename'])test(`native merge ${cut}: owner Resume completes using the existing exact rollback approval`,gated,async()=>{
+  const f=await sample(),{home,paths}=f;
+  await applyMigration(f.cfg,f.m.id);await applyProfileState(f.custody,f.profileStateId);
+  const workerSchedule=join(home,'profiles','bbff-dreaming','storages','schedule.json'), latest=await load(workerSchedule);
+  latest.tables.tasks.resident.lastDelivery={messageId:'receipt-only-after-split',targetSessionId:'session-resident',scheduledAt:'2039-12-01T11:45:00Z'};await json(workerSchedule,latest);
+  const cfg={...f.cfg,activationId:f.m.id,direction:'merge'}, rollback=await planStorageRollback(cfg,{mode:'merge'});
+  const custodyRollback=await planProfileStateRollback(f.custody,f.profileStateId);
+  await rollbackProfileState(f.custody,f.profileStateId,custodyRollback.id);
+  await assert.rejects(applyStorageRollback({...cfg,renameDirectory:async(a,b)=>{
+    if(b===paths.legacy&&cut==='before-final-rename')throw Error('lost power in merge');
+    await rename(a,b);if(b===paths.legacy&&cut==='after-final-rename')throw Error('lost power in merge');
+  }},{mode:'merge',approval:rollback.id}),/lost power/);
+  assert.equal((await load(paths.journal)).phase,'rollback-prepared');assert.equal((await partitionFence({home})).phase,'pending');
+  const exact={direction:'rollback',input:{defaultProfile:'base'},own:f.own,custodyId:f.profileStateId,custodyRollbackId:custodyRollback.id,migrationId:rollback.id,activationId:f.m.id,remote:null,restore:f.restore};
+  const id=fingerprint(exact), plan={id,direction:'rollback',exact:true}, operation={id:'f1111111-1111-4111-8111-111111111111',direction:'rollback',state:'pending'};
+  const j=cutoverJournal(home);await j.save(interruptedCutover({phase:'rolling-back',accepted:new Date().toISOString(),mutated:true,direction:'rollback',plan,operation,exact,progress:[{id:'storage',state:'running',direction:'rollback'}]},Object.assign(Error('interrupted'),{code:'CUTOVER_INTERRUPTED'})));
+  const native=cutoverNative({home,port:f.port,registration:{entry:f.nativeFile,exe:process.execPath,config:{profile:'web'}},adapter:f.adapter});
+  // This deliberately calls the legitimate deterministic primitive with its
+  // existing approval, not a browser Resume action (removed by ruling #28).
+  await native.boot(await j.read(),async()=>{},async()=>{});
+  assert.equal((await load(paths.journal)).phase,'rolled-back');
+  assert.equal((await partitionFence({home})).phase,'rolled-back');
+  const data=await load(join(paths.legacy,'schedule.json'));assert.equal(data.tables.tasks.resident.lastDelivery.messageId,'receipt-only-after-split');
+  await assertLegacyHub(f);
+});

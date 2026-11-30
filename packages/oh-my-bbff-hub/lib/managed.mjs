@@ -13,6 +13,7 @@ import {nativeProfileRunner} from './profiles.mjs';
 import {armPartition,openPartitionV2,partitionFence} from './partition-launch.mjs';
 import {applyMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
+import {windowsPowerShell} from './windows-powershell.mjs';
 import {readServiceReceipt,lastServiceError} from './service.mjs';
 import {openAuth} from './auth.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
@@ -76,7 +77,7 @@ export async function readManagement(home,path=managementPath(home)){
 export function nativeService(s){
   return async action=>{
     try{
-      const {stdout}=await exec('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',script,action,'-TaskName',s.taskName,'-DshHome',s.home,'-Port',String(s.config.hubPort),'-Node',s.exe,'-Cli',helper,'-DshEntry',s.entry,'-ManagedConfig',managementPath(s.home)],{windowsHide:true,timeout:75000,maxBuffer:65536});
+      const {stdout}=await windowsPowerShell(['-File',script,action,'-TaskName',s.taskName,'-DshHome',s.home,'-Port',String(s.config.hubPort),'-Node',s.exe,'-Cli',helper,'-DshEntry',s.entry,'-ManagedConfig',managementPath(s.home)],{timeout:75000,maxBuffer:65536});
       return JSON.parse(stdout.trim());
     }catch(e){const phase=e.stderr?.match(/\bBBFF_SERVICE_CHECK (TASK_[A-Z_]+) (0x[\dA-F]{8})\b/);throw Error(`Hub service ${action} failed${phase?` (${phase[1]} ${phase[2]})`:''}.`,{cause:e});}
   };

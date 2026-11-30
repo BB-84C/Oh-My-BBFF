@@ -434,7 +434,7 @@ export async function createOpenUrl(home=resolveDshHome()){
 export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,tailscaleRunner,profile=PROFILE,...options}={}){
   if(!isPort(port)||port===3080||!isHubProfile(profile))throw Error('Invalid Hub port or profile');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
-  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl,fleet,cutover;
+  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl,fleet,cutover,rescue;
   const controlRoutes=new Map(), webRoutes=new Map(), relayState=new Map();
   const pairingUrls=()=>[...webRoutes.values()].map(route=>route.pairingUrl);
   function addRoutes(control,web){
@@ -462,7 +462,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   await once(api,'listening'); // singleton acquired before any directory write
   let timer,startLegacy,legacyRoutes;
   let closing;
-  const close=()=>closing??=(async()=>{clearInterval(timer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;await rescue?.close();})();
   try{
     const requested=hubPaths(home,profile);
     let actualHome;
@@ -534,15 +534,15 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const input=await readCutoverInput(actualHome,port).catch(e=>{onError(e);return null;});
         const {cutoverNative,inspectCutover}=await import('./cutover-native.mjs');
         const native=cutoverNative({home:actualHome,port,registration:options.registration,adapter,tailscaleRunner,env:options.env});
+        const {createRepairAssistant}=await import('./repair.mjs');
+        if(options.cutoverBoot?.phase==='held')rescue=await createRepairAssistant({home:actualHome,port,registration:options.registration,adapter,identity:id,env:options.env,onError});
         const inspect=()=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter,hubIdentity:id});
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
-        cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,
+        cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,repair:rescue,
           exact:(direction,record)=>native.planExact(direction,record,async()=>{
             const c=await inspect();return [...c.blockers,...c.stop];
           }),
-          recover:held=>native.planRecovery(held,async()=>{
-            const c=await inspect();return [...c.blockers,...c.stop];
-          }),
+
           async quiesce(observed){
             if(fleet?.hasPending()||runtimeStamp(store.snapshot())!==observed.stamp)throw failure('STALE_PLAN');
             const controls=fleet?new Map([...fleet.supervisors,...(fleet.worker?[[DREAMING_PROFILE,fleet.worker]]:[])]):new Map([[profile,supervisor]]);

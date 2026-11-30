@@ -9,7 +9,7 @@
   "exports": { "./command": "./lib/command-startup.mjs", "./cordis.patch.yml": "./cordis.patch.yml", "./package.json": "./package.json" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
   "bin": { "oh-my-bbff-hub": "./bin/oh-my-bbff-hub.mjs" },
-  "files": ["bin/", "lib/", "web/", "bridge/", "scripts/service.sh", "scripts/service.ps1", "scripts/run-hidden.vbs", "cordis.patch.yml", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "files": ["bin/", "lib/", "web/", "bridge/", "scripts/service.sh", "scripts/service.ps1", "scripts/run-hidden.vbs", "cordis.patch.yml", "README.md", "docs/RECOVERY.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
   "scripts": { "test": "node --test test/*.test.mjs" },
   "dependencies": { "yaml": "2.9.1" },
   "repository": { "type": "git", "url": "git+https://github.com/BB-84C/Oh-My-BBFF.git", "directory": "packages/oh-my-bbff-hub" }

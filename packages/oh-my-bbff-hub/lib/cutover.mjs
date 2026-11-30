@@ -18,6 +18,7 @@ const progress=(step,state='running',direction='apply',recovery=false)=>{
   return order.map((id,i)=>({id,direction,state:i<order.indexOf(step)?'done':id===step?state:'pending'}));
 };
 const statusError=e=>({code:e.code??'CUTOVER_RECOVERY_REQUIRED',message:e.message});
+
 // Never include a previous operation's previous link, a browser credential,
 // or an in-flight worker receipt in the one predecessor needed for Cancel.
 const previousOf=r=>r?(({previous,session,worker,...rest})=>rest)(r):null;
@@ -81,11 +82,12 @@ export function cutoverJournal(home){
     if(r.version!==1||r.home!==home||!phases.includes(r.phase)||!['apply','rollback'].includes(r.direction)||!r.plan?.id||r.plan.direction!==r.direction||r.accepted&&(!r.exact||fingerprint(r.exact)!==r.plan.id))throw Error('Invalid Hub cutover journal');
     return r;
   };
-  return {read,async save(r){await vetPartitionPath(home,file,{file:true});await writeFileAtomic(file,encode({version:1,home,...r}));},exclusive:fn=>withFileLock(file,fn)};
+  return {read,async save(r){await vetPartitionPath(home,file,{file:true});await writeFileAtomic(file,encode({version:1,home,...r}));},
+    exclusive:fn=>withFileLock(file,fn)};
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,recover,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, busy=false, cached=null, sampling=null;
   const save=async next=>{await j.save(next);current=next;};
@@ -97,45 +99,47 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
     if(!sampling&&(!cached||now()-cached.at>=5000))sampling=Promise.resolve().then(inspect).catch(e=>({blockers:[{pid:null,label:e.message}]})).then(result=>{cached={result,at:now()};}).finally(()=>{sampling=null;});
     return cached?.result??{blockers:[]};
   };
-  const canRecover=()=>!!recover&&current?.direction==='apply'&&current.phase==='held'&&current.mutated===true;
   function view(observed){
     const phase=cutoverFrozen(current)||!preview?current?.phase??'idle':'preview', t=topology();
-    const live=observed??(available()&&(preview||cutoverFrozen(current))&&!busy?observe():{blockers:[]});
+    const live=observed??(available()&&typeof inspect==='function'&&!busy?observe():{blockers:[]});
+    const readyToAct=!!(observed??cached?.result)&&!busy;
     const plan=cutoverFrozen(current)?current.plan:preview?.plan??current?.plan??null;
-    const resumeAllowed=!busy&&phase==='held'&&!!current.accepted&&current.operation?.error?.code!=='STALE_PLAN'&&!live.blockers.length;
-    const confirm=!busy&&(phase==='ready'||resumeAllowed)&&!live.blockers.length;
-    return {available:available(),phase,topology:t,plan,blockers:publicBlockers(live),checking:!!sampling,progress:current?.progress??progress('quiesce','pending',plan?.direction),operation:current?.operation??null,recoveryError:current?.recoveryError??null,
-      can:{preview:available()&&!!direction()&&!frozen(),previewRollback:!busy&&canRecover()&&!live.blockers.length,prepare:!!preview&&!frozen()&&!live.blockers.length,
-        resume:resumeAllowed,apply:confirm&&current.direction==='apply',rollback:confirm&&current.direction==='rollback',cancel:!busy&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
+    const confirm=readyToAct&&phase==='ready'&&!live.blockers.length;
+    const summary=config?.workspaceRules?{workspaceRules:config.workspaceRules,defaultProfile:config.defaultProfile,stockWeb:true,separateDreaming:true}:null;
+    const repairView=phase==='held'?{needed:true,manualUrl:'/api/v1/cutover/manual',status:'STOPPED',error:null,...repair?.view()}:null;
+    return {available:available(),phase,topology:t,summary,plan,blockers:publicBlockers(live),checking:!!sampling,progress:current?.progress??progress('quiesce','pending',plan?.direction),operation:current?.operation??null,repair:repairView,
+      can:{preview:readyToAct&&available()&&!!direction()&&!frozen(),prepare:readyToAct&&!!preview&&!frozen()&&!live.blockers.length,
+        apply:confirm&&current.direction==='apply',rollback:confirm&&current.direction==='rollback',cancel:readyToAct&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
   }
   const validateConfirm=x=>keys(x,['planId','confirm'])&&typeof x.planId==='string'&&HEX.test(x.planId)&&x.confirm===true;
   const refuse=live=>{if(live.blockers.length)throw fault('DSH_ALREADY_RUNNING','Stop the listed DSH processes first.',409,{blockers:publicBlockers(live)});};
+  const requireObservation=()=>{
+    if(!cached){observe();throw fault('CUTOVER_CHECKING','Waiting for the first local process check.');}
+    refuse(cached.result);
+  };
   const abort=async(next,e)=>{
     onError(e);
-    await save({...next,phase:'failed',progress:progress('preview','failed'),operation:{...next.operation,state:'failed',error:{code:e.code??'CUTOVER_PREPARE_FAILED',message:e.message}}});
+    await save({...next,phase:'failed',progress:progress('preview','failed',next.direction,!!next.plan.recovery),operation:{...next.operation,state:'failed',error:{code:e.code??'CUTOVER_PREPARE_FAILED',message:e.message}}});
   };
   async function call({method,path,session,body}){
     if(method==='GET'&&path==='/api/v1/cutover')return [200,await view()];
     if(method!=='POST'||!available())return [404,{code:'NOT_FOUND'}];
     const route=path.slice('/api/v1/cutover/'.length), input=await body();
+    if(route.startsWith('repair/')){
+      if(current?.phase!=='held'||!repair)return [409,{code:'CUTOVER_PHASE'}];
+      try{
+        if(route==='repair/open'&&keys(input,[]))return [201,{url:await repair.open()}];
+        if(route==='repair/start'&&keys(input,['confirm'])&&input.confirm===true)return [repair.start()?202:200,repair.view()];
+        if(route==='repair/stop'&&keys(input,['confirm'])&&input.confirm===true)return [await repair.stop()?200:409,repair.view()];
+        return [400,{code:'BAD_REQUEST'}];
+      }catch(e){if(e.status)return [e.status,{code:e.code,message:e.message}];throw e;}
+    }
     if(!['preview','prepare','apply','rollback','cancel'].includes(route))return [404,{code:'NOT_FOUND'}];
     try{return await j.exclusive(async()=>{
       if(busy)throw fault('ACTION_PENDING');
       current=await j.read();
       if(route==='preview'){
         if(!keys(input,['direction']))throw fault('BAD_REQUEST','Choose apply or rollback.',400);
-        if(input.direction==='rollback'&&canRecover()){
-          const held=previousOf(current), operation={id:randomUUID(),direction:'rollback',state:'pending',error:null};
-          busy=true;
-          setImmediate(()=>void j.exclusive(async()=>{
-            try{
-              const observed=await inspect();refuse(observed);if(observed.stop.length)throw fault('DSH_ALREADY_RUNNING');
-              const approved=await recover(held,observed), plan={...approved.public,id:fingerprint(approved.binding),direction:'rollback',recovery:true,exact:true,stop:held.plan.stop};
-              await save({phase:'ready',direction:'rollback',plan,prior:observed.prior,previous:held,exact:approved.binding,progress:progress('preview','done','rollback',true),operation:{...operation,state:'succeeded'}});
-            }catch(e){onError(e);await save({...held,recoveryError:{...statusError(e),operationId:operation.id}});}
-          }).catch(onError).finally(()=>{cached=null;busy=false;}));
-          return [202,{operationId:operation.id}];
-        }
         if(input.direction!==direction()||cutoverFrozen(current))throw fault('CUTOVER_PHASE');
         const observed=await inspect(), d=await draft(input.direction,observed,current), plan={...d,direction:input.direction,exact:false,stop:observed.stop.map(x=>({...x,state:'will-stop'}))};
         plan.id=fingerprint(plan);preview={sessionHash:fingerprint(session),observed,plan};cached={result:observed,at:now()};return [200,view(observed)];
@@ -144,14 +148,15 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
         if(!keys(input,['direction','planId','confirm'])||!validateConfirm({planId:input.planId,confirm:input.confirm}))throw fault('BAD_REQUEST','Explicit confirmation required.',400);
         if(cutoverFrozen(current)||!preview||preview.sessionHash!==fingerprint(session)||preview.plan.id!==input.planId||input.direction!==direction()||input.direction!==preview.plan.direction)throw fault('STALE_PLAN');
         const observed=await inspect();refuse(observed);
-        if(observed.stamp!==preview.observed.stamp||fingerprint(await draft(input.direction,observed,current))!==fingerprint((({id,direction,exact,stop,...d})=>d)(preview.plan)))throw fault('STALE_PLAN');
-        const next={phase:'preparing',direction:input.direction,plan:preview.plan,prior:observed.prior,previous:previousOf(current),progress:progress('quiesce','running',input.direction),operation:{id:randomUUID(),direction:input.direction,state:'pending',error:null}};
+        if(observed.stamp!==preview.observed.stamp||fingerprint(await draft(input.direction,observed,current))!==fingerprint((({id,direction,exact,stop,archivesPrevious,...d})=>d)(preview.plan)))throw fault('STALE_PLAN');
+        let next={phase:'preparing',direction:input.direction,plan:preview.plan,prior:observed.prior,previous:previousOf(current),progress:progress('quiesce','running',input.direction),operation:{id:randomUUID(),direction:input.direction,state:'pending',error:null}};
         await save(next);preview=null;busy=true;
         // Deliver 202 before long child shutdown and composition reads.
         setImmediate(()=>void j.exclusive(async()=>{
           try{
             await quiesce(observed);const after=await inspect();refuse(after);
             if(after.stop.length)throw fault('DSH_ALREADY_RUNNING');
+            cached={result:after,at:now()};
             const approved=await exact(next.direction,next), plan={...approved.public,id:fingerprint(approved.binding),direction:next.direction,exact:true,stop:next.plan.stop.map(x=>({...x,state:'stopped'}))};
             await save({...next,phase:'ready',plan,exact:approved.binding,progress:progress('preview','done',next.direction),operation:{...next.operation,state:'succeeded'}});
           }catch(e){await abort(next,e);}
@@ -162,18 +167,18 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
       if(!current||current.plan.id!==input.planId)throw fault('STALE_PLAN');
       if(route==='cancel'){
         if(!['preparing','ready','failed'].includes(current.phase)||current.accepted)throw fault('CUTOVER_PHASE');
-        if(!current.plan.recovery)await resume(current.prior);
         const previous=current.previous;
+        if(!current.plan.recovery)await resume(current.prior);
         // Keep the last committed cutover receipt on a cancelled reverse preview.
         if(previous)await save(previous);
         else {await vetPartitionPath(home,join(home,'hub','cutover.json'),{file:true,required:true});const {unlink}=await import('node:fs/promises');await unlink(join(home,'hub','cutover.json'));current=null;}
         return [200,await view({blockers:[]})];
       }
-      const retry=current.phase==='held'&&current.accepted&&current.operation?.error?.code!=='STALE_PLAN';
-      if(current.direction!==route||!(retry||current.phase==='ready'&&!current.accepted))throw fault('CUTOVER_PHASE');
+      if(current.direction!==route||current.phase!=='ready'||current.accepted)throw fault('CUTOVER_PHASE');
+      requireObservation();
       // Keep Confirm independent of slow full native reads. The worker repeats
       // every exact check before its mutation marker or any authoritative write.
-      const {worker,session:legacySession,...prior}=current;
+      const {worker,session:legacySession,recoveryError,...prior}=current;
       const next={...prior,accepted:new Date().toISOString(),phase:route==='apply'?'applying':'rolling-back',progress:progress('verify','running',route,!!current.plan.recovery),operation:{id:randomUUID(),direction:route,state:'pending',error:null}};
       await save(next);setImmediate(()=>void recycle().catch(onError));return [202,{operationId:next.operation.id}];
     });}catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}

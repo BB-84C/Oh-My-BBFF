@@ -53,6 +53,10 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       const migration=cutover();
       if(path==='/api/v1/cutover'||path.startsWith('/api/v1/cutover/')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
+        if(method==='GET'&&path==='/api/v1/cutover/manual'){
+          const text=await readFile(new URL('../docs/RECOVERY.md',import.meta.url));
+          res.writeHead(200,{...baseHeaders,'Content-Type':'text/plain; charset=utf-8'});res.end(text);return;
+        }
         if(!migration)return path==='/api/v1/cutover'&&method==='GET'?send(res,200,{available:false}):send(res,404,{code:'NOT_FOUND'});
         const answer=await migration.call({method,path,session,body:async()=>{
           if(method!=='POST'||!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
