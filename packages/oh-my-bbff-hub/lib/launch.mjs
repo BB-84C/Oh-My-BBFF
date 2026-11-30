@@ -12,6 +12,25 @@ import { sameIdentity } from './windows.mjs';
 import {WORKER,CONTROL_PATH,CONTROL_ENV,assertComposition,overlayFor} from './partition-launch.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
+const mobileCutoverRows=Object.freeze({
+  'mobile-gateway':true,'mobile-session-hydrate':true,'directory-picker':true,
+  'directory-picker-browse':false,'directory-picker-browse-ui':false
+});
+const pickerNames={
+  'directory-picker-browse':'@deepseek-ai/dsh-host-directory-picker-browse',
+  'directory-picker-browse-ui':'@deepseek-ai/dsh-client-ui-directory-picker-browse'
+};
+function assertCutoverComposition(dump){
+  const rows=new Map();let row;
+  for(const line of dump.split(/\r?\n/)){
+    const id=line.match(/^- id: ([\w-]+)\s*$/)?.[1];
+    if(id){row=[];rows.set(id,row);}else row?.push(line);
+  }
+  for(const [id,disabled] of Object.entries(mobileCutoverRows)){
+    const block=rows.get(id), flag=block?.find(line=>/^  disabled: /.test(line));
+    if(!block||(disabled?flag?.trim()!=='disabled: true':flag!==undefined&&flag.trim()!=='disabled: false')||pickerNames[id]&&!block.includes(`  name: '${pickerNames[id]}'`)&&!block.includes(`  name: ${pickerNames[id]}`))throw Error(`Local cutover composition mismatch: ${id}`);
+  }
+}
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
 export const redactLog=text=>text.replace(/([?&]token=)[^&\s"']+/gi,'$1[redacted]').replace(/(\b(?:authorization\s*:\s*bearer|api[_ -]?key|auth[_ -]?token)\s*[:=]?\s+)[^\s"']+/gi,'$1[redacted]');
 export function parseLaunchToken(text,port){
@@ -94,14 +113,14 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async prepare(generation,row){
       const port=await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
       const files=paths.generation(generation);
-      const overlay=partition?overlayFor(partition):localCutover?'- id: mobile-gateway\n  disabled: true\n- id: mobile-session-hydrate\n  disabled: true\n':'[]\n';
+      const overlay=partition?overlayFor(partition):localCutover?Object.entries(mobileCutoverRows).map(([id,disabled])=>`- id: ${id}\n  disabled: ${disabled}\n`).join(''):'[]\n';
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:files.overlay,port,heapMiB,authorities,profile}),...(partition?{profile,storageRoot:partition.storageRoot,activationDigest:partition.activationDigest,overlayDigest:digest(overlay)}:{})};
       await writeFile(files.overlay,overlay,{mode:0o600,flag:'wx'});
       if(partition||localCutover){
         const args=spec.args.slice(0,spec.args.indexOf('--host'));
         const dump=await exec(resolved.exe,[...args,'--dump-config'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:12000,maxBuffer:2**20});
         if(partition)assertComposition(dump.stdout,profile);
-        if(localCutover&&!['mobile-gateway','mobile-session-hydrate'].every(id=>new RegExp('^- id: '+id+'\\r?\\n(?:(?!^- id:)[^\\n]*\\n)*?^  disabled: true\\s*$', 'm').test(dump.stdout)))throw Error('Legacy mobile gateway disable overlay was not effective');
+        if(localCutover)assertCutoverComposition(dump.stdout);
       }
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;canaryCookie=null;
