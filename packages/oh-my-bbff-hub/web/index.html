@@ -86,11 +86,32 @@
                 <h3 id="cutoverTitle" tabindex="-1">Switch to multi-profile</h3>
                 <p id="cutoverIntro">This runs once. Review what will move before stopping any work.</p>
               </div>
-              <span id="cutoverBadge" class="cutover-tag">One-time setup</span>
             </header>
             <div class="cutover-body">
               <p id="cutoverStatus" class="cutover-status" role="status" hidden></p>
+              <p id="cutoverStops" class="cutover-stop-line" hidden></p>
               <p id="cutoverFlash" class="unit-flash" role="alert" hidden></p>
+              <section id="cutoverRepair" class="cutover-repair" hidden aria-label="Repair needed">
+                <div class="cutover-actions">
+                  <button id="cutoverRepairGo" class="button button-primary" type="button" hidden>Start repair assistant</button>
+                  <a id="cutoverManual" class="cutover-manual" hidden>Recovery manual</a>
+                </div>
+                <p id="cutoverRepairNote" class="cutover-stop-line" role="status" hidden></p>
+                <div class="cutover-progress"><h4>Repair checklist</h4>
+                  <p id="cutoverCheckNote" class="cutover-stop-line" role="status"></p>
+                  <ul id="cutoverChecks" class="cutover-checks"></ul>
+                </div>
+              </section>
+              <div id="cutoverActions" class="cutover-actions" hidden>
+                <button id="cutoverReview" class="button button-primary" type="button" hidden>Review confirmation</button>
+                <button id="cutoverPreview" class="button button-primary" type="button" hidden>Switch</button>
+                <button id="cutoverPrepare" class="button button-primary" type="button" hidden>Prepare</button>
+                <button id="cutoverRecheck" class="button" type="button" hidden>Check again</button>
+                <button id="cutoverCancel" class="button" type="button" hidden>Cancel preparation</button>
+              </div>
+              <details id="cutoverDetails" class="cutover-details" hidden>
+                <summary>Details</summary>
+                <p id="cutoverDiagnostic" class="cutover-stop-line" hidden></p>
               <div id="cutoverRecovery" class="cutover-callout" data-tone="warning" hidden>
                 <h4 id="cutoverStoppedAt"></h4>
                 <p>Approved plan fingerprint</p>
@@ -121,13 +142,8 @@
                 <div class="cutover-progress-head"><h4>Progress</h4><span id="cutoverStepCount" aria-hidden="true"></span></div>
                 <ol id="cutoverSteps" class="cutover-steps"></ol>
               </div>
-              <div id="cutoverActions" class="cutover-actions" hidden>
-                <button id="cutoverPreview" class="button button-primary" type="button" hidden>Preview</button>
-                <button id="cutoverPrepare" class="button button-primary" type="button" hidden>Prepare</button>
-                <button id="cutoverReview" class="button button-primary" type="button" hidden>Review confirmation</button>
-                <button id="cutoverRecheck" class="button" type="button" hidden>Check again</button>
-                <button id="cutoverCancel" class="button" type="button" hidden>Cancel preparation</button>
-              </div>
+              <div id="cutoverServe" hidden></div>
+              </details>
             </div>
           </article>
           <dialog id="cutoverConfirm" class="cutover-dialog" aria-labelledby="cutoverConfirmTitle" aria-describedby="cutoverConfirmLine">

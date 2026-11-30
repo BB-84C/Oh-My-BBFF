@@ -1907,7 +1907,13 @@ a.button {
   align-items: start;
   gap: 12px;
 }
-.cutover-head .card-id p { text-wrap: pretty; }
+.cutover-head .card-id p { text-wrap: pretty; overflow-wrap: anywhere; }
+.cutover-stop-line { font-size: .85rem; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.cutover-details > summary { width: fit-content; cursor: pointer; min-height: 36px; padding: 6px 0; color: var(--dsw-alias-label-secondary); font-size: .85rem; }
+.cutover-details > :not(summary) { margin-top: 10px; }
+.cutover .button.cutover-undo { flex: 0 0 auto; background: transparent; border-color: transparent; color: var(--dsw-alias-label-secondary); text-decoration: underline; text-underline-offset: 3px; padding-inline: 0; }
+#cutoverServe .cutover-group + .cutover-group, #cutoverServe .cutover-group p + .cutover-group { margin-top: 8px; }
+.cutover #cutoverStatus { padding: 0; border: 0; background: none; }
 .cutover-tag, .cutover-step-state {
   width: fit-content;
   border: 1px solid var(--tone-edge);

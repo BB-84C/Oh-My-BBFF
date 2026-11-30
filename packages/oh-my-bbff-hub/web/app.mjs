@@ -508,7 +508,7 @@ const cutoverDirection=data=>{
   if(!CUTOVER_TERMINAL.includes(data.phase)&&['apply','rollback'].includes(data.plan?.direction))return data.plan.direction;
   return data.topology==='partitioned'?'rollback':data.topology==='legacy'?'apply':null;
 };
-const cutoverSignature=data=>JSON.stringify([data?.phase,data?.topology,data?.plan?.id,data?.plan?.direction,data?.operation?.id,data?.operation?.state,data?.recoveryError]);
+const cutoverSignature=data=>JSON.stringify([data?.phase,data?.topology,data?.plan?.id,data?.plan?.direction,data?.operation?.id,data?.operation?.state]);
 const cutoverProcess=item=>[
   item.label??item.profile??'DSH process',
   item.label&&item.profile?`${item.profile} profile`:null,
@@ -601,49 +601,132 @@ function paintCutoverPlan(plan){
   put($('cutoverInputText'),plan.input==null?'':JSON.stringify(plan.input,null,2));
 }
 
+function cutoverSummary(data){
+  const input=data.summary??data.plan?.input;
+  const pairs=cutoverItems(input?.workspaceRules).map(({path,profile})=>`${path} → ${profile}`);
+  if(input?.defaultProfile)pairs.push(`Everything else → ${input.defaultProfile}`);
+  if(input?.stockWeb)pairs.push('web becomes the clean escape hatch');
+  if(input?.separateDreaming)pairs.push('Dreaming runs on its own');
+  return pairs.join(' · ')||'Each workspace opens in its assigned profile.';
+}
+const repairUi={reading:false,next:0,checks:null,readFailed:false,launching:false,tab:null,note:''};
+async function readRepairChecks(){
+  if(repairUi.reading||Date.now()<repairUi.next||!online||!cutoverOwn())return;
+  repairUi.reading=true;
+  const operation=cutover.data?.operation?.id;
+  try{
+    const response=await get('cutover/checks');
+    if(!response.ok)throw Error('Checks unavailable');
+    const body=await response.json();
+    if(cutoverOwn()&&cutover.data?.operation?.id===operation&&cutover.data?.repair?.needed===true){
+      repairUi.checks=cutoverItems(body.checks);repairUi.readFailed=false;
+    }
+  }catch{repairUi.readFailed=true;}
+  finally{repairUi.next=Date.now()+(repairUi.readFailed?8000:3000);repairUi.reading=false;paintCutover();}
+}
+async function openRepairAssistant(){
+  const tab=repairUi.tab;
+  if(!tab||tab.closed||repairUi.launching||!online||!cutoverOwn()||cutover.data?.repair?.status!=='READY')return;
+  repairUi.launching=true;
+  try{
+    const sent=await call('cutover/repair/open',{});
+    if(!sent.ok)throw Error(refusal(sent.body,'Could not open the repair assistant.'));
+    const url=new URL(sent.body?.url);
+    if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port||url.username||url.password)throw Error('The Hub did not return a local repair address.');
+    tab.location.replace(url.href);
+  }catch(e){tab.close();repairUi.note=e.message;}
+  finally{repairUi.tab=null;repairUi.launching=false;paintCutover();}
+}
+async function startRepairAssistant(){
+  const repair=cutover.data?.repair;
+  if(!repair?.needed||!online||!cutoverOwn()||repairUi.launching||!['READY','FAILED','STOPPED'].includes(repair.status))return;
+  const tab=window.open('about:blank','_blank');
+  if(!tab){repairUi.note='Allow pop-ups to open the repair assistant in a new tab.';paintCutover();return;}
+  tab.opener=null;repairUi.tab=tab;repairUi.note='';
+  if(repair.status==='READY'){void openRepairAssistant();return;}
+  repairUi.launching=true;paintCutover();
+  try{
+    const sent=await call('cutover/repair/start',{confirm:true});
+    if(!sent.ok)throw Error(refusal(sent.body,'Could not start the repair assistant.'));
+    repairUi.note='Starting the repair assistant…';
+  }catch(e){tab.close();repairUi.tab=null;repairUi.note=e.message;}
+  finally{repairUi.launching=false;paintCutover();void readCutover(true);}
+}
+function paintRepair(repair){
+  const shown=repair?.needed===true;
+  $('cutoverRepair').hidden=!shown;
+  if(!shown)return;
+  const button=$('cutoverRepairGo'), manual=$('cutoverManual');
+  manual.hidden=repair.manualUrl!=='/api/v1/cutover/manual';
+  if(!manual.hidden)manual.href=repair.manualUrl;
+  button.hidden=false;
+  button.disabled=!online||repairUi.launching||repair.status==='STARTING'||!!(repairUi.tab&&!repairUi.tab.closed);
+  put(button,repair.status==='READY'?'Open repair assistant':'Start repair assistant');
+  const note=repair.error??repairUi.note;
+  $('cutoverRepairNote').hidden=!note;put($('cutoverRepairNote'),note);
+  const checks=repairUi.checks;
+  put($('cutoverCheckNote'),repairUi.readFailed?'Could not refresh the checklist.':checks?'':'Checking which targets still need repair…');
+  const list=$('cutoverChecks'), key=JSON.stringify(checks);
+  if(list.dataset.key!==key){
+    list.dataset.key=key;
+    cutoverList(list,cutoverItems(checks).map(check=>`${check.state==='pass'?'Pass':'Needs repair'} · ${check.message||check.id}`));
+  }
+  if(repairUi.tab&&repair.status==='READY'){repairUi.note='';void openRepairAssistant();}
+  if(repairUi.tab&&repair.status==='FAILED'&&!repairUi.launching){repairUi.tab.close();repairUi.tab=null;button.disabled=!online;}
+  void readRepairChecks();
+}
+
 // The operation's progress survives a Hub restart. The UI never marks a step done on its own.
 function paintCutover(){
   const data=cutover.data, view=app.dataset.view, shown=cutoverOwn()&&data?.available===true&&(view==='live'||view==='offline');
   $('cutover').hidden=!shown;
   if(!shown){if($('cutoverConfirm').open)$('cutoverConfirm').close();return;}
   const {phase,plan,can:caps={}}=data, kind=cutoverDirection(data);
+  paintRepair(phase==='held'?data.repair:null);
   const active=CUTOVER_ACTIVE.includes(phase), waiting=!!cutover.receipt||!!cutover.unknown, blocked=cutoverItems(data.blockers).length>0;
   const frozen=!online||cutover.sending||waiting;
-  const denied=cutoverPlanStale(data), held=phase==='held', restore=held&&caps.previewRollback===true;
+  const denied=cutoverPlanStale(data), held=phase==='held';
   const choices={
-    preview:restore||!!kind&&caps.preview===true&&(CUTOVER_TERMINAL.includes(phase)||!plan||phase==='preview'),
+    preview:!!kind&&caps.preview===true&&(CUTOVER_TERMINAL.includes(phase)||!plan||phase==='preview'),
     prepare:!!plan&&!plan.exact&&phase==='preview'&&caps.prepare===true,
-    review:plan?.exact===true&&(phase==='ready'&&(caps[plan.direction]===true||blocked)||held&&caps.resume===true&&!denied),
-    recheck:(phase==='ready'||held)&&blocked,
+    review:plan?.exact===true&&phase==='ready'&&(caps[plan.direction]===true||blocked),
+    recheck:phase==='ready'&&blocked,
     cancel:!!plan&&caps.cancel===true,
   };
   // A blocked draft still shows the Prepare step, but cannot send it. A stale confirmation is invalidated immediately.
   if(blocked&&plan&&!plan.exact&&phase==='preview')choices.prepare=true;
   if(cutover.dialog&&(frozen||((blocked||denied)&&cutover.dialog.choice!=='cancel')||cutover.dialog.planId!==plan?.id||cutover.dialog.phase!==phase||!choices[cutover.dialog.choice]))$('cutoverConfirm').close();
-  const [tag,tone,summary]=CUTOVER_PHASES[phase]??['Unavailable','stopped','The setup state is not available.'];
+  const [,tone,summary]=CUTOVER_PHASES[phase]??['Unavailable','stopped','The setup state is not available.'];
+  const progress=cutoverItems(data.progress), current=progress.findIndex(step=>step.state==='running');
+  const step=current>=0?` step ${current+1} of ${progress.length}`:'';
   $('cutoverCard').dataset.tone=active||waiting?'progress':tone;
-  put($('cutoverBadge'),!online?'Waiting for Hub':cutover.sending||cutover.receipt?'Working…':tag);
-  const title=phase==='applied'?'Multi-profile is on':phase==='rolled-back'?'Rollback complete':phase==='applying'?'Switching to multi-profile':phase==='rolling-back'?'Rolling back':kind==='rollback'?'Roll back to the previous setup':'Switch to multi-profile';
+  const title=phase==='applied'?'Multi-profile is on':phase==='rolled-back'?'Rollback complete':phase==='applying'?`Switching…${step}`:phase==='rolling-back'?`Rolling back…${step}`:
+    phase==='preparing'?`Preparing…${step}`:held?'Repair needed':kind==='rollback'?'Restore the previous setup':'Switch to multi-profile';
   put($('cutoverTitle'),title);
-  put($('cutoverIntro'),phase==='applied'?'The Hub now uses separate profiles. You can preview a rollback before changing anything back.':
-    phase==='rolled-back'?'The Hub has restored the previous setup.':held?'The Hub stopped before it could verify the finished setup.':
-    kind==='rollback'?'Review what the Hub will restore before changing anything.':'This runs once. Review what will move before stopping any work.');
-  const status=!online?'Waiting for the Hub to reconnect. No action will be sent again.':cutover.unknown?'The Hub did not confirm the request. Waiting for its current state. Do not repeat the action or start DSH separately.':
-    cutover.receipt?'The Hub accepted the request. Checking progress…':cutover.sending?'Sending your request…':cutover.readFailed?'Could not refresh the setup status. Showing the last check.':
-      phase==='failed'&&caps.cancel===true?'No changes from this request were applied. Cancel preparation before making a new preview.':(CUTOVER_TERMINAL.includes(phase)?'':summary);
+  const intro=active||held||CUTOVER_TERMINAL.includes(phase)?'':kind==='rollback'?'Review the previous profile and workspace setup before restoring it.':cutoverSummary(data);
+  $('cutoverIntro').hidden=!intro;put($('cutoverIntro'),intro);
+  const stopped=held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}.`:'';
+  const heldLine="The switch didn’t finish. Your original data is kept.";
+  const status=!online?'Waiting for the Hub to reconnect. No action will be sent again.':cutover.unknown?'The Hub did not confirm the request. Do not repeat it or start DSH separately.':
+    cutover.receipt?'Waiting for the Hub to report the result…':cutover.sending?'Sending your request…':cutover.readFailed?'Could not refresh the setup status. Showing the last check.':
+      held?heldLine:phase==='failed'&&caps.cancel===true?'No changes from this request were applied. Cancel preparation before making a new preview.':
+        active||CUTOVER_TERMINAL.includes(phase)?'':summary;
   $('cutoverStatus').hidden=!status;put($('cutoverStatus'),status);
-  const operationError=['held','failed'].includes(phase)&&data.operation?.error?refusal(data.operation.error,'Review the setup before continuing.'):'';
-  const restoreError=held&&data.recoveryError?`Could not prepare the restore. ${refusal(data.recoveryError,'The interrupted switch remains on hold.')}`:'';
-  const error=[cutover.note,operationError,restoreError].filter(Boolean).join(' ');
+  const operationError=['held','failed'].includes(phase)&&data.operation?.error?refusal(data.operation.error,'Review the setup before continuing.') : '';
+  $('cutoverDiagnostic').hidden=!operationError;put($('cutoverDiagnostic'),operationError);
+  const error=cutover.note;
   $('cutoverFlash').hidden=!error;put($('cutoverFlash'),error);
-  $('cutoverRecovery').hidden=!(held&&plan?.exact===true);
-  put($('cutoverStoppedAt'),held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}`:'');
-  put($('cutoverFingerprint'),held?plan?.id??'':'');
+  $('cutoverRecovery').hidden=!(plan?.exact===true);
+  put($('cutoverStoppedAt'),held?stopped:'');
+  put($('cutoverFingerprint'),plan?.exact?plan.id:'');
+  const stops=blocked?`Stop these yourself: ${cutoverItems(data.blockers).map(cutoverProcess).join(' · ')}`:
+    phase==='preview'&&cutoverItems(plan?.stop).length?`The Hub will stop: ${plan.stop.map(cutoverProcess).join(' · ')}`:'';
+  $('cutoverStops').hidden=!stops;put($('cutoverStops'),stops);
   $('cutoverBlock').hidden=!blocked;
   const showPlan=!!plan&&['preview','ready'].includes(phase);
   $('cutoverPlan').hidden=!showPlan;
-  const progress=cutoverItems(data.progress);
   $('cutoverProgress').hidden=!progress.length||['idle','preview'].includes(phase);
+  $('cutoverDetails').hidden=!(showPlan||held||blocked||operationError||!$('cutoverProgress').hidden);
   const key=JSON.stringify([data.blockers,showPlan?plan:null,progress]);
   if(cutover.key!==key){
     cutover.key=key;
@@ -660,8 +743,9 @@ function paintCutover(){
       return li;
     }));
   }
-  const names={preview:restore?'Restore previous setup':phase==='preview'?(blocked?'Check again':'Preview again'):kind==='rollback'?'Preview rollback':'Preview',
-    review:held?(kind==='rollback'?'Resume rollback':'Resume switch'):'Review confirmation',cancel:plan?.recovery?'Cancel restore preview':'Cancel preparation'};
+  const names={preview:phase==='preview'?(blocked?'Check again':'Preview again'):phase==='applied'?'Undo':kind==='rollback'?'Preview rollback':'Switch',
+    review:'Review confirmation',cancel:phase==='failed'?'Cancel':'Cancel preparation'};
+  $('cutoverPreview').classList.toggle('cutover-undo',phase==='applied');
   for(const choice of Object.keys(choices)){
     const button=$(`cutover${choice[0].toUpperCase()}${choice.slice(1)}`);
     button.hidden=!choices[choice];
@@ -675,7 +759,7 @@ function paintCutover(){
 function setCutover(data){
   const prior=cutover.data, mark=cutoverSignature(data);
   if(data?.available!==true){clearCutover();return;}
-  if(cutover.receipt&&(data.operation?.id===cutover.receipt.id||data.recoveryError?.operationId===cutover.receipt.id||mark!==cutover.receipt.before))cutover.receipt=null;
+  if(cutover.receipt&&(data.operation?.id===cutover.receipt.id||mark!==cutover.receipt.before))cutover.receipt=null;
   if(cutover.unknown&&mark!==cutover.unknown)cutover.unknown=null;
   if(data.plan?.id!==cutover.deniedPlan)cutover.deniedPlan=null;
   cutover.data=data;
@@ -690,7 +774,7 @@ function clearCutover(){
   paintCutover();
 }
 async function readCutover(force=false){
-  if(!cutoverOwn()||cutover.absent||cutover.sending||cutover.read||document.hidden||(!force&&Date.now()<cutover.nextRead))return;
+  if(!cutoverOwn()||cutover.absent||cutover.sending||cutover.read||(document.hidden&&!repairUi.tab)||(!force&&Date.now()<cutover.nextRead))return;
   const epoch=cutover.epoch, began=Date.now();
   const result=(async()=>{
     try{
@@ -743,13 +827,12 @@ function reviewCutover(choice){
 }
 async function sendCutover(choice,reviewed){
   const data=cutover.data, plan=data?.plan;
-  const restore=choice==='preview'&&data?.phase==='held'&&data.can?.previewRollback===true;
-  const direction=restore?'rollback':cutoverDirection(data);
+  const direction=cutoverDirection(data);
   if(!data||!cutoverOwn()||!online||cutover.sending||cutover.receipt||cutover.unknown||!direction)return;
   if(choice!=='preview'&&(!plan||plan.id!==reviewed?.planId||data.phase!==reviewed.phase))return;
   const action=choice==='review'?direction:choice;
-  const capability=restore?'previewRollback':choice==='review'&&data.phase==='held'?'resume':action;
-  if(data.can?.[capability]!==true||(choice==='review'&&(plan.exact!==true||!['ready','held'].includes(data.phase))))return;
+  const capability=action;
+  if(data.can?.[capability]!==true||(choice==='review'&&(plan.exact!==true||data.phase!=='ready')))return;
   if(['prepare','review'].includes(choice)&&cutoverPlanStale(data))return;
   if(!['preview','cancel'].includes(choice)&&cutoverItems(data.blockers).length)return;
   const body=choice==='preview'?{direction}:choice==='prepare'?{direction,planId:plan.id,confirm:true}:{planId:plan.id,confirm:true};
@@ -1163,7 +1246,9 @@ $('portNo').onclick=$('portAskNo').onclick=cancelPort;
 $('dreamPause').onclick=()=>void changeDream('pause');
 $('dreamResume').onclick=()=>void changeDream('resume');
 $('cutoverPreview').onclick=()=>void sendCutover('preview');
-$('cutoverRecheck').onclick=()=>void readCutover();
+$('cutoverRecheck').onclick=()=>void readCutover(true);
+$('cutoverRepairGo').onclick=()=>void startRepairAssistant();
+setInterval(()=>{if(repairUi.tab&&!repairUi.tab.closed)void readCutover(true);},2500);
 for(const choice of ['prepare','review','cancel'])
   $(`cutover${choice[0].toUpperCase()}${choice.slice(1)}`).onclick=()=>reviewCutover(choice);
 $('cutoverBack').onclick=()=>cutoverDialog.close();
