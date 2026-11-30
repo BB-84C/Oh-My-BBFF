@@ -10,15 +10,20 @@ const nonempty = v => typeof v === 'string' && v.length>0;
 const uuid = v => typeof v==='string'&&/^[0-9a-f-]{36}$/.test(v);
 export const zeroRetry = () => ({consecutiveFailures:0,nextAttemptAtUtc:null,latched:false});
 export function validateState(s) {
-  const r=s?.instances?.web;
+  const workerName='bbff-dreaming';
   const bad=()=>{throw Error('Invalid Hub state (schema, identity, revision or port); preserved without changes');};
-  if(s?.schemaVersion!==1||!integer(s.revision)||!uuid(s.homeId)||!isPort(s.hubPort)||!r||Object.keys(s.instances).some(k=>k!==PROFILE))bad();
-  if(!['stopped','running'].includes(r.desired)||!stamp(r.lastTransitionUtc)||!(r.lastFailure===null||nonempty(r.lastFailure))||!r.retry||!integer(r.retry.consecutiveFailures)||typeof r.retry.latched!=='boolean'||!(r.retry.nextAttemptAtUtc===null||stamp(r.retry.nextAttemptAtUtc)))bad();
+  if(s?.schemaVersion!==1||!integer(s.revision)||!uuid(s.homeId)||!isPort(s.hubPort)||!s.instances?.web||Object.keys(s.instances).some(k=>k!==PROFILE&&k!==workerName))bad();
+  const occupied=new Set();
+  for(const [name,r] of Object.entries(s.instances)){
+  if(!r||!['stopped','running'].includes(r.desired)||!stamp(r.lastTransitionUtc)||!(r.lastFailure===null||nonempty(r.lastFailure))||!r.retry||!integer(r.retry.consecutiveFailures)||typeof r.retry.latched!=='boolean'||!(r.retry.nextAttemptAtUtc===null||stamp(r.retry.nextAttemptAtUtc)))bad();
   const portValid=n=>n===null||(isPort(n)&&n!==s.hubPort&&!BACKEND_RESERVED_PORTS.includes(n));
   if(!portValid(r.backendPort)||!portValid(r.publicPort)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
+  if(name===workerName&&r.publicPort!==null)bad();
+  for(const port of [r.backendPort,r.publicPort])if(port!==null){if(occupied.has(port))bad();occupied.add(port);}
   if(r.launch!==null&&(!uuid(r.launch?.generation)||!stamp(r.launch?.preparedAtUtc)||!/^[0-9a-f]{64}$/.test(r.launch?.specDigest??'')||r.backendPort===null))bad();
   if(r.process!==null&&(!r.launch||!integer(r.process?.pid)||!r.process.pid||!integer(r.process.sessionId)||r.process.sessionId===0||![r.process.creationKey,r.process.commandLine,r.process.executable,r.process.ownerId].every(nonempty)))bad();
   if(r.operation!==null&&(!r.launch||!uuid(r.operation?.id)||r.operation.targetGeneration!==r.launch.generation||!['stop','restart'].includes(r.operation.kind)||r.operation.phase!=='stopping'||r.desired!=='stopped'))bad();
+  }
   return s;
 }
 async function ensureDir(path,recursive=false){
@@ -26,13 +31,14 @@ async function ensureDir(path,recursive=false){
   const info=await lstat(path);
   if(!info.isDirectory()||info.isSymbolicLink())throw Error(`Unsafe Hub directory: ${path}`);
 }
-export async function openState(paths,port,{ now=Date.now, preparePrivate }={}) {
+export async function openState(paths,port,{ now=Date.now, preparePrivate, partitioned=false }={}) {
   if(!isPort(port))throw Error('Invalid Hub port');
   await ensureDir(paths.home,true);
   await ensureDir(paths.root);
   await preparePrivate?.(paths.root);
   for(const dir of paths.directories.slice(1))await ensureDir(dir);
-  const initial=()=>({schemaVersion:1,revision:0,homeId:randomUUID(),hubPort:port,instances:{web:{desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:zeroRetry(),lastFailure:null,lastTransitionUtc:new Date(now()).toISOString()}}});
+  const empty=()=>({desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:zeroRetry(),lastFailure:null,lastTransitionUtc:new Date(now()).toISOString()});
+  const initial=()=>({schemaVersion:1,revision:0,homeId:randomUUID(),hubPort:port,instances:{web:empty(),...(partitioned?{'bbff-dreaming':empty()}: {})}});
   const read=async()=>{
     try{const info=await lstat(paths.state);if(!info.isFile()||info.isSymbolicLink())throw Error('Unsafe Hub state file');}
     catch(e){if(e.code==='ENOENT')return null;throw e;}
@@ -43,14 +49,23 @@ export async function openState(paths,port,{ now=Date.now, preparePrivate }={}) 
   };
   const commit=s=>writeFileAtomic(paths.state, JSON.stringify(validateState(s),null,2)+'\n');
   let current=await withFileLock(paths.state,async()=>{
-    const old=await read();if(old)return old;
+    const old=await read();
+    if(old){
+      if(!partitioned&&old.instances['bbff-dreaming'])throw Error('This Hub has commissioned partitions and must reopen with the activation proof');
+      if(partitioned&&!old.instances['bbff-dreaming']){
+        if(old.instances.web.launch||old.instances.web.desired!=='stopped')throw Error('Stop the legacy generation before commissioning partitions');
+        old.instances['bbff-dreaming']=empty();old.revision++;await commit(old);
+      }
+      return old;
+    }
     const s=initial();await commit(s);return s;
   });
   return Object.freeze({
     snapshot:()=>structuredClone(current),
-    async update(mutator){return withFileLock(paths.state,async()=>{
+    async update(mutator,profile=PROFILE){return withFileLock(paths.state,async()=>{
       const prior=await read();if(!prior)throw Error('Missing initialized Hub state');
-      const next=structuredClone(prior), row=next.instances.web;
+      const next=structuredClone(prior), row=next.instances[profile];
+      if(!row)throw Error('Unknown supervisor profile');
       const result=mutator(row);if(result&&typeof result.then==='function')throw Error('State mutator must be synchronous');
       next.revision++;row.lastTransitionUtc=new Date(now()).toISOString();
       await commit(next);current=next;return structuredClone(row);

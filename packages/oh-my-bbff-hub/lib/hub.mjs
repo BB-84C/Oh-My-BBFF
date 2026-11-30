@@ -12,6 +12,7 @@ import {writeFileAtomic} from './atomic.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {createGate,listenPublic} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
+import {WORKER,openPartition,partitionStartup,privateWorkerPaths,workerSecret,peerOf} from './partition-launch.mjs';
 
 export async function readSettings(home=resolveDshHome()){
   const paths=hubPaths(home);
@@ -24,10 +25,11 @@ export async function createOpenUrl(home=resolveDshHome()){
   const auth=await openAuth(hubPaths(home),authority,{initialize:false});
   return `http://${authority}/?token=${await auth.mint()}`;
 }
-export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,...options}={}){
+export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,partition,...options}={}){
   if(!isPort(port)||[3080,3081].includes(port))throw Error('Invalid Hub port');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
-  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels;
+  let paths,store,auth,supervisor,worker,ops,devices,gate,gatePort,tunnels;
+  const startup=partitionStartup();
   const controlRoutes=new Map(), webRoutes=new Map(), relayState=new Map();
   function addRoutes(control,web){
     if(controlRoutes.has(control.authority)||webRoutes.has(web.authority)||controlRoutes.has(web.authority)||webRoutes.has(control.authority)||control.authority===web.authority)throw Error('Duplicate published authority');
@@ -51,13 +53,17 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   await once(api,'listening'); // singleton acquired before any directory write
   let timer;
   let closing;
-  const close=()=>closing??=(async()=>{clearInterval(timer);tunnels?.stop();const drain=supervisor?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);tunnels?.stop();const drain=Promise.all([supervisor?.close(),worker?.close()]);await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;})();
   try{
     const requested=hubPaths(home);
     let actualHome;
     try{actualHome=await realpath(requested.home);}catch(e){if(e.code!=='ENOENT')throw e;actualHome=requested.home;}
     paths=hubPaths(actualHome);
-    store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p)});
+    if(partition&&(relay||tailscale||publicPort!==undefined))throw Error('P3 commissioning may not publish either profile');
+    const cfg=partition?{...partition,home:paths.home}:null;
+    const proof=cfg?await openPartition(cfg):null;
+    store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),partitioned:!!proof});
+    if(proof&&store.snapshot().instances.web.publicPort!==null)throw Error('A public gate cannot open during P3 commissioning');
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
     const saved=store.snapshot().instances.web;
@@ -83,17 +89,31 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(registered)addRoutes(registered.hub,registered.web);
     const servePlan=tailscale?tailscalePlan({...tailscale,hubPort:port,webPort:gatePort}):null;
     if(servePlan)addRoutes(servePlan.hub,{...servePlan.web,scheme:'https',origin:`https://${servePlan.web.authority}`});
-    ops=createLaunchOps({paths,hubPort:port,adapter,...options,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
+    const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
+    function configFor(profile){
+      if(!proof)return {};
+      const item=proof.profiles.find(p=>p.name===profile);
+      return {peer:peerOf(store,profile,proof),excludePorts:excludes,partition:{...item,activationDigest:proof.activationDigest,async verify(){
+        const current=await openPartition(cfg);
+        if(current.activationDigest!==proof.activationDigest)throw Error('Activation proof changed');
+      }}};
+    }
+    ops=createLaunchOps({paths,hubPort:port,adapter,...options,...configFor('web'),authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
+    if(proof){
+      const workerPaths=await privateWorkerPaths(paths,proof.profiles.find(p=>p.name===WORKER));
+      const workerOps=createLaunchOps({...options,paths:workerPaths,hubPort:port,adapter,...configFor(WORKER),controlToken:await workerSecret(paths),authorities:[]});
+      worker=makeSupervisor({store,ops:workerOps,profile:WORKER,exclusive:startup,memoryLimit:options.memoryLimit});
+    }
     const watched={...ops,async terminate(identity){gate?.dropOld(null);return ops.terminate(identity);}};
-    supervisor=makeSupervisor({store,ops:watched,memoryLimit:options.memoryLimit});
+    supervisor=makeSupervisor({store,ops:watched,exclusive:startup,memoryLimit:options.memoryLimit});
     if(serviceId){
       const id=await adapter.inspect(process.pid);
       if(!id||id.pid!==process.pid||!id.creationKey||!id.sessionId||!id.ownerId||!id.commandLine||!id.executable)throw Error('Cannot attest Hub service process');
       await writeFileAtomic(serviceReceipt(paths),JSON.stringify({serviceId,port,id})+'\n');
     }
     if(registered)tunnels=startRelayRoutes(relay,registered,{hub:port,web:gatePort},(p,on)=>relayState.set(p,on));
-    const tick=()=>supervisor.tick().then(()=>gate?.dropOld(ready()?.launch.generation)).catch(onError);
+    const tick=()=>Promise.all([supervisor.tick().then(()=>gate?.dropOld(ready()?.launch.generation)),worker?.tick()]).catch(onError);
     timer=setInterval(tick,5000);timer.unref();void tick();
-    return {port,paths,supervisor,close,servePlan,relayRoutes:registered,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
+    return {port,paths,supervisor,worker,close,servePlan,relayRoutes:registered,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}
 }

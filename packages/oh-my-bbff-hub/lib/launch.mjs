@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BACKEND_RESERVED_PORTS } from './hub-paths.js';
 import { sameIdentity } from './windows.mjs';
+import {WORKER,CONTROL_PATH,CONTROL_ENV,assertComposition,overlayFor} from './partition-launch.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
@@ -21,11 +22,12 @@ export function parseLaunchToken(text,port){
   }
   return null;
 }
-export function buildArgv({shim,entry,overlay,port,heapMiB,authorities=[]}){
+export function buildArgv({shim,entry,overlay,port,heapMiB,authorities=[],profile='web'}){
   if(!Number.isInteger(port)||port<1||port>65535||BACKEND_RESERVED_PORTS.includes(port))throw Error('Invalid DSH backend port');
   if(heapMiB!==undefined&&(!Number.isInteger(heapMiB)||heapMiB<128))throw Error('Invalid DSH heap limit');
+  if(!['web',WORKER].includes(profile)||profile===WORKER&&authorities.length)throw Error('Dreaming worker must remain private');
   for(const auth of authorities)if(!/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(auth))throw Error('Invalid trusted authority');
-  return ['--require',shim,...(heapMiB?[`--max-old-space-size=${heapMiB}`]:[]),entry,'--profile','web','--patch',overlay,'--host','127.0.0.1','--port',String(port),'--no-open',...(authorities.length?['--trusted-host',...authorities]:[])];
+  return ['--require',shim,...(heapMiB?[`--max-old-space-size=${heapMiB}`]:[]),entry,'--profile',profile,'--patch',overlay,'--host','127.0.0.1','--port',String(port),'--no-open',...(authorities.length?['--trusted-host',...authorities]:[])];
 }
 function argvOf(line){return [...(line??'').matchAll(/"([^"]*)"|([^\s"]+)/g)].map(x=>x[1]??x[2]);}
 export function matchesSpec(record,spec){
@@ -54,52 +56,72 @@ async function entryPath(input){
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[]}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],partition,peer,controlToken,excludePorts=()=>[]}){
   let resolved, lastLog=null, cachedToken=null, canaryCookie=null;
   const conflict=(reason)=>({state:'conflict',reason});
+  const profile=paths.profile??'web';
+  const childEnv=Object.fromEntries(Object.entries(env).filter(([k])=>!/^DSH_MOBILE_/i.test(k)&&k.toUpperCase()!==CONTROL_ENV));
+  childEnv.DSH_HOME=paths.home;
+  async function unverified(list,except){
+    for(const x of list.processes){
+      if(x.ownerId&&x.ownerId!==list.ownerId)continue;
+      if(except?.(x))continue;
+      if(!await peer?.(x))return true;
+    }
+    return false;
+  }
   const occupied=async()=>{
     const list=await adapter.inventory();
-    const others=list.processes.filter(x=>!x.ownerId||x.ownerId===list.ownerId);
-    if(others.length)throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
+    if(await unverified(list))throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
     return list;
   };
   async function receipt(row){
     const p=paths.generation(row.launch.generation).receipt;
     const info=await lstat(p);if(!info.isFile()||info.isSymbolicLink())throw Error('Invalid launch receipt');
     const r=JSON.parse(await readFile(p,'utf8'));
-    if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest)throw Error('Launch receipt disagrees with the saved generation');
+    if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest||!partition&&r.activationDigest||partition&&(r.activationDigest!==row.launch.activationDigest||r.profile!==profile||r.storageRoot!==partition.storageRoot||r.activationDigest!==partition.activationDigest||digest((await readFile(paths.generation(row.launch.generation).overlay,'utf8')))!==r.overlayDigest))throw Error('Launch receipt disagrees with the saved generation');
     return r;
   }
   return {
     async preflight(){
       if(!adapter.supported)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows'),{code:'UNSUPPORTED'});
+      await partition?.verify();
       const own=await occupied();
       if(!(await stat(paths.profileDir)).isDirectory())throw Error('An existing DSH web profile is required');
-      if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:{...env,DSH_HOME:paths.home},windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
+      if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
       return own;
     },
     async prepare(generation,row){
-      const port=await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort]);
+      const port=await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
       const files=paths.generation(generation);
-      const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:files.overlay,port,heapMiB,authorities})};
-      await writeFile(files.overlay,'[]\n',{mode:0o600,flag:'wx'});
+      const overlay=partition?overlayFor(partition):'[]\n';
+      const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:files.overlay,port,heapMiB,authorities,profile}),...(partition?{profile,storageRoot:partition.storageRoot,activationDigest:partition.activationDigest,overlayDigest:digest(overlay)}:{})};
+      await writeFile(files.overlay,overlay,{mode:0o600,flag:'wx'});
+      if(partition){
+        const args=spec.args.slice(0,spec.args.indexOf('--host'));
+        const dump=await exec(resolved.exe,[...args,'--dump-config'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:12000,maxBuffer:2**20});
+        assertComposition(dump.stdout,profile);
+      }
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;canaryCookie=null;
       return {...spec,digest:digest(spec)};
     },
     async spawn(spec){
+      await partition?.verify();
       const fd=await open(paths.generation(spec.generation).log,'wx',0o600);
       try{
-        const childEnv=Object.fromEntries(Object.entries(env).filter(([k])=>!/^DSH_MOBILE_/i.test(k)));
-        const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env:{...childEnv,DSH_HOME:paths.home},windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
+        const workerEnv=profile===WORKER?{...childEnv,[CONTROL_ENV]:controlToken}:childEnv;
+        const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env:workerEnv,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
         await once(child,'spawn');child.unref();const found=await adapter.inspect(child.pid);
         return matchesSpec(found,spec)?found:null;
       }finally{await fd.close();}
     },
     async reconcile(row){
       if(!row.launch)return {state:'gone'};
+      await partition?.verify();
       const spec=await receipt(row);lastLog=spec.generation;
       const list=await adapter.inventory();
+      if(partition&&await unverified(list,x=>matchesSpec(x,spec)&&x.ownerId===list.ownerId&&x.sessionId===list.sessionId))return conflict('Unverified DSH competes with the commissioned home');
       if(!list.sessionId)return conflict('Not in an interactive login session');
       if(row.process){const observed=await adapter.inspect(row.process.pid);
         if(observed){return sameIdentity(row.process,observed)&&observed.ownerId===list.ownerId&&observed.sessionId===list.sessionId&&matchesSpec(observed,spec)?{state:'owned',identity:observed}:conflict('Saved PID now belongs to a different process or login session');}}
@@ -108,13 +130,19 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
         const createdMs=Number((BigInt(ours[0].creationKey)-621355968000000000n)/10000n);
         if(createdMs>=Date.parse(row.launch.preparedAtUtc)-1000)return {state:'owned',identity:ours[0]};
       }
-      if(ours.length||list.processes.some(x=>!x.ownerId||x.ownerId===list.ownerId))return conflict('Unverified DSH remains; no replacement started');
+      if(ours.length||await unverified(list))return conflict('Unverified DSH remains; no replacement started');
       return {state:'gone'};
     },
     terminate:expected=>adapter.terminate(expected),
     async probe(row,identity){
       const gen=row.launch.generation,origin=`http://127.0.0.1:${row.backendPort}`;
       const sample={rss:Number.isFinite(identity.rss)?identity.rss:null,healthy:false};
+      if(profile===WORKER){
+        if(typeof controlToken!=='string'||await adapter.listener(row.backendPort)!==identity.pid)return sample;
+        const r=await fetch(origin+CONTROL_PATH,{headers:{Authorization:'Bearer '+controlToken},signal:AbortSignal.timeout(2500),redirect:'manual'});
+        if(r.status!==200){await r.body?.cancel();return sample;}
+        const status=await r.json();return {...sample,healthy:status?.ok===true&&status.schedule?.available!==true};
+      }
       if(cachedToken?.gen!==gen){cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};canaryCookie=null;}
       if(!cachedToken.token){cachedToken=null;return sample;}
       const signal=AbortSignal.timeout(2000);

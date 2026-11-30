@@ -1,25 +1,25 @@
 import {randomUUID} from 'node:crypto';
 import {zeroRetry} from './state.mjs';
 
-export function makeSupervisor({store,ops,now=Date.now,memoryLimit=0,startupMs=45_000,stableMs=60_000}={}) {
-  const row=()=>store.snapshot().instances.web;
+export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=Date.now,memoryLimit=0,startupMs=45_000,stableMs=60_000}={}) {
+  const row=()=>store.snapshot().instances[profile];
   let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false;
   const iso=n=>new Date(n).toISOString();
-  const update=fn=>store.update(fn);
+  const update=fn=>store.update(fn,profile);
   const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;};
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const conflict=message=>{status='CONFLICT';lastError=message;};
-  function view(){const r=row();return {profile:'web',desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??r.lastFailure,operation:pending??r.operation};}
+  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??r.lastFailure,operation:pending??r.operation};}
   async function fail(msg){
     await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
     resetObservations();status=row().retry.latched?'FAILED':'BACKOFF';lastError=msg;
   }
-  async function startGeneration(){
+  const startGeneration=()=>exclusive(async()=>{
     const gen=randomUUID();
     try {await ops.preflight();} catch(e) {if(e.code==='UNSUPPORTED'){status='FAILED';lastError=e.message;}else conflict(e.message);return;}
     try{
       const spec=await ops.prepare(gen,row());
-      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest};r.retry.nextAttemptAtUtc=null;});
+      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest}:{})};r.retry.nextAttemptAtUtc=null;});
       status='STARTING';lastError=null;resetObservations();
       const observed=await ops.spawn(spec);
       if(observed)await update(r=>{r.process=observed;});
@@ -28,7 +28,7 @@ export function makeSupervisor({store,ops,now=Date.now,memoryLimit=0,startupMs=4
       if(row().launch){status='STARTING';lastError='Child launch needs reconciliation';}
       else await fail(e.message);
     }
-  }
+  });
   async function reconcile(r){
     try{return await ops.reconcile(r);}catch(e){return {state:'conflict',reason:e.message};}
   }
