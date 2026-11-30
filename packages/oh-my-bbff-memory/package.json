@@ -28,6 +28,11 @@
   "scripts": { "check-package": "node scripts/check-package.mjs", "prepack": "node scripts/generate-skill.mjs && node scripts/check-package.mjs" },
   "exports": {
     ".": "./index.js",
+    "./interactive": "./interactive.js",
+    "./dreaming": "./dreaming.js",
+    "./profile-persistence": "./lib/profile-persistence.js",
+    "./interactive.patch.yml": "./interactive.patch.yml",
+    "./dreaming.patch.yml": "./dreaming.patch.yml",
     "./client": "./client.js",
     "./resident-boundary": "./lib/dreaming/preset.js",
     "./store": "./lib/store.js",
@@ -37,6 +42,10 @@
   },
   "files": [
     "index.js",
+    "interactive.js",
+    "dreaming.js",
+    "interactive.patch.yml",
+    "dreaming.patch.yml",
     "client.js",
     "lib/",
     "locale/*.json",

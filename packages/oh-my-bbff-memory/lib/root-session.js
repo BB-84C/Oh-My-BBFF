@@ -4,7 +4,7 @@ import { sessionHeaderFacts } from './dsh-adapter.js'
 export const MAX_PARENT_DEPTH = ROOT_RESOLVE_MAX_DEPTH
 export { authorizeRootAgent } from './root-access.js'
 
-export function createRootResolver({ getFamily, getSessionQuery, getPersistence, getAgents, logger } = {}) {
+export function createRootResolver({ getFamily, getSessionQuery, getPersistence, getAgents, logger, metadataOnly = false } = {}) {
   const cachedRoots = new WeakMap(), disposedAgents = new WeakSet()
   async function headerOf(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId) return null
@@ -28,7 +28,17 @@ export function createRootResolver({ getFamily, getSessionQuery, getPersistence,
     let result
     try {
       const family = getFamily?.()
-      if (family?.contract === 1 && typeof family.resolveRoot === 'function') result = await family.resolveRoot(own)
+      if (metadataOnly) {
+        let id = own, current = header
+        const seen = new Set()
+        while (current && !seen.has(id) && seen.size <= MAX_PARENT_DEPTH) {
+          seen.add(id)
+          const decoded = sessionHeaderFacts(current)
+          if (!decoded.complete || decoded.value.sessionId !== id) break
+          if (!decoded.value.parentId) { result = { rootSessionId: id, cwd: decoded.value.cwd, resolved: true, reason: 'Resolved from read-only session headers.' };break }
+          id = decoded.value.parentId;current = await headerOf(id)
+        }
+      } else if (family?.contract === 1 && typeof family.resolveRoot === 'function') result = await family.resolveRoot(own)
     } catch (error) { try { logger?.warn?.('Memory shared root resolution failed: ' + String(error?.message || error)) } catch {} }
     if (!result || result.resolved !== true || typeof result.rootSessionId !== 'string') {
       const unavailable = { sessionId: own, rootSessionId: own, cwd: null, resolved: false, reason: result?.reason || 'Shared root resolver unavailable.', header }

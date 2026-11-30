@@ -1,0 +1,16 @@
+# Private worker profile only. Hub separately supplies this profile's native storage partition.
+- id: session-controller
+  disabled: true
+- id: oh-my-bbff-memory
+  disabled: true
+- id: session-persistence-jsonl
+  disabled: true
+- insert:
+    - id: bbff-memory-worker
+      name: oh-my-bbff-memory/dreaming
+      inject: [webServer, tools, sessionPersistence]
+    - id: bbff-memory-worker-persistence
+      name: oh-my-bbff-memory/profile-persistence
+      config:
+        role: dreaming
+        root: !!js dshHomePath('sessions')

@@ -63,7 +63,7 @@ export function check(root = resolve(dirname(fileURLToPath(import.meta.url)), '.
   const groupIds = [...new Set(Object.values(data.fields).map(field => field.group))]
   for (const [key, field] of Object.entries(data.fields)) if (!Object.hasOwn(field, 'default') || !field.group || !groupIds.includes(field.group)) errors.push('Missing default/group for ' + key)
   for (const group of groupIds) if (!uiKeys.has('settings.group.' + group)) errors.push('Missing locale group title: ' + group)
-  const vendors = new Map([['lib/bbff-contract.js','contract.js'],['lib/dsh-adapter.js','dsh-adapter.js']]), candidates = [join(root,'index.js'),join(root,'client.js'),join(root,'scripts/patch-profile-budget.mjs'),...files(join(root,'lib'))]
+  const vendors = new Map([['lib/bbff-contract.js','contract.js'],['lib/dsh-adapter.js','dsh-adapter.js']]), candidates = [join(root,'index.js'),join(root,'interactive.js'),join(root,'dreaming.js'),join(root,'client.js'),join(root,'scripts/patch-profile-budget.mjs'),...files(join(root,'lib'))]
   for (const file of candidates) {
     const name = relative(root,file).replaceAll('\\','/')
     if (vendors.has(name)) continue
@@ -121,7 +121,7 @@ export function check(root = resolve(dirname(fileURLToPath(import.meta.url)), '.
   const budgetPolicy = data.policies || {}
   if (!Number.isSafeInteger(budgetPolicy.budgetFallbackWindowTokens) || budgetPolicy.budgetFallbackWindowTokens <= 0 || !Number.isFinite(budgetPolicy.budgetWindowCacheMs)) errors.push('The shipped fallback window/cache facts are missing.')
   if ('budgetAutoFactor' in budgetPolicy) errors.push('The retired content-relative injection factor is still published as a budget policy.')
-  if (!/createBudgetResolver/.test(readFileSync(join(root,'index.js'),'utf8')) || !/resolveBudget/.test(readFileSync(join(root,'lib/injection.js'),'utf8'))) errors.push('Injection is not wired to the session-model budget resolver.')
+  if (!/createBudgetResolver/.test(readFileSync(join(root,'lib/host.js'),'utf8')) || !/resolveBudget/.test(readFileSync(join(root,'lib/injection.js'),'utf8'))) errors.push('Injection is not wired to the session-model budget resolver.')
   if (!/budgetWindowRatio/.test(readFileSync(join(root,'lib/defaults.js'),'utf8')) || !/windowTokens \* ratio/.test(readFileSync(join(root,'lib/defaults.js'),'utf8'))) errors.push('The injection cap does not compute window × ratio.')
   if (!/budget-auto-semantics-changed/.test(readFileSync(join(root,'lib/settings.js'),'utf8'))) errors.push('The legacy auto semantics change has no explicit migration diagnostic.')
   if (!/data-single-readout/.test(client) || !/injectedTokens/.test(client) || !/fullMemoryTokens/.test(client) || !/nextWakeInMinutes/.test(client)) errors.push('Memory/Dreaming are missing their coherent current-mode/countdown readouts.')
@@ -143,7 +143,7 @@ export function check(root = resolve(dirname(fileURLToPath(import.meta.url)), '.
   if (!/rotationFailures/.test(residentSource) || !/rotationEscalateAfter/.test(residentSource)) errors.push('Repeated rotation failures never escalate to an operator diagnostic.')
   if (!/maintain\(\)/.test(residentSource) || !/idle-boundary/.test(residentSource)) errors.push('Rotation does not run at an idle boundary.')
   if (!/rotationFailures/.test(readFileSync(join(root, 'lib/dreaming/state.js'), 'utf8'))) errors.push('The durable state cannot record rotation failures.')
-  if (!/dream-rotate/.test(readFileSync(join(root, 'index.js'), 'utf8')) || !/rotateSession/.test(readFileSync(join(root, 'client.js'), 'utf8'))) errors.push('The operator rotation action is not exposed on the host and the card.')
+  if (!/dream-rotate/.test(readFileSync(join(root, 'lib/host.js'), 'utf8')) || !/rotateSession/.test(readFileSync(join(root, 'client.js'), 'utf8'))) errors.push('The operator rotation action is not exposed on the host and the card.')
   // Session-read budget: every cold-log decode site consumes the family contract's policy.
   const budgetSource = readFileSync(join(root, 'lib/session-budget.js'), 'utf8'), sessionsSource = readFileSync(join(root, 'lib/dreaming/sessions.js'), 'utf8'), readsSource = readFileSync(join(root, 'lib/session-reads.js'), 'utf8')
   if (!/createSessionReadBudget/.test(budgetSource) || !/sessionReadLimits/.test(budgetSource) || !/family-settings/.test(budgetSource)) errors.push('Session-read limits are not resolved from the family settings through the contract.')

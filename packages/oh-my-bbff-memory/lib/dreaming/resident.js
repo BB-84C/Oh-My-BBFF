@@ -56,7 +56,7 @@ export function buildWakePrompt({ runId, kind, now, decision, delta, inventory =
   return byteLength(notice) >= maxBytes ? truncateUtf8(notice, maxBytes) : truncateUtf8(full, allowance) + '\n' + notice
 }
 
-export function createDreamingResident({ ctx, kernel, config = {}, getSettings, logger }) {
+export function createDreamingResident({ ctx, kernel, config = {}, getSettings, logger, worker = false }) {
   const paths = kernel.paths, now = kernel.now || (() => Date.now()), current = () => getSettings ? normalizeSettings(getSettings()) : normalizeSettings({ ...(kernel.settings?.() || {}), ...legacySettings({ dream: config }), ...legacySettings(config) })
   const initial = current(), lease = createLeaseHandle({ lockPath: paths.lockPath, staleMs: initial.leaseStaleMs, heartbeatMs: initial.leaseHeartbeatMs, now, logger })
   const dreamDefinitions = createDreamToolDefinitions({ kernel, lease, logger, getSchedule: () => schedule.view() }), scopes = new Map(), lifecycle = []
@@ -190,7 +190,11 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     } catch { warn('Execution state could not be recorded.') }
   }
   if (ctx.on) {
-    lifecycle.push(ctx.on('schedule/resolve-agent', async (id, next) => String(id) === residentId() ? (await ensureSession()).agent : next()))
+    lifecycle.push(ctx.on('schedule/resolve-agent', async (id, next) => {
+      if (String(id) === residentId()) return (await ensureSession()).agent
+      if (worker) throw new Error('The Dreaming worker cannot activate a foreign session.')
+      return next()
+    }))
     lifecycle.push(ctx.on('agent/created', ({ agent }) => { if (!disposed && (scopes.has(agent) || (String(agent.id) === residentId() && service('agentPresets')?.presetForSession?.(agent.session) === RESIDENT_PRESET))) install(agent) }))
     lifecycle.push(ctx.on('agent/disposed', ({ agent }) => { scopes.get(agent)?.();if (handle?.agent === agent) handle = null }))
     lifecycle.push(ctx.on('agent/status', ({ agent, status }) => observeStatus(agent, status)))

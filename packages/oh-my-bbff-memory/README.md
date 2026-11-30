@@ -28,6 +28,24 @@ To install the whole family in one step, use the meta bundle instead:
 `dsh plugin --profile <profile> add oh-my-bbff`. It installs Widgets and this package together
 ([oh-my-bbff](../oh-my-bbff/README.md)).
 
+### Split profiles (Hub integration)
+
+The default install still runs Memory and the Resident in one process. The Hub can select
+`oh-my-bbff-memory/interactive.patch.yml` or `oh-my-bbff-memory/dreaming.patch.yml` after the
+bundle patch. These replace the legacy entry rather than load alongside it. The interactive
+entry has no Resident lifecycle or control path. The Dreaming entry runs the native scheduler
+and private review tools without the native Session controller. The role patches also put a
+role check in front of native JSONL write admission. Read-only corpus access still shares the
+normal session store.
+
+Use these roles only after both profiles have separate native storage roots and the old Resident
+has shut down. Move its exact native task to the worker profile while paused and preserve its
+session, model selection, and review checkpoint. Do not run the composite and split profiles
+against the same home. Markdown, change history and archives stay shared, along with locked
+settings and toggles. Interactive sessions can propose candidates, but the worker alone records
+candidate decisions in split mode. The worker control endpoint is private loopback only and
+requires a launch credential supplied by the supervisor.
+
 ## What you get
 
 - **Injection modes** — `full` injects every enabled memory file, bounded by the budget. `routed`
