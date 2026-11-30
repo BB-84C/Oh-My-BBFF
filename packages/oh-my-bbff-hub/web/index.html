@@ -21,6 +21,7 @@
     <symbol id="g-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="10.5" width="13" height="9" rx="2.6"/><path d="M8.4 10.5V8a3.6 3.6 0 0 1 7.2 0v2.5"/></symbol>
     <symbol id="g-device" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3.5" width="10" height="17" rx="2.6"/><path d="M11 17.2h2"/></symbol>
     <symbol id="g-remote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.4 2.3 3.6 5 3.6 8s-1.2 5.7-3.6 8c-2.4-2.3-3.6-5-3.6-8s1.2-5.7 3.6-8z"/></symbol>
+    <symbol id="g-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 14.2A7.8 7.8 0 0 1 9.8 4.5a7.8 7.8 0 1 0 9.7 9.7z"/></symbol>
     <symbol id="g-open" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11 5M6 5h5v5"/></symbol>
   </svg>
 
@@ -67,6 +68,10 @@
             <span class="section-rule" aria-hidden="true"></span>
             <span id="processCount" class="section-count"></span>
           </header>
+          <div id="unmanaged" class="unit-error unit-caution banner" role="status" hidden>
+            <span class="unit-error-label">Outside the Hub</span>
+            <p>Another DeepSeek Harness is running on this machine's data without the Hub. The Hub cannot stop it or vouch for it, and it can hold sessions the profiles below need.</p>
+          </div>
           <div id="units" class="units"></div>
         </section>
 
@@ -95,6 +100,36 @@
               <button id="reachApply" class="button button-primary" type="button">Turn on</button>
               <button id="reachRemove" class="button action-stop" type="button">Turn off</button>
             </div>
+            <!-- A rare change, kept folded. The Hub lists every address that would move before anything does. -->
+            <details id="portHow" class="more" hidden>
+              <summary><span class="more-label">Change a port</span></summary>
+              <div class="more-body">
+                <p id="portLine" class="shelf-line"></p>
+                <form id="portForm" class="inline-form">
+                  <select id="portTarget" class="field field-select" aria-label="Address to change"></select>
+                  <input id="portValue" class="field field-port" name="port" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" aria-label="New port" placeholder="New port" autocomplete="off" required>
+                  <button id="portReview" class="button" type="submit">Review</button>
+                </form>
+                <p id="portFlash" class="unit-flash" role="alert" hidden></p>
+                <div id="portAsk" class="plan" role="group" aria-label="Swap two ports" hidden>
+                  <p id="portAskText" class="plan-text"></p>
+                  <p class="plan-warn">Nothing changes yet. You review both addresses first.</p>
+                  <div class="plan-actions">
+                    <button id="portSwap" class="button" type="button">Swap them</button>
+                    <button id="portAskNo" class="button" type="button">Cancel</button>
+                  </div>
+                </div>
+                <div id="portPlan" class="plan" role="group" aria-label="Confirm the port change" hidden>
+                  <p id="portPlanText" class="plan-text"></p>
+                  <ul id="portPlanRows" class="changes"></ul>
+                  <p id="portPlanWarn" class="plan-warn"></p>
+                  <div class="plan-actions">
+                    <button id="portGo" class="button button-primary" type="button">Change port</button>
+                    <button id="portNo" class="button" type="button">Cancel</button>
+                  </div>
+                </div>
+              </div>
+            </details>
           </article>
         </section>
 
@@ -123,6 +158,87 @@
                 </div>
                 <p id="pairHowLine"></p>
               </div>
+            </details>
+          </article>
+        </section>
+
+        <!-- Shown only by a Hub that manages several profiles, and each only to a viewer the Hub allows. -->
+        <section id="profiles" class="section" hidden aria-labelledby="profilesTitle">
+          <header class="section-head">
+            <h2 id="profilesTitle">Profiles</h2>
+            <span class="section-rule" aria-hidden="true"></span>
+            <span id="profileCount" class="section-count"></span>
+          </header>
+          <article id="shelf" class="card shelf" aria-labelledby="profilesTitle">
+            <div id="profileRows"></div>
+            <details id="profileNew" class="more">
+              <summary><span class="more-label">Create a profile</span></summary>
+              <div class="more-body shelf-body">
+                <p id="profileNewLine" class="shelf-line"></p>
+                <form id="profileForm" class="inline-form">
+                  <input id="profileName" class="field" name="profile" aria-label="Name of the new profile" placeholder="Name, for example lab" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" required>
+                  <button id="profileCreate" class="button button-primary" type="submit">Create</button>
+                </form>
+                <p id="profileFlash" class="unit-flash" role="alert" hidden></p>
+              </div>
+            </details>
+          </article>
+        </section>
+
+        <section id="workspaces" class="section" hidden aria-labelledby="workspacesTitle">
+          <header class="section-head">
+            <h2 id="workspacesTitle">Workspaces</h2>
+            <span class="section-rule" aria-hidden="true"></span>
+            <span id="atlasCount" class="section-count"></span>
+          </header>
+          <article id="atlas" class="card shelf" aria-labelledby="workspacesTitle">
+            <p id="atlasLine" class="shelf-line shelf-lead"></p>
+            <ul id="atlasRows" class="places"></ul>
+            <details id="atlasRest" class="more" hidden>
+              <summary><span class="more-label" id="atlasRestLabel"></span></summary>
+              <ul id="atlasRestRows" class="places places-quiet"></ul>
+            </details>
+          </article>
+        </section>
+
+        <section id="dreaming" class="section" hidden aria-labelledby="dreamingTitle">
+          <header class="section-head">
+            <h2 id="dreamingTitle">Dreaming</h2>
+            <span class="section-rule" aria-hidden="true"></span>
+          </header>
+          <article id="dream" class="card dream" data-tone="stopped" aria-labelledby="dreamTitle">
+            <header class="card-head">
+              <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-moon"/></svg></span>
+              <div class="card-id">
+                <h3 id="dreamTitle"></h3>
+                <p id="dreamLine"></p>
+              </div>
+              <p class="state"><span class="sr-only">Status: </span><span id="dreamState"></span></p>
+            </header>
+            <div id="dreamHealth" class="unit-error unit-caution" role="status" hidden>
+              <span class="unit-error-label">Last review</span>
+              <p id="dreamHealthText"></p>
+            </div>
+            <p id="dreamFlash" class="unit-flash" role="alert" hidden></p>
+            <div id="dreamActions" class="actions">
+              <button id="dreamPause" class="button" type="button">Pause</button>
+              <button id="dreamResume" class="button button-primary" type="button">Resume</button>
+            </div>
+          </article>
+        </section>
+
+        <!-- Honest about what is missing: these are named, with no control that pretends to work. -->
+        <section id="later" class="section" hidden aria-label="Not yet available">
+          <article class="card shelf">
+            <details class="more">
+              <summary><span class="more-label">Not yet available</span><span class="more-preview">5</span></summary>
+              <ul class="later">
+                <li><p>Move a workspace to another profile</p><p>Its sessions and scheduled tasks would have to move with it.</p></li>
+                <li><p>Delete a profile</p><p>A workspace, a running instance or a scheduled task may still depend on it.</p></li>
+                <li><p>Change Dreaming settings here</p><p>From this page it can only be paused and resumed.</p></li>
+                <li><p>Open DSH straight into a workspace</p><p>Open takes you to the profile. You choose the workspace there.</p></li>
+                <li><p>Change the Tailscale name</p><p>The Hub keeps the name it was set up with.</p></li>
+              </ul>
             </details>
           </article>
         </section>
@@ -157,16 +273,80 @@
     </li>
   </template>
 
+  <template id="profileTemplate">
+    <details class="more fold">
+      <summary>
+        <span class="more-label" data-ref="name"></span>
+        <span class="tag" data-ref="tag" hidden></span>
+        <span class="fold-state" data-ref="sync"></span>
+      </summary>
+      <div class="more-body shelf-body">
+        <p class="shelf-line" data-ref="line"></p>
+        <p class="shelf-note" data-ref="note">Loading…</p>
+        <ul class="bundles" data-ref="bundles" hidden></ul>
+        <details class="native" data-ref="native" hidden>
+          <summary data-ref="nativeLabel"></summary>
+          <ul class="bundles" data-ref="nativeRows"></ul>
+        </details>
+        <p class="shelf-note" data-ref="lock" hidden></p>
+        <form class="inline-form" data-ref="addForm" hidden>
+          <input class="field" name="spec" data-ref="spec" placeholder="Plugin package name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200" required>
+          <button class="button" type="submit" data-ref="add">Add</button>
+        </form>
+        <p class="unit-flash" data-ref="flash" role="alert" hidden></p>
+        <div class="actions" data-ref="syncActions" hidden>
+          <button class="button" type="button" data-ref="syncGo">Review the update from base</button>
+        </div>
+        <div class="plan" data-ref="plan" role="group" aria-label="Confirm the update" hidden>
+          <p class="plan-text" data-ref="planText"></p>
+          <ul class="changes" data-ref="planRows"></ul>
+          <p class="plan-warn" data-ref="planWarn"></p>
+          <div class="plan-actions">
+            <button class="button button-primary" type="button" data-ref="planGo"></button>
+            <button class="button" type="button" data-ref="planNo">Close</button>
+          </div>
+        </div>
+      </div>
+    </details>
+  </template>
+
+  <template id="bundleTemplate">
+    <li class="bundle">
+      <code class="bundle-id" data-ref="id"></code>
+      <span class="bundle-meta" data-ref="meta"></span>
+      <button class="button button-small" type="button" data-ref="remove">Remove</button>
+    </li>
+  </template>
+
+  <template id="changeTemplate">
+    <li class="change"><span class="change-verb" data-ref="verb"></span><code data-ref="what"></code></li>
+  </template>
+
+  <template id="placeTemplate">
+    <li class="place">
+      <div class="place-id">
+        <p class="row-name" data-ref="name"></p>
+        <p class="place-path" data-ref="path"></p>
+      </div>
+      <span class="tag" data-ref="profile"></span>
+    </li>
+  </template>
+
   <template id="unitTemplate">
     <article class="card unit" data-status="UNKNOWN" data-tone="stopped">
       <header class="card-head">
         <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use data-ref="glyph" href="#g-stopped"/></svg></span>
         <div class="card-id">
-          <h3 data-ref="name"></h3>
+          <h3><span data-ref="name"></span><span class="tag" data-ref="tag" hidden></span></h3>
           <p class="unit-line" data-ref="line"></p>
         </div>
         <p class="state"><span class="sr-only">Status: </span><span data-ref="status">—</span></p>
       </header>
+
+      <div class="unit-error unit-caution" data-ref="caution" role="status" hidden>
+        <span class="unit-error-label">While this runs</span>
+        <p>It reads the same session list as your profiles. A session it has open cannot be used elsewhere, and a scheduled task that needs that session may be skipped. Stop it when you are done.</p>
+      </div>
 
       <div class="unit-error" data-ref="error" role="alert" hidden>
         <span class="unit-error-label" data-ref="errorLabel">Last error</span>
@@ -184,6 +364,35 @@
         <button class="button action-restart" type="button" data-action="restart" data-ref="restart" disabled>Restart</button>
         <button class="button action-stop" type="button" data-action="stop" data-ref="stop" disabled>Stop</button>
       </div>
+      <p class="unit-hint" data-ref="hint" hidden></p>
+
+      <!-- Two standing choices per profile. They are separate from Start and Stop, which act now. -->
+      <ul class="prefs" data-ref="prefs" hidden>
+        <li class="pref">
+          <div class="pref-id">
+            <p class="pref-name" data-ref="autoName">Start with the Hub</p>
+            <p class="pref-line" data-ref="autoLine"></p>
+          </div>
+          <button class="switch" type="button" role="switch" aria-checked="false" data-pref="auto" data-ref="auto"><span class="switch-thumb" aria-hidden="true"></span></button>
+        </li>
+        <li class="pref">
+          <div class="pref-id">
+            <p class="pref-name" data-ref="publishName">Open from paired devices</p>
+            <p class="pref-line" data-ref="publishLine"></p>
+          </div>
+          <button class="switch" type="button" role="switch" aria-checked="false" data-pref="publish" data-ref="publish"><span class="switch-thumb" aria-hidden="true"></span></button>
+          <code class="pref-url" data-ref="publishUrl" hidden></code>
+        </li>
+      </ul>
+      <div class="plan" data-ref="plan" role="group" aria-label="Confirm the change" hidden>
+        <p class="plan-text" data-ref="planText"></p>
+        <code class="plan-url" data-ref="planUrl" hidden></code>
+        <p class="plan-warn" data-ref="planWarn"></p>
+        <div class="plan-actions">
+          <button class="button" type="button" data-plan="confirm" data-ref="planGo"></button>
+          <button class="button" type="button" data-plan="cancel" data-ref="planNo">Cancel</button>
+        </div>
+      </div>
 
       <details class="more" data-ref="more">
         <summary>
@@ -196,6 +405,7 @@
             <div><dt>Process ID</dt><dd data-ref="pid">—</dd></div>
             <div><dt>Port</dt><dd data-ref="port">—</dd></div>
             <div><dt>Memory</dt><dd data-ref="memory">—</dd></div>
+            <div data-ref="modelsBox" hidden><dt>Models</dt><dd data-ref="models">—</dd></div>
             <div><dt>Next retry</dt><dd data-ref="retry">—</dd></div>
           </dl>
           <div class="logs">

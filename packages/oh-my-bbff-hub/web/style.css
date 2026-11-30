@@ -1173,8 +1173,10 @@ a.button {
   color: var(--dsw-alias-label-primary);
 }
 /* The addresses a paired device opens. Each row says in words whether it is published. */
+/* The first column is as wide as the longest name in it, a profile name included, up to a limit. */
 .links {
   display: grid;
+  grid-template-columns: fit-content(112px) minmax(0, 1fr) auto;
   margin-top: 18px;
   border-radius: var(--dsw-radius-md);
   background: var(--hub-well);
@@ -1182,7 +1184,8 @@ a.button {
 }
 .link-row {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: baseline;
   gap: 4px 12px;
   padding: 10px 14px;
@@ -1195,6 +1198,9 @@ a.button {
   line-height: 20px;
   font-weight: 600;
   color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .link-url {
   font-family: var(--ds-font-family-code);
@@ -1316,8 +1322,8 @@ a.button {
   }
 }
 @media (max-width: 540px) {
-  .link-row {
-    grid-template-columns: 40px minmax(0, 1fr);
+  .links {
+    grid-template-columns: fit-content(96px) minmax(0, 1fr);
   }
   .link-mark {
     grid-column: 2;
@@ -1430,5 +1436,465 @@ a.button {
   }
   .gate-code {
     font-size: 26px;
+  }
+}
+
+/* ---------- Several profiles: standing choices, profiles and plugins, workspaces, Dreaming ---------- */
+
+.card {
+  --pad: 24px;
+}
+@media (min-width: 961px) {
+  .card {
+    --pad: 28px;
+  }
+}
+@media (max-width: 540px) {
+  .card {
+    --pad: 18px;
+  }
+}
+
+.card-id h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.tag {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--hub-stopped-soft);
+}
+
+/* A standing caution, not a failure: amber whatever the state of the card it sits in. */
+.unit-caution,
+.unit[data-tone] .unit-caution {
+  --tone: var(--hub-warning);
+  --tone-soft: var(--hub-warning-soft);
+  --tone-edge: var(--hub-warning-edge);
+}
+.banner {
+  margin: 0 0 14px;
+}
+.unit-hint {
+  margin-top: 12px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.prefs {
+  display: grid;
+  margin-top: 20px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--hub-well);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+}
+.pref {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 14px;
+  min-width: 0;
+  padding: 11px 14px;
+}
+/* The address gets the whole width under the switch, so it breaks as late as it can. */
+.pref > .pref-url {
+  flex: 0 0 100%;
+}
+.pref + .pref {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.pref-id {
+  flex: 1;
+  min-width: 0;
+}
+.pref-name {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.pref-line {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.pref-url,
+.plan-url {
+  display: block;
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* On or off is read from the knob's side and from the sentence beside it, not from the colour. */
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--hub-stopped-solid);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.16s var(--ds-ease-in-out);
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
+}
+.switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 0.16s var(--ds-ease-in-out);
+}
+.switch[aria-checked="true"] {
+  background: var(--hub-ready);
+}
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(18px);
+}
+.switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* What the Hub is about to do, shown before it does it. */
+.plan {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--hub-progress-soft);
+  box-shadow: inset 0 0 0 1px var(--hub-progress-edge);
+}
+.plan-text {
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 600;
+}
+.plan-warn {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.plan-actions .button {
+  flex: 0 1 180px;
+}
+
+/* A card made of folded rows: no padding of its own, each row runs edge to edge. */
+.card.shelf {
+  padding: 0;
+  overflow: hidden;
+}
+.shelf .more {
+  margin: 0;
+}
+.shelf .more > summary {
+  border-radius: 0;
+}
+.shelf > .more:first-child,
+.shelf > div:first-child > .more:first-child {
+  border-top: 0;
+}
+.shelf[data-stale] {
+  opacity: 0.55;
+}
+.shelf-line {
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
+}
+.shelf-lead {
+  padding: 20px var(--pad) 8px;
+}
+.shelf-note {
+  margin-top: 12px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
+}
+.fold > summary .more-label {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+  flex: 0 1 auto;
+}
+.fold-state {
+  flex: none;
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.fold-state[data-sync="available"] {
+  font-weight: 600;
+  color: var(--hub-warning);
+}
+
+.bundles {
+  display: grid;
+  margin-top: 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--hub-well);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+}
+.bundle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 2px 12px;
+  min-height: 46px;
+  padding: 7px 8px 7px 14px;
+}
+.bundle + .bundle {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.bundle-id {
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.bundle-meta {
+  padding-right: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.native {
+  margin-top: 10px;
+}
+.native > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.native > summary::-webkit-details-marker {
+  display: none;
+}
+.native > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+.native[open] > summary::before {
+  transform: translateY(-2px) rotate(45deg);
+}
+.native .bundles {
+  margin-top: 6px;
+}
+.inline-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.inline-form .field {
+  flex: 1;
+}
+.field:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.field::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+.changes {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+}
+.change {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.change-verb {
+  color: var(--dsw-alias-label-secondary);
+}
+.change code {
+  font-family: var(--ds-font-family-code);
+  overflow-wrap: anywhere;
+}
+.change[data-verb="blocked"] .change-verb {
+  font-weight: 600;
+  color: var(--hub-danger);
+}
+
+.places {
+  display: grid;
+  padding: 0 var(--pad) 8px;
+}
+.place {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px 0;
+}
+.place + .place {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.place-id {
+  flex: 1;
+  min-width: 0;
+}
+.place-path {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+.places-quiet .row-name {
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.later {
+  display: grid;
+  padding: 0 var(--pad) 14px;
+}
+.later li {
+  padding: 10px 0;
+}
+.later li + li {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.later p:first-child {
+  font-size: 14px;
+  line-height: 21px;
+  font-weight: 600;
+}
+.later p + p {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dream[data-stale] > * {
+  opacity: 0.55;
+}
+.dream[data-tone="ready"] .lamp svg {
+  color: var(--tone-solid);
+}
+.dream .actions .button {
+  flex: 0 1 180px;
+}
+
+@media (max-width: 540px) {
+  .bundle {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .bundle-id {
+    grid-area: 1 / 1;
+  }
+  .bundle-meta {
+    grid-area: 2 / 1;
+  }
+  .bundle .button {
+    grid-area: 1 / 2 / 3 / 3;
+  }
+  .plan-actions .button,
+  .dream .actions .button {
+    flex: 1;
+  }
+  .dream .actions {
+    display: flex;
+  }
+  .change {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* Side by side where there is room: the two choices are peers, and four cards stay short. */
+@media (min-width: 961px) {
+  .prefs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pref {
+    align-items: flex-start;
+  }
+  .pref + .pref {
+    border-top: 0;
+    border-left: 1px solid var(--dsw-alias-border-l1);
+  }
+  .pref .switch {
+    margin-top: 6px;
+  }
+}
+
+/* ---------- One way in: the Hub address, with the published profiles behind it; and their ports ---------- */
+
+.link-row[data-behind] .link-role {
+  padding-left: 14px;
+  background: linear-gradient(var(--dsw-alias-border-l4), var(--dsw-alias-border-l4)) 3px 0 / 1px 11px no-repeat,
+    linear-gradient(var(--dsw-alias-border-l4), var(--dsw-alias-border-l4)) 3px 10px / 7px 1px no-repeat;
+}
+/* The folded part sits flush with the card's edges; the stale dimming of the card must not hide it. */
+.reach > .more {
+  margin-top: 24px;
+}
+.field-select {
+  appearance: auto;
+  flex: 1 1 160px;
+  padding: 0 10px;
+}
+.inline-form .field-port {
+  flex: 0 1 120px;
+  font-family: var(--ds-font-family-code);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 540px) {
+  #portForm {
+    flex-wrap: wrap;
+  }
+  #portForm .field-select {
+    flex: 1 0 100%;
+  }
+  #portForm .field-port {
+    flex: 1;
   }
 }

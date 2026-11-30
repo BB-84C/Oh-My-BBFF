@@ -6,6 +6,11 @@ let rows=[], online=false, inflight=false, lastContact=null, skew=0, pipKey='';
 let viewer=null, roster=null, remoteInfo=null, rosterKey='', reachKey='', reachBusy=false;
 const noteTimers=new Map();
 const can=name=>viewer?.can?.[name]!==false;
+// A Hub that manages several profiles says so with schemaVersion 2. Without it none of the newer controls are mounted.
+let v2=false, defaultProfile=null, unmanaged=false, registry=null, atlas=null, dream=null, slowAt=0, shelfKey='', atlasKey='', dreamBusy=false;
+const plans=new Map(), shelves=new Map(), inventories=new Map(), busyProfiles=new Set();
+// The newer capabilities must be granted in so many words; a Hub that does not mention one has not granted it.
+const may=name=>v2&&viewer?.can?.[name]===true;
 
 // status -> [tone, glyph]. Tone picks the colour, glyph picks the shape.
 const KINDS={READY:['ready','ready'],STOPPED:['stopped','stopped'],STARTING:['progress','progress'],STOPPING:['progress','progress'],BACKOFF:['warning','retry'],UNHEALTHY:['warning','alert'],FAILED:['danger','failed'],CONFLICT:['danger','blocked']};
@@ -34,7 +39,7 @@ function lineFor(row){
   if(row.operation)return 'Applying your request…';
   switch(row.status){
     case 'READY':{const used=mib(row);return !used?'Healthy':row.memory.alert?`Healthy, but memory is high · ${used} in use`:`Healthy · ${used} in use`;}
-    case 'STOPPED':return 'Not running';
+    case 'STOPPED':return row.role==='escape'?'Not running. Plain DeepSeek Harness, kept for recovery.':'Not running';
     case 'STARTING':return 'Starting DeepSeek Harness…';
     case 'STOPPING':return 'Stopping…';
     case 'BACKOFF':{
@@ -81,34 +86,173 @@ function unitFor(profile){
   root.id=`unit-${profile}`;root.dataset.profile=profile;
   ref.name.id=`unit-${profile}-name`;ref.name.textContent=profile;root.setAttribute('aria-labelledby',ref.name.id);
   ref.more.addEventListener('toggle',()=>{if(ref.more.open)void loadLogs(profile);});
+  for(const name of ['auto','publish']){ref[`${name}Name`].id=`unit-${profile}-${name}`;ref[name].setAttribute('aria-labelledby',ref[`${name}Name`].id);}
   unitsEl.append(root);
   unit={root,ref};units.set(profile,unit);
   return unit;
 }
 
+const RUNNING=['STARTING','READY','UNHEALTHY','STOPPING'];
+// publish state -> the sentence under "Open from paired devices". The switch position alone never carries it.
+const PUBLISH={off:'Only this computer can open it',on:'Paired devices open it at',pending:'Applying…',unavailable:'Remote access is not available right now',conflict:'Another Tailscale rule uses its address'};
+// Why Open is greyed out, for the reasons the status word does not already give.
+const HINTS={NOT_PUBLISHED:'Not published to paired devices. Turn that on at the computer that runs the Hub.',UNAVAILABLE:'It cannot be opened from this device right now.'};
+const MODELS={'hub-managed':'Set by the Hub','native-default':'DSH defaults'};
+// An address is shown without the closing slash, so a long one does not wrap with a lone "/" on its own line.
+const bare=url=>String(url??'').replace(/\/$/,'');
+
 function paintUnit(row){
   const {root,ref}=unitFor(row.profile), [tone,glyph]=kind(row.status), status=row.status??'UNKNOWN';
-  const locked=!online||pending.has(row.profile)||!!row.operation;
+  const locked=!online||pending.has(row.profile)||!!row.operation, tied=!online||busyProfiles.has(row.profile);
   root.dataset.status=status;root.dataset.tone=tone;root.toggleAttribute('data-stale',!online);root.toggleAttribute('data-alert',!!row.memory?.alert);
   if(ref.glyph.getAttribute('href')!==`#g-${glyph}`)ref.glyph.setAttribute('href',`#g-${glyph}`);
+  const tag=row.role==='escape'?'Escape hatch':v2&&row.profile===defaultProfile?'Default':'';
+  ref.tag.hidden=!tag;put(ref.tag,tag);
   put(ref.status,status);
   put(ref.line,lineFor(row));
+  // The plain escape instance reads the same session list as the working profiles, so it is called out while it runs.
+  ref.caution.hidden=!(v2&&row.sessionRisk&&RUNNING.includes(status));
   ref.error.hidden=!row.lastError;
   put(ref.errorLabel,status==='READY'?'Earlier error':'Last error');
   put(ref.errorText,row.lastError??'');
   ref.open.hidden=!can('open');
   for(const name of ['start','restart','stop'])ref[name].hidden=!can('lifecycle');
-  ref.open.disabled=locked||status!=='READY';
-  ref.start.disabled=locked||['STARTING','READY','UNHEALTHY'].includes(status);
-  ref.restart.disabled=locked||status==='STOPPED';
-  ref.stop.disabled=locked||status==='STOPPED';
+  if(v2){
+    // The Hub decides per row what is possible now; the page does not work it out from the status.
+    for(const name of ['open','start','restart','stop'])ref[name].disabled=locked||row.can?.[name]!==true;
+  }else{
+    ref.open.disabled=locked||status!=='READY';
+    ref.start.disabled=locked||['STARTING','READY','UNHEALTHY'].includes(status);
+    ref.restart.disabled=locked||status==='STOPPED';
+    ref.stop.disabled=locked||status==='STOPPED';
+  }
+  // The reason is given only where the card otherwise looks ready to open; a stopped or failed card already says why.
+  const hint=v2&&status==='READY'?HINTS[row.openUnavailableReason]??'':'';
+  ref.hint.hidden=!hint;put(ref.hint,hint);
+  const prefs=may('instanceSettings'), plan=prefs?plans.get(row.profile):null;
+  ref.prefs.hidden=!prefs;
+  if(prefs){
+    const state=row.publish?.state??'off', url=state==='on'?bare(row.publish?.url):'';
+    ref.auto.setAttribute('aria-checked',String(row.autoStart===true));
+    ref.auto.disabled=tied||row.can?.autoStart!==true;
+    put(ref.autoLine,row.autoStart===true?'Starts when the Hub starts':'Stays stopped until you start it');
+    ref.publish.setAttribute('aria-checked',String(state==='on'));
+    ref.publish.disabled=tied||state==='pending'||!!plan||row.can?.publish!==true;
+    put(ref.publishLine,(PUBLISH[state]??PUBLISH.off)+(row.publish?.lastError&&state!=='on'?` · ${row.publish.lastError}`:''));
+    ref.publishUrl.hidden=!url;put(ref.publishUrl,url);
+  }
+  ref.plan.hidden=!plan;
+  if(plan){
+    const url=bare(plan.enabled?plan.proposed?.url:plan.current?.url);
+    put(ref.planText,plan.enabled?`Publish ${row.profile} to paired devices at`:`Stop publishing ${row.profile}?`);
+    ref.planUrl.hidden=!url;put(ref.planUrl,url);
+    put(ref.planWarn,plan.enabled?`${plan.willDisconnect?'Devices that use its current address are cut off. ':''}Any paired device can then open it. Nothing else that is published changes.`:plan.willDisconnect?'Paired devices that have it open are cut off at once.':'Paired devices can no longer open it.');
+    put(ref.planGo,plan.enabled?'Publish':'Stop publishing');
+    ref.planGo.classList.toggle('button-primary',!!plan.enabled);ref.planGo.classList.toggle('action-stop',!plan.enabled);
+    ref.planGo.disabled=ref.planNo.disabled=tied;
+  }
+  const port=row.publicPort??row.backendPort;
   put(ref.desired,String(row.desired??'—'));
   put(ref.pid,String(row.pid??'—'));
-  put(ref.port,String(row.backendPort??'—'));
+  put(ref.port,String(port??'—'));
   put(ref.memory,(mib(row)??'—')+(row.memory?.alert?' · above alert threshold':''));
+  ref.modelsBox.hidden=!MODELS[row.models];put(ref.models,MODELS[row.models]??'—');
   const next=Date.parse(row.retry?.nextAttemptAtUtc??'');
   put(ref.retry,row.retry?.latched?'Paused':Number.isNaN(next)?'—':clock(new Date(next)));
-  put(ref.preview,row.pid==null?'':`PID ${row.pid}${row.backendPort==null?'':` · port ${row.backendPort}`}`);
+  put(ref.preview,[row.pid==null?'':`PID ${row.pid}`,port==null?'':`port ${port}`].filter(Boolean).join(' · '));
+}
+
+// ---------- Changes the Hub applies in the background ----------
+
+const UNREACHED='Unable to reach the Hub. The change may or may not have been made. Check the state shown here before trying again.';
+const UNCONFIRMED='The Hub did not confirm the result. Check the state shown here before trying again.';
+const REFUSALS={
+  STALE_REVISION:'This changed while you were looking. The page now shows the current state. Try again.',
+  STALE_PLAN:'That preview is out of date. Review the change again.',
+  ACTION_PENDING:'Another change is still being applied here. Wait for it to finish.',
+  PROFILE_MUST_STOP:'Stop this profile first. Its plugins cannot change while it runs.',
+  PROFILE_EXISTS:'A profile with that name already exists. Nothing was created.',
+  BASE_UNAVAILABLE:'The base profile is not available, so nothing was created.',
+  REMOTE_CONFLICT:'Another Tailscale rule uses that address. Nothing was changed.',
+  PORT_ASSIGNED:'That port belongs to another address here. Nothing was changed.',
+  REMOTE_UNAVAILABLE:'Tailscale is not available on this computer. Nothing was changed.',
+  LOCAL_ONLY:'This can only be changed on the computer that runs the Hub.',
+  NOT_READY:'It is not ready to open yet.',
+  NOT_PUBLISHED:'It is not published to paired devices.',
+};
+const refusal=(body,fallback)=>REFUSALS[body?.code]??(typeof body?.message==='string'&&body.message?body.message:fallback);
+async function call(path,body){
+  const response=await fetch(`./api/v1/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+  return {ok:response.ok,status:response.status,body:await response.json().catch(()=>null)};
+}
+// Follows one accepted change to its end. A lost receipt is reported as unknown, never as success, and the change is not sent again.
+async function settle(operationId){
+  for(let turn=0;turn<150;turn++){
+    await new Promise(resolve=>setTimeout(resolve,turn<4?400:1000));
+    try{
+      const response=await fetch(`./api/v1/operations/${encodeURIComponent(operationId)}`,{signal:AbortSignal.timeout(3500),cache:'no-store'});
+      if(response.status===404)return {state:'unknown'};
+      if(!response.ok)continue;
+      const body=await response.json();
+      if(body?.state==='succeeded'||body?.state==='failed')return body;
+    }catch{}
+  }
+  return {state:'unknown'};
+}
+// Sends one change and waits for the Hub's verdict. `say` receives the sentence to show when it did not go through.
+async function submit(path,body,say){
+  try{
+    const sent=await call(path,body);
+    if(!sent.ok){say(refusal(sent.body,'The Hub did not accept the change.'));return false;}
+    if(sent.status===202&&typeof sent.body?.operationId==='string'){
+      const done=await settle(sent.body.operationId);
+      if(done.state==='failed'){say(refusal(done.error,'The change did not go through.'));return false;}
+      if(done.state!=='succeeded'){say(UNCONFIRMED);return false;}
+    }
+    return true;
+  }catch{say(UNREACHED);return false;}
+  finally{slowAt=0;void refresh();}
+}
+
+async function setAutoStart(profile){
+  const row=rows.find(item=>item.profile===profile);
+  if(!row||!online||busyProfiles.has(profile))return;
+  busyProfiles.add(profile);paint();
+  try{
+    const sent=await call(`instances/${encodeURIComponent(profile)}/auto-start`,{enabled:row.autoStart!==true,expectedRevision:row.settingsRevision});
+    // The Hub answers with the saved row, so the switch shows what was stored, not what was asked for.
+    if(sent.ok&&sent.body?.instance?.profile===profile)rows=rows.map(item=>item.profile===profile?sent.body.instance:item);
+    else flash(profile,refusal(sent.body,'The Hub did not save that setting.'));
+  }catch{flash(profile,UNREACHED);}
+  finally{busyProfiles.delete(profile);paint();void refresh();}
+}
+// Publishing is two steps: the Hub says exactly what it would do, and nothing is written until that is confirmed.
+async function previewPublish(profile){
+  const row=rows.find(item=>item.profile===profile);
+  if(!row||!online||busyProfiles.has(profile)||plans.has(profile))return;
+  busyProfiles.add(profile);paint();
+  try{
+    const sent=await call(`instances/${encodeURIComponent(profile)}/publish/preview`,{enabled:row.publish?.state!=='on',expectedRevision:row.settingsRevision});
+    if(sent.ok&&typeof sent.body?.planId==='string')plans.set(profile,sent.body);
+    else flash(profile,refusal(sent.body,'The Hub could not prepare that change.'));
+  }catch{flash(profile,'Unable to reach the Hub. Nothing was changed.');}
+  finally{
+    busyProfiles.delete(profile);paint();
+    // Focus lands on the way out, so Enter never publishes by accident.
+    if(plans.has(profile))units.get(profile)?.ref.planNo.focus();
+  }
+}
+async function confirmPublish(profile){
+  const plan=plans.get(profile);
+  if(!plan||!online||busyProfiles.has(profile))return;
+  busyProfiles.add(profile);paint();
+  await submit(`instances/${encodeURIComponent(profile)}/publish`,{planId:plan.planId},message=>flash(profile,message));
+  plans.delete(profile);busyProfiles.delete(profile);paint();
+  units.get(profile)?.ref.publish.focus();
+}
+function cancelPublish(profile){
+  plans.delete(profile);paint();
+  units.get(profile)?.ref.publish.focus();
 }
 
 function paintPips(){
@@ -147,7 +291,9 @@ function paintRemote(){
   if(!shown)return;
   const state=plan.configured===false?'unset':Object.hasOwn(REACH,plan.state)?plan.state:'off', [tone,title,line]=REACH[state], card=$('reach');
   card.dataset.state=state;card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
-  put($('reachTitle'),title);put($('reachLine'),reachBusy?'Applying your request…':line);
+  // With several profiles there is still one way in: the Hub address. Profiles are reached from it.
+  const entry=v2&&state==='on'?'Paired devices come in through the Hub address and open published profiles from there.':line;
+  put($('reachTitle'),title);put($('reachLine'),reachBusy?'Applying your request…':entry);
   put($('reachState'),state==='unset'?'NOT SET UP':state.toUpperCase());
   // For a conflict or a missing Tailscale the sentence above already is the error; the box is for anything else.
   const extra=['conflict','unavailable'].includes(state)?'':plan.lastError??'';
@@ -155,7 +301,12 @@ function paintRemote(){
   const apply=can('remote')&&plan.canApply===true, remove=can('remote')&&plan.canRemove===true;
   $('reachApply').hidden=!apply;$('reachRemove').hidden=!remove;$('reachActions').hidden=!apply&&!remove;
   $('reachApply').disabled=$('reachRemove').disabled=!online||reachBusy;
-  const rows=(Array.isArray(plan.mappings)?plan.mappings:[]).map(row=>({role:row.role==='web'?'DSH':'Hub',url:String(row.url??''),mark:state==='unavailable'?'Not known':row.applied?'Published':'Not published',applied:!!row.applied}));
+  // The Hub address is listed first; the profiles published behind it follow.
+  const mappings=(Array.isArray(plan.mappings)?plan.mappings:[]).slice().sort((a,b)=>(a.role==='hub'?0:1)-(b.role==='hub'?0:1));
+  const movable=v2&&can('remote')?mappings.filter(row=>row.can?.changePort===true&&Number.isInteger(row.port)):[];
+  $('portHow').hidden=!movable.length;
+  if(movable.length)paintPorts(plan,movable);
+  const rows=mappings.map(row=>({role:nameOf(row),behind:v2&&row.role==='web',url:bare(row.url),mark:state==='unavailable'?'Not known':row.applied?'Published':'Not published',applied:!!row.applied}));
   const key=JSON.stringify(rows);
   $('reachRows').hidden=!rows.length;
   if(key===reachKey)return;
@@ -163,10 +314,84 @@ function paintRemote(){
   $('reachRows').replaceChildren(...rows.map(row=>{
     const item=$('linkTemplate').content.firstElementChild.cloneNode(true);
     for(const name of ['role','url','mark'])item.querySelector(`[data-ref=${name}]`).textContent=row[name];
-    item.dataset.applied=String(row.applied);
+    item.dataset.applied=String(row.applied);item.toggleAttribute('data-behind',row.behind);
     return item;
   }));
 }
+
+// ---------- Ports of the published addresses (local owner only) ----------
+// Same two steps as publishing: the Hub lists every address that would change, and nothing moves until that is confirmed.
+
+let portBusy=false, portPlan=null, portAsk=null, portKey='';
+const nameOf=row=>row.role==='web'?(typeof row.profile==='string'&&row.profile?row.profile:'DSH'):'Hub';
+const targetOf=row=>row.role==='hub'?'hub':String(row.profile);
+const portRule=rules=>rules?`Choose a port from ${rules.min} to ${rules.max}${rules.reserved?.length?`, except ${rules.reserved.join(', ')}`:''}.`:'';
+function sayPort(message){put($('portFlash'),message);$('portFlash').hidden=!message;}
+function paintPorts(plan,movable){
+  const select=$('portTarget'), key=JSON.stringify(movable.map(row=>[targetOf(row),row.port]));
+  if(key!==portKey){
+    portKey=key;
+    const chosen=select.value;
+    select.replaceChildren(...movable.map(row=>{
+      const option=document.createElement('option');
+      option.value=targetOf(row);option.textContent=`${nameOf(row)} · now ${row.port}`;
+      return option;
+    }));
+    if(movable.some(row=>targetOf(row)===chosen))select.value=chosen;
+  }
+  put($('portLine'),`Each published address has its own port. ${portRule(plan.portRules)} Profiles keep running while a port changes.`.replace(/\s+/g,' '));
+  select.disabled=$('portValue').disabled=$('portReview').disabled=!online||portBusy||!!portPlan||!!portAsk;
+  $('portAsk').hidden=!portAsk;$('portPlan').hidden=!portPlan;
+  if(portAsk){
+    const holder=portAsk.holder?nameOf(portAsk.holder):'another address';
+    put($('portAskText'),`Port ${portAsk.port} belongs to ${holder==='Hub'?'the Hub':holder}. Swap the two?`);
+    $('portSwap').disabled=$('portAskNo').disabled=!online||portBusy;
+  }
+  if(portPlan){
+    const changes=Array.isArray(portPlan.changes)?portPlan.changes:[];
+    put($('portPlanText'),changes.length>1?'Change these addresses':'Change this address');
+    put($('portPlanWarn'),`${portPlan.hubMoves?'The Hub address itself changes. ':''}${portPlan.willDisconnect?'Devices on a changed address are cut off and have to open the new one. ':'No device is cut off. '}Paired devices stay paired. Bookmarks to an old address stop working, and a profile opened at a new address starts with fresh browser settings on each device.`);
+    put($('portGo'),changes.length>1?'Change ports':'Change port');
+    $('portGo').disabled=$('portNo').disabled=!online||portBusy;
+  }
+}
+async function previewPort(swap){
+  const plan=remoteInfo?.tailscale, target=$('portTarget').value, text=swap?String(portAsk?.port??''):$('portValue').value.trim(), port=Number(text), rules=plan?.portRules;
+  if(!plan||!online||portBusy)return;
+  sayPort('');
+  if(!/^\d{1,5}$/.test(text)||rules&&(port<rules.min||port>rules.max||rules.reserved?.includes(port))){sayPort(`That port cannot be used. ${portRule(rules)}`.trim());return;}
+  if(plan.mappings?.some(row=>targetOf(row)===target&&row.port===port)){sayPort('That is already its port.');return;}
+  portBusy=true;paintRemote();
+  try{
+    const sent=await call('remote/tailscale/ports/preview',{target,port,swap,expectedRevision:plan.settingsRevision});
+    if(sent.ok&&typeof sent.body?.planId==='string'&&Array.isArray(sent.body.changes)){
+      $('portPlanRows').replaceChildren(...sent.body.changes.map(change=>{
+        const item=$('changeTemplate').content.firstElementChild.cloneNode(true);
+        item.querySelector('[data-ref=verb]').textContent=nameOf(change);
+        item.querySelector('[data-ref=what]').textContent=`${bare(change.current?.url)} → ${bare(change.proposed?.url)}`;
+        return item;
+      }));
+      portAsk=null;portPlan=sent.body;
+    }
+    // A port another of the Hub's own addresses holds can be traded for; that is offered, never done unasked.
+    else if(sent.body?.code==='PORT_ASSIGNED'&&!swap)portAsk={port,holder:sent.body.holder};
+    else{portAsk=null;sayPort(refusal(sent.body,'The Hub could not prepare that change.'));}
+  }catch{sayPort('Unable to reach the Hub. Nothing was changed.');}
+  finally{
+    portBusy=false;paintRemote();
+    // Focus lands on the way out, so Enter never moves an address by accident.
+    (portPlan?$('portNo'):portAsk?$('portAskNo'):$('portValue')).focus();
+  }
+}
+async function confirmPort(){
+  if(!portPlan||!online||portBusy)return;
+  portBusy=true;paintRemote();
+  const done=await submit('remote/tailscale/ports',{planId:portPlan.planId},sayPort);
+  portPlan=null;portBusy=false;
+  if(done)$('portValue').value='';
+  paintRemote();$('portValue').focus();
+}
+function cancelPort(){portPlan=null;portAsk=null;paintRemote();$('portValue').focus();}
 async function changeRemote(action){
   const plan=remoteInfo?.tailscale;
   if(!online||reachBusy||!plan)return;
@@ -213,16 +438,259 @@ function paintDevices(){
   put($('revokedLabel'),`Revoked (${former.length})`);
   $('revokedRows').replaceChildren(...former.map(deviceRow));
 }
+const get=name=>fetch(`./api/v1/${name}`,{signal:AbortSignal.timeout(3500),cache:'no-store'});
+// A Hub may know several profiles before it serves every list about them. A list it answers 404 for is not asked for
+// again until the page is reloaded, and its section stays hidden.
+const absent=new Set();
+async function ask(name){
+  if(absent.has(name))return null;
+  const response=await get(name);
+  if(response.status===404)absent.add(name);
+  return response;
+}
 async function loadManaged(){
-  const get=name=>fetch(`./api/v1/${name}`,{signal:AbortSignal.timeout(3500),cache:'no-store'});
   try{
-    // The device list is asked for only when the Hub says this viewer may manage devices.
-    const [remote,list]=await Promise.all([get('remote'),can('devices')?get('devices'):null]);
+    // Profiles and workspaces change rarely and only through this page, so they are read on arrival, after a change, and twice a minute.
+    const slow=v2&&Date.now()-slowAt>30000;
+    // Each list is asked for only when the Hub says this viewer may see it.
+    const [remote,list,dreaming,profiles,places]=await Promise.all([get('remote'),can('devices')?get('devices'):null,v2?ask('dreaming'):null,slow&&may('profiles')?ask('profiles'):null,slow&&may('workspaces')?ask('workspaces'):null]);
     // An older Hub without these routes: the sections stay hidden.
     if(remote.ok)remoteInfo=await remote.json();
     if(!list)roster=null;
     else if(list.ok){const body=await list.json();roster=Array.isArray(body.devices)?body.devices:[];}
+    if(!v2||absent.has('dreaming'))dream=null;
+    else if(dreaming?.ok)dream=await dreaming.json();
+    if(!may('profiles'))registry=null;
+    else if(profiles?.ok){const body=await profiles.json();if(Array.isArray(body?.profiles))registry=body;}
+    if(!may('workspaces'))atlas=null;
+    else if(places?.ok){const body=await places.json();if(Array.isArray(body?.items))atlas=body;}
+    if(slow){
+      slowAt=Date.now();
+      await Promise.all([...shelves].filter(([,shelf])=>shelf.root.open).map(([profile])=>loadInventory(profile)));
+    }
   }catch{}
+}
+
+// ---------- Profiles, their plugins and the workspaces that belong to them (local owner only) ----------
+
+const SYNC={current:'Up to date',available:'Base changed'};
+const BUNDLE_SOURCE={base:'from base',delta:'added here',native:'part of DSH'};
+function shelfFor(profile){
+  let shelf=shelves.get(profile);
+  if(shelf)return shelf;
+  const root=$('profileTemplate').content.firstElementChild.cloneNode(true);
+  const ref=Object.fromEntries([...root.querySelectorAll('[data-ref]')].map(el=>[el.dataset.ref,el]));
+  root.dataset.profile=profile;ref.name.textContent=profile;
+  ref.spec.setAttribute('aria-label',`Plugin to add to ${profile}`);
+  root.addEventListener('toggle',()=>{if(root.open)void loadInventory(profile).then(paint);});
+  ref.addForm.addEventListener('submit',event=>{event.preventDefault();void addBundle(profile);});
+  $('profileRows').append(root);
+  shelf={root,ref,key:'',plan:null};shelves.set(profile,shelf);
+  return shelf;
+}
+async function loadInventory(profile){
+  try{
+    const response=await get(`profiles/${encodeURIComponent(profile)}`);
+    if(!response.ok)return;
+    const body=await response.json();
+    if(body?.profile===profile)inventories.set(profile,body);
+  }catch{}
+}
+function bundleRow(profile,bundle,removable,frozen){
+  const item=$('bundleTemplate').content.firstElementChild.cloneNode(true), button=item.querySelector('[data-ref=remove]');
+  item.querySelector('[data-ref=id]').textContent=String(bundle.id);
+  item.querySelector('[data-ref=meta]').textContent=[bundle.version,BUNDLE_SOURCE[bundle.source],bundle.enabled===false?'off':''].filter(Boolean).join(' · ');
+  if(!removable)button.remove();
+  else{button.dataset.remove=String(bundle.id);button.disabled=frozen;button.setAttribute('aria-label',`Remove ${bundle.id} from ${profile}`);}
+  return item;
+}
+function paintShelf(row){
+  const shelf=shelfFor(row.profile), {ref}=shelf, detail=inventories.get(row.profile), base=registry.baseProfile;
+  const tag=row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
+  ref.tag.hidden=!tag;put(ref.tag,tag);
+  const working=row.busy===true||busyProfiles.has(`profile:${row.profile}`);
+  put(ref.sync,working?'Working…':SYNC[row.sync]??'');
+  ref.sync.dataset.sync=working?'busy':String(row.sync);
+  // Plugins change only while the profile is stopped. The Hub enforces it; the page says so before you try.
+  const instance=rows.find(item=>item.profile===row.profile), stopped=!instance||instance.status==='STOPPED', frozen=!online||working;
+  const delta=detail?.delta, count=(list,word)=>list?.length?`${list.length} ${word}`:'';
+  const changes=delta?[count(delta.add,'added'),count(delta.remove,'removed'),count(delta.replace,'replaced')].filter(Boolean).join(', '):'';
+  put(ref.line,row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
+  // A running work profile keeps its controls in view, switched off, with the reason beside them.
+  const lock=!!detail&&row.role==='work'&&!stopped, editable=detail?.can?.editBundles===true||lock, own=row.profile===base;
+  const key=JSON.stringify([detail?.revision,detail?.bundles,editable,stopped,frozen,own]);
+  if(key!==shelf.key){
+    shelf.key=key;
+    const items=Array.isArray(detail?.bundles)?detail.bundles:[], added=items.filter(item=>item.source!=='native'), native=items.filter(item=>item.source==='native');
+    // Where a plugin came from only means something in a copy; in the base itself every plugin is its own.
+    ref.bundles.replaceChildren(...added.map(item=>bundleRow(row.profile,own?{...item,source:null}:item,editable,frozen||!stopped)));
+    ref.bundles.hidden=!added.length;
+    ref.native.hidden=!native.length;
+    put(ref.nativeLabel,`Part of DeepSeek Harness (${native.length})`);
+    ref.nativeRows.replaceChildren(...native.map(item=>bundleRow(row.profile,item,false,true)));
+    const word=!detail?'Loading…':added.length?'':'No plugins beyond DeepSeek Harness itself.';
+    ref.note.hidden=!word;put(ref.note,word);
+  }
+  ref.addForm.hidden=!editable;
+  ref.spec.disabled=ref.add.disabled=frozen||!stopped;
+  ref.lock.hidden=!lock;put(ref.lock,lock?`Stop ${row.profile} to change its plugins.`:'');
+  const plan=shelf.plan;
+  ref.syncActions.hidden=!!plan||!(detail?.can?.previewSync===true&&row.sync==='available');
+  ref.syncGo.disabled=frozen;
+  ref.plan.hidden=!plan;
+  if(plan){
+    put(ref.planText,`Update ${row.profile} to the current ${row.derivedFrom??'base'}`);
+    put(ref.planWarn,plan.canApply!==true?'This update cannot be applied as it stands. Nothing was changed.':!stopped?`Stop ${row.profile} first. Nothing changes until you confirm.`:`Plugins that ${row.profile} added or removed on its own are kept.`);
+    put(ref.planGo,`Update ${row.profile}`);
+    ref.planGo.disabled=frozen||!stopped||plan.canApply!==true;
+    ref.planNo.disabled=working;
+  }
+}
+function paintProfiles(){
+  const view=app.dataset.view, shown=!!registry&&may('profiles')&&(view==='live'||view==='offline');
+  $('profiles').hidden=!shown;
+  if(!shown)return;
+  const base=registry.baseProfile, rank=row=>row.role==='escape'?2:row.profile===base?0:1, rowsEl=$('profileRows');
+  const list=registry.profiles.filter(row=>row&&typeof row.profile==='string').sort((a,b)=>rank(a)-rank(b));
+  put($('profileCount'),String(list.length));
+  $('shelf').toggleAttribute('data-stale',!online);
+  for(const [profile,shelf] of shelves)if(!list.some(row=>row.profile===profile)){shelf.root.remove();shelves.delete(profile);inventories.delete(profile);}
+  for(const row of list)paintShelf(row);
+  list.forEach((row,index)=>{const root=shelves.get(row.profile).root;if(rowsEl.children[index]!==root)rowsEl.insertBefore(root,rowsEl.children[index]??null);});
+  $('profileNew').hidden=!base;
+  put($('profileNewLine'),`It starts as a copy of ${base}, with the same plugins. You can add or remove plugins afterwards.`);
+  $('profileName').disabled=$('profileCreate').disabled=!online||busyProfiles.has('profile:');
+}
+// One profile's own message line. It stays until the next attempt, so a refusal is not missed.
+function tell(profile,message){
+  const flash=shelves.get(profile)?.ref.flash;
+  if(flash){put(flash,message);flash.hidden=!message;}
+}
+async function changeProfile(profile,path,body){
+  const key=`profile:${profile}`;
+  if(!online||busyProfiles.has(key))return false;
+  busyProfiles.add(key);tell(profile,'');paint();
+  const done=await submit(path,body,message=>tell(profile,message));
+  busyProfiles.delete(key);
+  await loadInventory(profile);paint();
+  return done;
+}
+const revisionOf=profile=>inventories.get(profile)?.revision??registry?.profiles.find(row=>row.profile===profile)?.revision;
+async function addBundle(profile){
+  const input=shelves.get(profile)?.ref.spec, spec=input?.value.trim();
+  if(!spec)return;
+  if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/bundles`,{action:'add',spec,expectedRevision:revisionOf(profile)}))input.value='';
+}
+async function removeBundle(profile,bundleId){
+  if(!confirm(`Remove ${bundleId} from ${profile}? Sessions in ${profile} lose what that plugin provides.`))return;
+  await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/bundles`,{action:'remove',bundleId,expectedRevision:revisionOf(profile)});
+}
+// A base update is shown in full first. Looking at it, or closing it, changes nothing.
+async function previewSync(profile){
+  const shelf=shelves.get(profile), key=`profile:${profile}`;
+  if(!shelf||!online||busyProfiles.has(key))return;
+  busyProfiles.add(key);tell(profile,'');paint();
+  try{
+    const sent=await call(`profiles/${encodeURIComponent(profile)}/base-sync/preview`,{expectedRevision:revisionOf(profile)});
+    if(sent.ok&&typeof sent.body?.planId==='string'){
+      const plan=sent.body, list=value=>Array.isArray(value)?value:[];
+      const lines=[
+        ...list(plan.add).map(id=>['Adds',String(id)]),
+        ...list(plan.remove).map(id=>['Removes',String(id)]),
+        ...list(plan.replace).map(item=>['Updates',`${item.id} ${item.fromVersion} → ${item.toVersion}`]),
+        ...list(plan.conflicts).map(item=>['Cannot update',`${item.id} (${item.code})`]),
+      ];
+      shelf.ref.planRows.replaceChildren(...(lines.length?lines:[['No change','The plugins already match.']]).map(([verb,what])=>{
+        const item=$('changeTemplate').content.firstElementChild.cloneNode(true);
+        item.querySelector('[data-ref=verb]').textContent=verb;item.querySelector('[data-ref=what]').textContent=what;
+        item.dataset.verb=verb==='Cannot update'?'blocked':'change';
+        return item;
+      }));
+      shelf.plan=plan;
+    }else tell(profile,refusal(sent.body,'The Hub could not prepare that update.'));
+  }catch{tell(profile,'Unable to reach the Hub. Nothing was changed.');}
+  finally{busyProfiles.delete(key);paint();if(shelf.plan)shelf.ref.planNo.focus();}
+}
+async function applySync(profile){
+  const shelf=shelves.get(profile), plan=shelf?.plan;
+  if(!plan)return;
+  await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/base-sync`,{planId:plan.planId});
+  // Whatever the outcome, that preview is spent: the next look asks the Hub again.
+  shelf.plan=null;paint();
+}
+async function createProfile(){
+  const input=$('profileName'), name=input.value.trim();
+  if(!name||!registry?.baseProfile||!online||busyProfiles.has('profile:'))return;
+  busyProfiles.add('profile:');$('profileFlash').hidden=true;paint();
+  const done=await submit('profiles',{profile:name,fromBase:registry.baseProfile,expectedRevision:registry.revision},message=>{put($('profileFlash'),message);$('profileFlash').hidden=false;});
+  busyProfiles.delete('profile:');
+  if(done){input.value='';$('profileNew').open=false;}
+  paint();
+}
+
+function placeRow(item){
+  const row=$('placeTemplate').content.firstElementChild.cloneNode(true), path=row.querySelector('[data-ref=path]');
+  row.querySelector('[data-ref=name]').textContent=String(item.name??item.path??'');
+  path.textContent=String(item.path??'');path.title=String(item.path??'');
+  row.querySelector('[data-ref=profile]').textContent=String(item.profile??'');
+  return row;
+}
+function paintAtlas(){
+  const view=app.dataset.view, shown=!!atlas&&may('workspaces')&&(view==='live'||view==='offline');
+  $('workspaces').hidden=!shown;
+  if(!shown)return;
+  const fallback=atlas.defaultProfile, own=atlas.items.filter(item=>item.source==='explicit'), rest=atlas.items.filter(item=>item.source!=='explicit');
+  put($('atlasCount'),String(atlas.items.length));
+  $('atlas').toggleAttribute('data-stale',!online);
+  put($('atlasLine'),`Each workspace belongs to one profile, where its sessions and scheduled tasks run.${fallback?` A workspace with no profile of its own belongs to ${fallback}.`:''}`);
+  const key=JSON.stringify([own,rest,fallback]);
+  if(key===atlasKey)return;
+  atlasKey=key;
+  $('atlasRows').replaceChildren(...own.map(placeRow));
+  $('atlasRows').hidden=!own.length;
+  $('atlasRest').hidden=!rest.length;
+  put($('atlasRestLabel'),`In ${fallback??'the default profile'} by default (${rest.length})`);
+  $('atlasRestRows').replaceChildren(...rest.map(placeRow));
+}
+
+// ---------- Dreaming: status for everyone signed in, pause and resume for the local owner ----------
+
+const when=ms=>new Date(ms).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'});
+const DREAM_HEALTH={'writer-held':'Its session was open in another DeepSeek Harness, so the last review could not run. Nothing was replaced.'};
+// -> [tone, state word, title, sentence]
+function dreamAnswer(){
+  const status=dream.processStatus, schedule=dream.schedule?.state, due=dream.schedule?.nextDueAt;
+  if(status==='FAILED'||status==='CONFLICT')return ['danger',status,'Dreaming needs attention',status==='CONFLICT'?'The Hub could not verify the Dreaming process, so it is on hold.':'The Dreaming process could not start. No memory review will run.'];
+  if(status==='UNHEALTHY')return ['warning',status,'Dreaming is not responding','The Dreaming process is running but not answering.'];
+  if(status==='STARTING')return ['progress',status,'Dreaming is starting','It will report its schedule in a moment.'];
+  if(status!=='READY')return ['stopped','STOPPED','Dreaming is not running','No memory review will run until its process is started.'];
+  if(dream.commissioning?.armed===false)return ['stopped','SETUP','Dreaming is not switched on yet','It was moved to its own process and is held until you finish setting it up.'];
+  if(schedule==='active')return ['ready','ACTIVE','Dreaming is on',typeof due==='number'?`It reviews recent sessions and updates memory. Next review ${when(due)}.`:'It reviews recent sessions and updates memory on its schedule.'];
+  if(schedule==='paused')return ['stopped','PAUSED','Dreaming is paused','No memory review will run until you resume it.'];
+  return ['warning','UNKNOWN','Dreaming schedule unknown','The Hub could not read its schedule.'];
+}
+function paintDream(){
+  const view=app.dataset.view, shown=!!dream&&v2&&(view==='live'||view==='offline');
+  $('dreaming').hidden=!shown;
+  if(!shown)return;
+  const [tone,word,title,line]=dreamAnswer(), card=$('dream'), health=dream.health;
+  card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
+  put($('dreamTitle'),title);put($('dreamLine'),dreamBusy?'Applying your request…':line);put($('dreamState'),word);
+  const trouble=health?DREAM_HEALTH[health.code]??(typeof health.message==='string'&&health.message?health.message:String(health.code??'')):'';
+  $('dreamHealth').hidden=!trouble;put($('dreamHealthText'),trouble);
+  const owner=may('dreamingControl'), pause=owner&&dream.can?.pause===true, resume=owner&&dream.can?.resume===true;
+  // Until the owner has switched it on once, resuming is the last step of setting it up, and is named that way.
+  put($('dreamResume'),dream.commissioning?.armed===false?'Finish commissioning':'Resume');
+  $('dreamPause').hidden=!pause;$('dreamResume').hidden=!resume;$('dreamActions').hidden=!pause&&!resume;
+  $('dreamPause').disabled=$('dreamResume').disabled=!online||dreamBusy;
+}
+async function changeDream(action){
+  if(!online||dreamBusy||!dream)return;
+  const first=dream.commissioning?.armed===false;
+  if(action==='resume'&&!confirm(first?'Finish setting up Dreaming? It goes back to the schedule it had before the move. If that schedule was paused, it stays paused.':'Resume Dreaming? At its next scheduled time it reviews recent sessions and may rewrite memory.'))return;
+  dreamBusy=true;$('dreamFlash').hidden=true;paint();
+  await submit('dreaming/schedule',{action,expectedRevision:dream.revision,...(action==='resume'&&first?{confirm:true}:{})},message=>note('dreamFlash',message));
+  dreamBusy=false;paint();
 }
 async function revokeDevice(id,name){
   if(!confirm(`Revoke ${name}? It is signed out at once and has to be paired again.`))return;
@@ -235,8 +703,10 @@ async function revokeDevice(id,name){
 
 function paint(){
   const view=app.dataset.view, listed=rows.length>0&&(view==='live'||view==='offline');
-  for(const [profile,unit] of units)if(!rows.some(row=>row.profile===profile)){unit.root.remove();units.delete(profile);}
+  for(const [profile,unit] of units)if(!rows.some(row=>row.profile===profile)){unit.root.remove();units.delete(profile);plans.delete(profile);}
   for(const row of rows)paintUnit(row);
+  rows.forEach((row,index)=>{const root=units.get(row.profile).root;if(unitsEl.children[index]!==root)unitsEl.insertBefore(root,unitsEl.children[index]??null);});
+  $('unmanaged').hidden=!(unmanaged&&listed);
   const answer=verdict();
   app.dataset.tone=answer.tone;
   put($('verdictText'),answer.title);
@@ -255,6 +725,11 @@ function paint(){
   put($('notice'),view==='live'?'Live':view==='signin'?'Locked':view==='offline'?'Offline':'Connecting…');
   paintRemote();
   paintDevices();
+  paintProfiles();
+  paintAtlas();
+  paintDream();
+  // What the Hub cannot do yet is listed for the person who would look for it: the local owner.
+  $('later').hidden=!(v2&&viewer?.local===true&&(view==='live'||view==='offline'));
 }
 
 function show(view){app.dataset.view=view;paint();}
@@ -285,14 +760,22 @@ async function refresh(){
     if(response.status===401){
       // A paired device whose session ended goes back to pairing. Signing in with one click is for the machine itself.
       if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){location.replace('/_bbff/pair');return;}
-      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;show('signin');return;
+      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;registry=null;atlas=null;dream=null;slowAt=0;plans.clear();show('signin');return;
     }
     if(!response.ok)throw Error('Hub unavailable');
     const body=await response.json(), stamp=Date.parse(response.headers.get('date')??''), drift=stamp-Date.now();
     // Retry countdowns follow the Hub clock when this device's clock disagrees with it.
     skew=Number.isNaN(stamp)||Math.abs(drift)<2000?0:drift;
+    const previous=new Map(rows.map(row=>[row.profile,row.status]));
     rows=Array.isArray(body.instances)?body.instances.filter(row=>row&&typeof row.profile==='string'):[];
     viewer=body.viewer??null;
+    v2=body.schemaVersion===2;
+    // The profile API grants bundle edits only once a stop is verified. Refresh open inventories at that transition.
+    if(v2&&rows.some(row=>shelves.get(row.profile)?.root.open&&(row.status==='STOPPED')!==(previous.get(row.profile)==='STOPPED')))slowAt=0;
+    // The profile you work in comes first and the recovery instance last, whatever order the Hub lists them in.
+    if(v2){const rank=row=>row.role==='escape'?2:row.profile===body.defaultWorkProfile?0:1;rows.sort((a,b)=>rank(a)-rank(b));}
+    defaultProfile=v2&&typeof body.defaultWorkProfile==='string'?body.defaultWorkProfile:null;
+    unmanaged=v2&&body.unmanaged?.detected===true;
     online=true;lastContact=new Date();
     await loadManaged();
     show('live');
@@ -309,7 +792,13 @@ async function act(profile,name){
   pending.add(profile);paint();
   try{
     const response=await fetch(`./api/v1/instances/${encodeURIComponent(profile)}/actions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:name}),signal:AbortSignal.timeout(5000)});
-    if(!response.ok)flash(profile,'The Hub did not accept the requested action.');
+    const body=await response.json().catch(()=>null);
+    if(!response.ok)flash(profile,refusal(body,'The Hub did not accept the requested action.'));
+    // An accepted action can still fail later; the card says so when it does.
+    else if(v2&&response.status===202&&typeof body?.operationId==='string')void settle(body.operationId).then(done=>{
+      if(done.state==='failed')flash(profile,refusal(done.error,`The Hub could not ${name} ${profile}.`));
+      void refresh();
+    });
   }catch{flash(profile,'Unable to reach the Hub for the requested action.');}
   finally{pending.delete(profile);paint();void refresh();}
 }
@@ -321,18 +810,37 @@ async function openInstance(profile){
   tab.opener=null;
   try{
     const response=await fetch(`./api/v1/instances/${encodeURIComponent(profile)}/open`,{method:'POST',signal:AbortSignal.timeout(5000)});
-    if(!response.ok)throw Error('Instance not ready');
-    const {url}=await response.json();
-    if(!/^\/api\/v1\/launch\/[\w-]+$/.test(url))throw Error('Invalid launch ticket');
-    tab.location.replace(new URL(url,location.origin).href);
+    const body=await response.json().catch(()=>null);
+    if(!response.ok){tab.close();flash(profile,refusal(body,'Unable to open DSH. Check the status and try again.'));return;}
+    if(!/^\/api\/v1\/launch\/[\w-]+$/.test(body?.url))throw Error('Invalid launch ticket');
+    tab.location.replace(new URL(body.url,location.origin).href);
   }catch{tab.close();flash(profile,'Unable to open DSH. Check the status and try again.');}
 }
 
 unitsEl.addEventListener('click',event=>{
-  const button=event.target.closest('button[data-action]'), profile=button?.closest('.unit')?.dataset.profile;
+  const button=event.target.closest('button'), profile=button?.closest('.unit')?.dataset.profile;
   if(!button||button.disabled||!profile)return;
-  void (button.dataset.action==='open'?openInstance(profile):act(profile,button.dataset.action));
+  const {action,pref,plan}=button.dataset;
+  if(action)void (action==='open'?openInstance(profile):act(profile,action));
+  else if(pref)void (pref==='auto'?setAutoStart(profile):previewPublish(profile));
+  else if(plan==='confirm')void confirmPublish(profile);
+  else if(plan==='cancel')cancelPublish(profile);
 });
+$('profileRows').addEventListener('click',event=>{
+  const button=event.target.closest('button'), profile=button?.closest('[data-profile]')?.dataset.profile, shelf=shelves.get(profile);
+  if(!button||button.disabled||!shelf)return;
+  if(button.dataset.remove)void removeBundle(profile,button.dataset.remove);
+  else if(button===shelf.ref.syncGo)void previewSync(profile);
+  else if(button===shelf.ref.planGo)void applySync(profile);
+  else if(button===shelf.ref.planNo){shelf.plan=null;paint();shelf.ref.syncGo.focus();}
+});
+$('profileForm').addEventListener('submit',event=>{event.preventDefault();void createProfile();});
+$('portForm').addEventListener('submit',event=>{event.preventDefault();void previewPort(false);});
+$('portSwap').onclick=()=>void previewPort(true);
+$('portGo').onclick=()=>void confirmPort();
+$('portNo').onclick=$('portAskNo').onclick=cancelPort;
+$('dreamPause').onclick=()=>void changeDream('pause');
+$('dreamResume').onclick=()=>void changeDream('resume');
 
 // The Hub accepts this only from a browser on its own loopback address; a published address is refused.
 $('signinGo').onclick=async()=>{
