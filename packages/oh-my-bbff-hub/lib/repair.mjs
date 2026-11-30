@@ -3,15 +3,48 @@ import {promisify} from 'node:util';
 import {mkdir,lstat,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hubPaths} from './hub-paths.js';
-import {vetPartitionPath} from './migrate-storages.mjs';
-import {openState} from './state.mjs';
+import {loadPartitionRecord,partitionPaths,vetPartitionPath} from './migrate-storages.mjs';
+import {openState,validateState} from './state.mjs';
+import {cutoverJournal,ownedDescendants} from './cutover.mjs';
+import {serviceReceipt,validServiceId} from './service.mjs';
 import {makeSupervisor} from './supervisor.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {nativeProfileRunner} from './profiles.mjs';
-import {sameIdentity} from './windows.mjs';
+import {sameIdentity,windowsAdapter} from './windows.mjs';
 const exec=promisify(execFile);
 const conflict=(message)=>Object.assign(Error(message),{status:409,code:'REPAIR_UNAVAILABLE'});
 export const repairHome=home=>join(home,'hub','repair','home');
+
+async function verifyRepairGeneration(home,port,adapter,ownerId,sessionId){
+  const partition=partitionPaths(home), nested=repairHome(home), paths=hubPaths(nested);
+  for(const path of [nested,paths.profileDir,join(nested,'storages'),join(nested,'sessions')])await vetPartitionPath(home,path);
+  const state=validateState(await loadPartitionRecord(partition,paths.state,{required:true})), row=state.instances?.web;
+  const p=row?.process, generation=row?.launch?.generation;
+  if(state.hubPort!==port||state.schemaVersion!==1||!p||!generation||row.launch.storageRoot||p.ownerId!==ownerId||p.sessionId!==sessionId||!sameIdentity(p,await adapter.inspect(p.pid)))throw Error('Repair assistant generation is not verified.');
+  const files=paths.generation(generation), spec=await loadPartitionRecord(partition,files.receipt,{required:true});
+  await vetPartitionPath(home,files.overlay,{required:true,file:true});
+  const patch=spec.args?.indexOf('--patch')??-1;
+  if(patch<0||spec.args[patch+1]!==files.overlay||spec.args.lastIndexOf('--patch')!==patch||spec.args[spec.args.indexOf('--profile')+1]!=='web'||(await lstat(files.overlay)).size>16||(await readFile(files.overlay,'utf8'))!=='[]\n'||!await createLaunchOps({paths,adapter}).attestPeer(row,p))throw Error('Repair assistant generation does not prove an isolated stock Web.');
+  return p;
+}
+
+/** Internal manual-repair witness. No PID, exemption list, or path to a
+ * purported receipt can be supplied by a browser, argv or environment flag. */
+export function repairOfflineInspector({home,port,adapter=windowsAdapter()}){
+  return async()=>{
+    const run=await cutoverJournal(home).read();
+    if(run?.phase!=='held'||!run.accepted||!run.mutated)throw Error('Manual repair requires the original post-write hold.');
+    if(!adapter.supported)throw Error('Windows process inventory is unavailable.');
+    const inv=await adapter.inventory(), {ownerId,sessionId}=inv;
+    if(!ownerId||!sessionId||!Array.isArray(inv.processes)||!Array.isArray(inv.parents)||inv.uninspectablePids?.length)throw Error('Windows process inventory is incomplete.');
+    const svc=await loadPartitionRecord(partitionPaths(home),serviceReceipt(hubPaths(home)),{required:true}), hub=svc.id;
+    if(!validServiceId(svc.serviceId)||svc.port!==port||!hub?.creationKey||hub.ownerId!==ownerId||hub.sessionId!==sessionId||!sameIdentity(hub,await adapter.inspect(hub.pid))||await adapter.listener(port)!==hub.pid)throw Error('Repair Hub listener custody is not verified.');
+    const repair=await verifyRepairGeneration(home,port,adapter,ownerId,sessionId), owned=new Map([[hub.pid,hub],[repair.pid,repair]]);
+    const descendant=ownedDescendants(inv,owned);
+    return inv.processes.filter(p=>!sameIdentity(p,owned.get(p.pid))&&(!descendant(p)||/(?:^|\s)"?(?:--port|--host|--public-url|web)(?:"|\s|$)/i.test(p.commandLine??'')));
+  };
+}
+export {verifyRepairGeneration};
 
 /** The rescue process uses a separate DSH_HOME, not just a replacement storage
  * row. It cannot acquire ordinary session writers or read live profile patches

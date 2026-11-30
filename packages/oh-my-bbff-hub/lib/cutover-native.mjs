@@ -16,7 +16,7 @@ import {readStorages,pathKey,containsPath,ownershipSpec,splitStorages,WORKSPACE_
 import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending} from './migrate-storages.mjs';
 import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
 import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
-import {repairHome} from './repair.mjs';
+import {repairHome,verifyRepairGeneration} from './repair.mjs';
 import {readServiceReceipt} from './service.mjs';
 import {writeFileAtomic,withFileLock} from './atomic.mjs';
 import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
@@ -446,14 +446,8 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       const nested=repairHome(home), repairPaths=hubPaths(nested);
       const rescue=(await loadPartitionRecord(paths,repairPaths.state))?.instances?.web;
       if(rescue?.launch&&!requireStopped){
-        const p=rescue.process;
-        const ops=createLaunchOps({paths:repairPaths,adapter});
-        if(p&&p.ownerId===inventory.ownerId&&p.sessionId===inventory.sessionId&&sameIdentity(p,await adapter.inspect(p.pid))&&await ops.attestPeer(rescue,p)){
-          await vetPartitionPath(home,nested,{required:true});
-          for(const folder of ['storages','sessions'])await vetPartitionPath(home,join(nested,folder));
-          must(!rescue.launch.storageRoot,'Repair generation does not use the isolated default storage root.');
-          owned.set(p.pid,p);
-        }
+        const p=await verifyRepairGeneration(home,port,adapter,inventory.ownerId,inventory.sessionId);
+        owned.set(p.pid,p);
       }
       if(!exact&&!requireStopped){
         for(const [p,row] of managedRows(state))if(row.launch&&row.process){
