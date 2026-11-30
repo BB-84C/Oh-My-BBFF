@@ -1,7 +1,6 @@
 import { wmsg as msg } from './locale-keys.js'
 /** Root exposure controls. Catalog discovery lives ONLY in catalog-discovery.js. */
-import pkg from '../package.json' with {type:'json'}
-import {EXPOSURE_KINDS,disabledFor,exposurePaths,loadExposure,saveExposure,setDisabled} from './exposure-store.js'
+import {EXPOSURE_KINDS,createExposureStore,disabledFor,emptyExposure} from './exposure-store.js'
 import {createRootResolver} from './root-session.js'
 import {createExposureSnapshots} from './exposure-snapshots.js'
 import {parseMcpToolName as decodeMcp,unknownRestrictionNames,reservedTool,SKILL_NAME_PATTERN,sessionHeaderFacts,resourceServerArgument,skillNameArgument,serverFromMcpSectionName,rewriteResourceSection,MCP_RESOURCE_SECTION_NAME} from './dsh-adapter.js'
@@ -13,7 +12,7 @@ const byName=(a,b)=>a.name.localeCompare(b.name)
 const issue=(code,reason)=>({code,inference:'exposure',severity:'warning',reason})
 const same=(a,b)=>a.length===b.length&&a.every((value,index)=>value===b[index])
 export function createExposureEngine(ctx,options={}){
- const get=name=>{try{return ctx.get(name)}catch{return undefined}},home=options.home,paths=exposurePaths({home}),provider=options.catalogProvider
+ const get=name=>{try{return ctx.get(name)}catch{return undefined}},store=createExposureStore(options.preferenceStorage),provider=options.catalogProvider
  const rootResolver=options.rootResolver||createRootResolver({getSessionQuery:()=>get('sessionQuery'),getPersistence:()=>get('sessionPersistence'),getAgents:()=>get('agents')})
  // Cold session metadata (preset/cwd) is read only when the cheap persistence
  // revision changed; the derived fact is cached per (sessionId, revision),
@@ -30,8 +29,8 @@ export function createExposureEngine(ctx,options={}){
   coldMetaFlights.set(sessionId,run)
   try{return await run}finally{coldMetaFlights.delete(sessionId)}
  }
- const snapshots=createExposureSnapshots({home,logger:options.logger,getSettings:options.getSettings}),apps=new Map(),caches=new Map(),subscriptions=[]
- let disposed=false,installed=false,timer,running,again=false,writes=Promise.resolve()
+ const snapshots=createExposureSnapshots({file:options.snapshotFile,logger:options.logger,getSettings:options.getSettings}),apps=new Map(),caches=new Map(),subscriptions=[]
+ let disposed=false,installed=false,timer,policyPoll,running,again=false,writes=Promise.resolve(),policy=emptyExposure(),policyIssue=false
  const warn=reason=>{try{options.logger?.warn?.('Widgets exposure: '+reason)}catch{}}
  const family=()=>get('bbffFamily')
  const attribute=(name,hints=[])=>provider?.catalog?.attributeTool(name,{serverHints:hints})||(()=>{const decoded=decodeMcp(name,[],hints);return decoded.value||{basis:'none',candidates:[],diagnostics:decoded.diagnostics}})()
@@ -42,8 +41,12 @@ export function createExposureEngine(ctx,options={}){
   return candidates.some(server=>disabled.mcp.has(server))
  }
  function cacheFor(id){if(!caches.has(id))caches.set(id,{skills:new Map(),tools:new Map(),mcp:new Map()});return caches.get(id)}
- const loadStore=()=>loadExposure({file:paths.file})
- function mutatePreference(rootSessionId,kind,name,enabled){const run=writes.then(()=>saveExposure({file:paths.file,store:setDisabled({store:loadStore(),rootSessionId,kind,name,disabled:!enabled})}));writes=run.catch(()=>{});return run}
+ function loadStore(){
+  try{const next=store.read();if(next!==policy){policy=next;schedule()}policyIssue=false}
+  catch{if(!policyIssue)warn('Shared preferences could not be read; last known restrictions retained');policyIssue=true}
+  return policy
+ }
+ function mutatePreference(rootSessionId,kind,name,enabled){const run=writes.then(()=>store.update({rootSessionId,kind,name,disabled:!enabled}));writes=run.catch(()=>{});return run}
  function traced(agent,name){
   const target=agent?.ctx?.get?.(name)
   if(!target)return undefined
@@ -192,7 +195,10 @@ export function createExposureEngine(ctx,options={}){
   await reapplyRoot(resolution.rootSessionId)
   return inventory(sessionId)
  }
- function install(){if(installed)return;installed=true;for(const [event,callback]of [['agent/created',async({agent})=>{try{await applyAgent(agent)}catch{warn('Initial Agent enforcement failed')}}],['agent/disposed',({agent})=>disposeAgent(agent)],['tools/change',schedule]]){const dispose=ctx.on?.(event,callback);if(typeof dispose==='function')subscriptions.push(dispose)}if(provider?.catalog?.subscribe)subscriptions.push(provider.catalog.subscribe(schedule));if(family()?.subscribe)subscriptions.push(family().subscribe(schedule));ctx.effect?.(()=>()=>disposeAll());schedule()}
- async function disposeAll(){disposed=true;if(timer)clearTimeout(timer);for(const dispose of subscriptions.splice(0))dispose();for(const agent of [...apps.keys()])disposeAgent(agent);if(running)await running;await writes;caches.clear()}
- return {paths,rootResolver,inventory,toggle,applyAgent,disposeAgent,reapplyRoot,refreshAll,disposeAll,install,HIDE_PROVIDER,cacheFor}
+ function install(){if(installed)return;installed=true;for(const [event,callback]of [['agent/created',async({agent})=>{try{await applyAgent(agent)}catch{warn('Initial Agent enforcement failed')}}],['agent/disposed',({agent})=>disposeAgent(agent)],['tools/change',schedule]]){const dispose=ctx.on?.(event,callback);if(typeof dispose==='function')subscriptions.push(dispose)}if(provider?.catalog?.subscribe)subscriptions.push(provider.catalog.subscribe(schedule));if(family()?.subscribe)subscriptions.push(family().subscribe(schedule));ctx.effect?.(()=>()=>disposeAll());schedule()
+  // Catch another profile's edits even when none of this process's agents is recreated.
+  policyPoll=setInterval(()=>{if(apps.size)loadStore()},1000);policyPoll.unref?.()
+ }
+ async function disposeAll(){disposed=true;if(timer)clearTimeout(timer);clearInterval(policyPoll);for(const dispose of subscriptions.splice(0))dispose();for(const agent of [...apps.keys()])disposeAgent(agent);if(running)await running;await writes;caches.clear()}
+ return {rootResolver,inventory,toggle,applyAgent,disposeAgent,reapplyRoot,refreshAll,disposeAll,install,HIDE_PROVIDER,cacheFor}
 }

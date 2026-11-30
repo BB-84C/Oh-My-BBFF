@@ -6,6 +6,7 @@
     - id: oh-my-bbff-widgets
       name: 'oh-my-bbff-widgets'
       inject:
+        - profileContext
         - webServer
         - agents
         - goals

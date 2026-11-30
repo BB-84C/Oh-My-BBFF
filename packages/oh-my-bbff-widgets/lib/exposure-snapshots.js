@@ -1,12 +1,11 @@
 /** Bounded private last-live inventories. Caps are visible Root settings; no Agent loading. */
 import {mkdirSync,readFileSync,renameSync,statSync,writeFileSync} from 'node:fs'
-import {dirname,join} from 'node:path'
+import {dirname} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {ROOT_SETTINGS_DEFAULTS} from './settings.js'
 import {EXPOSURE_TEXT_MAX_LENGTH} from './bbff-contract.js'
-import pkg from '../package.json' with {type:'json'}
-export function createExposureSnapshots({home,logger,getSettings}={}){
- const file=join(home,pkg.name,'exposure-snapshots.json'),issues=new Map()
+export function createExposureSnapshots({file,logger,getSettings}={}){
+ const issues=new Map()
  let records=new Map(),loaded=false,evictedRoots=0,evictedTools=0
  const limits=()=>{const value=getSettings?.()||ROOT_SETTINGS_DEFAULTS;return {maxRoots:value.snapshotMaxRoots,maxTools:value.snapshotMaxTools,maxBytes:value.snapshotMaxBytes}}
  const report=(code,reason)=>issues.set(code,{code,inference:'exposure-snapshots',severity:'warning',reason})

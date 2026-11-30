@@ -1,7 +1,8 @@
 /** Root-owned human preferences. Defaults/limits are returned as data, never hidden UI policy. */
-import * as fs from 'node:fs/promises'
-import path from 'node:path'
+import {writeFile} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
+import {committedJson} from './storage.js'
+import {transactShared} from './storage-ownership.js'
 import {MODULE_ID_PATTERN,CARD_ID_PATTERN} from './bbff-contract.js'
 import { wmsg as msg } from './locale-keys.js'
 import {ROOT_DISPLAY_LABEL_DEFAULTS,ROOT_DISPLAY_LABEL_LIMITS,rootSettingsDescriptors,normalizeDisplayLabels,mergeDisplayLabels,isShippedDisplayLabel} from './settings-metadata.js'
@@ -42,45 +43,48 @@ function normalizePatch(patch){
  }
  return next
 }
-export function createRootSettingsStore({dir,root={},onChange=()=>{}}={}){
- if(typeof dir!=='string'||!path.isAbsolute(dir)||path.resolve(dir)===path.parse(path.resolve(dir)).root)throw new Error('Settings directory must be an owned absolute path')
- const file=path.join(dir,'settings.json')
- let settings=clone(ROOT_SETTINGS_DEFAULTS),revision=0,loaded=false,loading,issue,queue=Promise.resolve()
- const signal=()=>{try{onChange(settings)}catch{}}
+function decodeSettings(bytes){
+ if(bytes===null)return {settings:ROOT_SETTINGS_DEFAULTS,revision:0}
+ try{
+  const doc=JSON.parse(bytes)
+  if(!object(doc)||doc.version!==1||!Number.isSafeInteger(doc.revision)||doc.revision<0||!object(doc.settings)||Object.keys(doc).some(key=>!['version','revision','settings'].includes(key)))throw new Error('Invalid settings document')
+  const normalized=normalizePatch(doc.settings)
+  return {settings:{...ROOT_SETTINGS_DEFAULTS,...normalized,displayLabels:Object.fromEntries(Object.entries(normalized.displayLabels||{}).filter(([path,value])=>!isShippedDisplayLabel(path,value)))},revision:doc.revision}
+ }catch{return {settings:ROOT_SETTINGS_DEFAULTS,revision:0,corrupt:true}}
+}
+export function createRootSettingsStore({storage,root={},onChange=()=>{}}={}){
+ const file=storage.path,readCache=committedJson(file,decodeSettings)
+ let settings=ROOT_SETTINGS_DEFAULTS,revision=0,loaded=false,issue,lastRead,queue=Promise.resolve()
+ function observe(next){
+  if(next===lastRead&&!issue)return
+  lastRead=next;settings=next.settings;revision=next.revision;loaded=true
+  issue=next.corrupt?msg('diag.settings.read-failed'):undefined
+  try{onChange(settings)}catch{}
+ }
+ function refresh(){try{observe(readCache())}catch{issue=msg('diag.settings.read-failed')}}
  const diagnostic=reason=>({code:'settings-storage-error',inference:'settings',severity:'warning',reason})
  function payload(){return freeze({ok:true,root:{...root},revision,settings:clone(settings),defaults:clone(ROOT_SETTINGS_DEFAULTS),limits:{...ROOT_SETTINGS_LIMITS,displayLabels:ROOT_DISPLAY_LABEL_LIMITS},descriptors:rootSettingsDescriptors(settings,ROOT_SETTINGS_DEFAULTS,ROOT_SETTINGS_LIMITS),cardDefaults:ROOT_CARD_DEFAULTS,cardPreferenceDefaults:ROOT_CARD_PREFERENCE_DEFAULTS,settingsSectionRule:{source:msg('settings.rule.source'),default:msg('settings.rule.description'),settingPath:'settingsSectionOrder'},fixedContracts:[{id:'read-user-notes',title:'read_user_notes',source:msg('settings.fixed.source'),description:msg('settings.fixed.description')}],diagnostics:issue?[diagnostic(issue)]:[]})}
- async function initialize(){
-  if(loaded)return payload()
-  if(loading)return loading
-  loading=(async()=>{
-   try{
-    const doc=JSON.parse(await fs.readFile(file,'utf8'))
-    if(!object(doc)||doc.version!==1||!Number.isSafeInteger(doc.revision)||doc.revision<0||!object(doc.settings)||Object.keys(doc).some(key=>!['version','revision','settings'].includes(key)))throw new Error('Invalid settings document')
-    settings={...clone(ROOT_SETTINGS_DEFAULTS),...normalizePatch(doc.settings),displayLabels:Object.fromEntries(Object.entries(normalizeDisplayLabels(doc.settings.displayLabels||{})).filter(([path,value])=>!isShippedDisplayLabel(path,value)))};revision=doc.revision;issue=undefined
-   }catch(error){if(error.code!=='ENOENT')issue=msg('diag.settings.read-failed')}
-   loaded=true;loading=undefined;signal();return payload()
-  })()
-  return loading
- }
  const failure=(status,code,error)=>({...payload(),ok:false,status,code,error})
- async function commit(patch,expectedRevision,{reset=false}={}){
+ const read=()=>{refresh();return payload()}
+ function commit(patch,expectedRevision,{reset=false}={}){
   const run=queue.then(async()=>{
-   await initialize()
-   if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0)return failure(400,'invalid-settings-revision',msg('error.settings-revision-required'))
-   if(expectedRevision!==revision)return failure(409,'stale-settings',msg('error.settings-stale'))
-   let proposed
-   try{const normalized=reset?null:normalizePatch(patch);proposed=reset?clone(ROOT_SETTINGS_DEFAULTS):{...settings,...normalized,displayLabels:mergeDisplayLabels(settings.displayLabels,normalized.displayLabels)}}catch(error){return failure(400,'invalid-settings',msg('error.settings-invalid',{detail:error.message}))}
-   if(issue&&!reset)return failure(500,'storage-error',msg('error.settings-need-reset'))
-   const temp=file+'.'+randomUUID()+'.tmp'
-   try{
-    await fs.mkdir(dir,{recursive:true})
-    if(issue&&reset)try{await fs.copyFile(file,file+'.corrupt-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID())}catch(error){if(error.code!=='ENOENT')throw error}
-    await fs.writeFile(temp,JSON.stringify({version:1,revision:revision+1,settings:proposed},null,2)+'\n',{encoding:'utf8',flag:'wx'})
-    await fs.rename(temp,file)
-    settings=clone(proposed);revision++;issue=undefined;signal();return payload()
-   }catch{try{await fs.unlink(temp)}catch{};issue=msg('diag.settings.write-failed');return failure(500,'storage-error',issue)}
+   if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0){refresh();return failure(400,'invalid-settings-revision',msg('error.settings-revision-required'))}
+   try{return await transactShared(storage,async tx=>{
+    const bytes=await tx.read(),current=decodeSettings(bytes)
+    observe(current)
+    if(expectedRevision!==current.revision)return failure(409,'stale-settings',msg('error.settings-stale'))
+    if(current.corrupt&&!reset)return failure(500,'storage-error',msg('error.settings-need-reset'))
+    let proposed
+    try{const normalized=reset?null:normalizePatch(patch);proposed=reset?ROOT_SETTINGS_DEFAULTS:{...current.settings,...normalized,displayLabels:mergeDisplayLabels(current.settings.displayLabels,normalized.displayLabels)}}catch(error){return failure(400,'invalid-settings',msg('error.settings-invalid',{detail:error.message}))}
+    // Only an explicit reset may replace malformed bytes. Preserve the exact bytes
+    // that were read under this lock, never a snapshot from an earlier read.
+    if(current.corrupt)await writeFile(file+'.corrupt-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID(),bytes,{flag:'wx',mode:0o600})
+    const next={settings:proposed,revision:current.revision+1}
+    await tx.write(JSON.stringify({version:1,...next},null,2)+'\n')
+    observe(next);return payload()
+   })}catch{refresh();return failure(500,'storage-error',msg('diag.settings.write-failed'))}
   })
   queue=run.catch(()=>{});return run
  }
- return Object.freeze({file,read:initialize,peek:payload,isLoaded:()=>loaded,current:()=>freeze(clone(settings)),update:(patch,expectedRevision)=>commit(patch,expectedRevision),reset:expectedRevision=>commit({},expectedRevision,{reset:true}),flush:()=>queue})
+ return Object.freeze({file,read,peek:read,isLoaded:()=>loaded,current:()=>{refresh();return freeze(clone(settings))},update:(patch,expectedRevision)=>commit(patch,expectedRevision),reset:expectedRevision=>commit({},expectedRevision,{reset:true}),flush:()=>queue})
 }

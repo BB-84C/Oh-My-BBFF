@@ -1,5 +1,11 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.6 — concurrent profile storage
+
+- Work profiles share Widgets settings, human notes, and session exposure preferences. Edits read the current file while holding the SDK lock and commit atomically. A stale settings revision receives the latest settings and a conflict instead of overwriting another profile's changes.
+- Tool catalogs, last-live exposure snapshots, and derived session views now rebuild under the active DSH profile directory. Legacy home-level caches are left untouched and are not used to seed inventories in another profile.
+- Language dictionaries remain read-only. Exporting the English template uses a locked atomic write.
+
 ## 1.0.5 — card header badge
 
 - A card registered through bbffUi.registerCard now receives an optional setBadge(value, { tone, title }) and the root renders the badge beside the card title, in the same seat as the built-in Team tasks count, so a count stays visible when the card is collapsed. A card that never calls it renders the same header as before.

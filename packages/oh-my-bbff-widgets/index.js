@@ -13,10 +13,11 @@
  *
  * @module oh-my-bbff-widgets
  */
-import { promises as fsp } from 'node:fs'
 import ROOT_PACKAGE from './package.json' with {type:'json'}
-import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { dirname } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { committedJson, resolveWidgetsStorage } from './lib/storage.js'
+import { transactShared } from './lib/storage-ownership.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { createExposureEngine, HIDE_PROVIDER } from './lib/exposure.js'
@@ -37,17 +38,15 @@ import { wmsg as msg } from './lib/locale-keys.js'
 const ROUTE = '/oh-my-bbff-widgets/v6/api'
 // 0.14.0: the family root advertises its own package identity to {action:'family'}.
 const ROOT_TOOLS = Object.freeze(['read_user_notes'])
-function randomId() {
-  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
-}
 
 export const name = ROOT_PACKAGE.name
 
 export function apply(ctx) {
-  const home = () => process.env.DSH_HOME || join(homedir(), '.dsh')
-  const dataDir = join(home(), ROOT_PACKAGE.name)
   const get = service => { try { return ctx.get(service) } catch { return undefined } }
-  const settingsStore=createRootSettingsStore({dir:dataDir,root:{id:ROOT_PACKAGE.bbff.id,packageName:ROOT_PACKAGE.name,version:ROOT_PACKAGE.version,title:ROOT_PACKAGE.bbff.title,apiBase:ROUTE}})
+  const profileContext=ctx.get('profileContext')
+  const storage=resolveWidgetsStorage(profileContext)
+  const home=()=>storage.notes.root
+  const settingsStore=createRootSettingsStore({storage:storage.settings,root:{id:ROOT_PACKAGE.bbff.id,packageName:ROOT_PACKAGE.name,version:ROOT_PACKAGE.version,title:ROOT_PACKAGE.bbff.title,apiBase:ROUTE}})
   ctx.effect?.(()=>()=>settingsStore.flush())
   let family
   const rootResolver = createRootResolver({getSessionQuery:()=>get('sessionQuery'),getPersistence:()=>get('sessionPersistence'),getAgents:()=>get('agents')})
@@ -58,7 +57,7 @@ export function apply(ctx) {
       return family.collectExposureContributions({sessionId:agent.id,rootSessionId:root.rootSessionId,...(root.cwd?{cwd:root.cwd}:{})})
     },
   })
-  const catalogProvider=createCatalogProvider({dir:dataDir,getModules:()=>family?.list()||[],readDiscovery:discovery})
+  const catalogProvider=createCatalogProvider({dir:dirname(storage.catalog.path),getModules:()=>family?.list()||[],readDiscovery:discovery})
   // v1.5 family root: static declarations and field warnings land in this registry, which is
   // also provided as the bffFamily Cordis service. The root never scans or
   // names modules itself; amily.list() is the only truth.
@@ -74,8 +73,8 @@ export function apply(ctx) {
     }
   }
 
-  const locales = createLocaleSource({ home, getModules: () => family?.list() || [], logger: ctx.logger })
-  const humanPath = join(dataDir, 'human-todos.json')
+  const locales = createLocaleSource({ home, templateStorage:storage.localeTemplate, getModules: () => family?.list() || [], logger: ctx.logger })
+  const readHuman = committedJson(storage.notes.path,decodeHuman)
   for(const [event,reason] of [['tools/change','tools'],['mcp-manager/status','mcp'],['loader/volatile-update','mcp'],['agent-preset/selected','presets'],['app-boot/config-reload','presets'],['plugin-manager/changed','presets'],['hmr/reload','presets'],['skills/change','skills'],['system-prompt/change','presets'],['loader/config-update','presets'],['loader/entry-init','presets'],['loader/partial-dispose','presets'],['domain/changed','projects']]){
     ctx.on?.(event,()=>{catalogProvider.invalidate(reason)})
   }
@@ -86,45 +85,24 @@ export function apply(ctx) {
   ctx.effect?.(()=>()=>catalogProvider.dispose())
   catalogProvider.start()
 
-  let human = { items: [], updatedAt: 0 }
-  let loaded = false,loadingHuman,humanReadError,humanWriteQueue=Promise.resolve()
+  let humanWriteQueue=Promise.resolve()
+  ctx.effect?.(()=>()=>humanWriteQueue)
   let hostView
   let goalDefaultsCache=readGoalDefaults(ctx)
   // Team membership/classification is Team-owned (bbffTeam.members); when the
   // service is absent every child falls back to outsourced/unbound with native names.
   const teamSource=createTeamSource(ctx,{readTeam:(rootAgent,signal)=>{const service=get('bbffTeam');return service?.members?service.members(rootAgent,{...(signal?{signal}:{})}):{available:false,members:[]}}})
-  const views=createIncrementalViews(ctx,{dir:join(dataDir,'session-views'),getSettings:settingsStore.current,readRuntime:id=>readLiveRuntime(ctx,id,{teamSource}),onChange:id=>hostView?.changed(id)})
-  hostView=createHostView(ctx,{views,settingsStore,family,catalogProvider,teamSource,coalesceMs:1000,getHuman:()=>human.items.slice(),humanReady:()=>loaded&&!humanReadError,getGoalDefaults:()=>goalDefaultsCache})
+  const views=createIncrementalViews(ctx,{dir:storage.views.path,getSettings:settingsStore.current,readRuntime:id=>readLiveRuntime(ctx,id,{teamSource}),onChange:id=>hostView?.changed(id)})
+  hostView=createHostView(ctx,{views,settingsStore,family,catalogProvider,teamSource,coalesceMs:1000,getHuman:()=>{try{return readHuman().items.slice()}catch{return []}},humanReady:()=>true,getGoalDefaults:()=>goalDefaultsCache})
   views.start()
   ctx.on?.('loader/config-update',()=>{goalDefaultsCache=readGoalDefaults(ctx)})
   ctx.effect?.(()=>()=>{hostView.dispose();return views.dispose()})
 
-  async function loadHuman() {
-    if(loaded)return
-    if(loadingHuman)return loadingHuman
-    loadingHuman=(async()=>{
-      try{
-        const parsed=JSON.parse(await fsp.readFile(humanPath,'utf8'))
-        if(!parsed||!Array.isArray(parsed.items))throw new Error('Invalid notes document')
-        human={items:parsed.items.filter(item=>item&&typeof item.text==='string').map(item=>({id:String(item.id||randomId()),text:item.text,done:!!item.done,createdAt:Number(item.createdAt)||Date.now(),updatedAt:Number(item.updatedAt)||Date.now()})),updatedAt:Number(parsed.updatedAt)||0}
-      }catch(error){if(error.code!=='ENOENT')humanReadError=msg('error.notes-unreadable')}
-      finally{loaded=true;loadingHuman=undefined}
-    })()
-    return loadingHuman
-  }
-
-  let persistChain = Promise.resolve()
-  function persistHuman() {
-    human.updatedAt = Date.now()
-    const text=JSON.stringify(human,null,2)
-    const run=persistChain.then(async()=>{
-      await fsp.mkdir(dataDir,{recursive:true})
-      const tmp=humanPath+'.'+randomId()+'.tmp'
-      await fsp.writeFile(tmp,text,'utf8')
-      await fsp.rename(tmp,humanPath)
-    })
-    persistChain=run.catch(()=>{})
-    return run
+  function decodeHuman(bytes) {
+    if(bytes===null)return {items:[],updatedAt:0}
+    const parsed=JSON.parse(bytes)
+    if(!parsed||!Array.isArray(parsed.items))throw new Error('Invalid notes document')
+    return {items:parsed.items.flatMap((item,index)=>item&&typeof item.text==='string'?[{id:String(item.id||createHash('sha256').update(JSON.stringify([index,item])).digest('hex')),text:item.text,done:!!item.done,createdAt:Number(item.createdAt)||0,updatedAt:Number(item.updatedAt)||0}]:[]),updatedAt:Number(parsed.updatedAt)||0}
   }
 
   function services() {
@@ -140,7 +118,7 @@ export function apply(ctx) {
   // 0.13.0 host engine: per-root-session exposure controls for the three cards
   // (exposed skills / tools / connected MCP servers). Kept in lib/exposure.js so the
   // route stays a thin dispatcher and the engine is testable against stub contexts.
-  const exposure = createExposureEngine(ctx, { home:home(),logger:ctx.logger,rootResolver,catalogProvider,getSettings:settingsStore.current,settingsReady:settingsStore.read,readSessionMeta:id=>hostView.sessionMeta(id),scopeAPI:{scopeOf,scopeParentOf} })
+  const exposure = createExposureEngine(ctx, { preferenceStorage:storage.exposure,snapshotFile:storage.snapshots.path,logger:ctx.logger,rootResolver,catalogProvider,getSettings:settingsStore.current,settingsReady:settingsStore.read,readSessionMeta:id=>hostView.sessionMeta(id),scopeAPI:{scopeOf,scopeParentOf} })
   void settingsStore.read()
   exposure.install()
 
@@ -228,20 +206,30 @@ export function apply(ctx) {
 
   function mutateHuman(body){const run=humanWriteQueue.then(()=>mutateHumanNow(body));humanWriteQueue=run.catch(()=>{});return run}
   async function mutateHumanNow(body) {
-    await loadHuman()
-    if(humanReadError)return {ok:false,error:humanReadError}
-    const prior=JSON.parse(JSON.stringify(human))
-    await settingsStore.read()
+    const op = String(body.op || '')
+    if(op==='list'){
+      try{return {ok:true,humanTodos:readHuman().items.slice()}}catch{return {ok:false,error:msg('error.notes-unreadable')}}
+    }
     const limits=settingsStore.current()
     const textValue=String(body.text??'').trim()
-    const op = String(body.op || '')
     if((op==='add'||op==='update')&&textValue.length>limits.noteMaxLength)return {ok:false,error:msg('error.note-too-long',{limit:limits.noteMaxLength})}
-    if (op === 'list') return { ok: true, humanTodos: human.items.slice() }
+    try{return await transactShared(storage.notes,async tx=>{
+      let human
+      try{human=decodeHuman(await tx.read())}catch{return {ok:false,error:msg('error.notes-unreadable')}}
+      const failure=editHuman(human,body,op,textValue,limits)
+      if(failure)return failure
+      human.updatedAt=Date.now()
+      await tx.write(JSON.stringify(human,null,2))
+      return {ok:true,humanTodos:human.items.slice()}
+    })}catch{return {ok:false,error:msg('error.note-save-failed')}}
+  }
+
+  function editHuman(human,body,op,textValue,limits) {
     if (op === 'add') {
       const text = textValue
       if (!text) return { ok: false, error: msg('error.note-empty') }
       if (human.items.length >= limits.notesMaxItems) return { ok:false,error:msg('error.notes-limit',{limit:limits.notesMaxItems}) }
-      human.items.push({ id: randomId(), text, done: false, createdAt: Date.now(), updatedAt: Date.now() })
+      human.items.push({ id: randomUUID(), text, done: false, createdAt: Date.now(), updatedAt: Date.now() })
     } else if (op === 'toggle') {
       const item = human.items.find((entry) => entry.id === String(body.id))
       if (!item) return { ok: false, error: msg('error.note-missing') }
@@ -277,8 +265,6 @@ export function apply(ctx) {
     } else {
       return { ok: false, error: msg('error.unknown-operation', { operation: op }) }
     }
-    try{await persistHuman()}catch{human=prior;return {ok:false,error:msg('error.note-save-failed')}}
-    return { ok: true, humanTodos: human.items.slice() }
   }
 
   function sendJson(res, value) {
@@ -468,8 +454,7 @@ export function apply(ctx) {
         },
         execute: async (args) => {
           await humanWriteQueue
-          await loadHuman()
-          if(humanReadError)throw new Error(humanReadError)
+          const human=readHuman()
           const includeDone = !args || args.includeDone !== false
           const items = human.items.filter((item) => includeDone || !item.done)
           return {

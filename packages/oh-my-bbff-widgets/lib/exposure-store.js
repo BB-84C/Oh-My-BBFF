@@ -13,24 +13,15 @@
  *
  * @module oh-my-bbff-widgets/exposure-store
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
-
-import ROOT_PACKAGE from '../package.json' with {type:'json'}
+import { committedJson } from './storage.js'
+import { transactShared } from './storage-ownership.js'
 export const EXPOSURE_VERSION = 1
 export const EXPOSURE_KINDS = ['skill', 'tool', 'mcp']
 export const MAX_NAME_LENGTH = 256
 
-/** Resolve the exposure store path for a DSH home. */
-export function exposurePaths({ home }) {
-  const root = join(home, ROOT_PACKAGE.name)
-  return { root, file: join(root, 'exposure.json') }
-}
-
 /** Empty exposure document. */
 export function emptyExposure() {
-  return { version: EXPOSURE_VERSION, sessions: {} }
+  return { version: EXPOSURE_VERSION, sessions: Object.create(null) }
 }
 
 function normalizeNames(value) {
@@ -62,22 +53,20 @@ function normalizeExposure(parsed) {
   return base
 }
 
-/** Read the exposure store, tolerating a missing or corrupt file (both mean "nothing disabled"). */
-export function loadExposure({ file }) {
-  if (!existsSync(file)) return emptyExposure()
-  try {
-    return normalizeExposure(JSON.parse(readFileSync(file, 'utf8')))
-  } catch {
-    return emptyExposure()
-  }
+function decode(bytes) {
+  if(bytes===null)return emptyExposure()
+  const doc=JSON.parse(bytes)
+  if(doc?.version!==EXPOSURE_VERSION||!doc.sessions||typeof doc.sessions!=='object'||Array.isArray(doc.sessions))throw Error('Invalid exposure preferences')
+  return normalizeExposure(doc)
 }
 
-/** Atomically persist the exposure document (temp file + rename). */
-export function saveExposure({ file, store }) {
-  mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(normalizeExposure(store), null, 2)}\n`, 'utf8')
-  renameSync(temporary, file)
+export function createExposureStore(storage) {
+  const read=committedJson(storage.path,decode)
+  const update=change=>transactShared(storage,async tx=>{
+    const store=setDisabled({...change,store:decode(await tx.read())})
+    await tx.write(JSON.stringify(store,null,2)+'\n')
+  })
+  return {read,update}
 }
 
 /** The disabled name sets for one root session. */

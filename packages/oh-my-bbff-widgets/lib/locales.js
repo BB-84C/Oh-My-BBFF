@@ -19,6 +19,7 @@ import {
   SDK_NAMESPACE, USER_LOCALE_DIR,
 } from './bbff-contract.js'
 import { wmsg as msg } from './locale-keys.js'
+import { transactShared } from './storage-ownership.js'
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WIDGETS_NAMESPACE = ROOT_PACKAGE.name
@@ -101,7 +102,7 @@ function packageDirectory(packageName) {
  * @param {() => Array<object>} options.getModules Family registry module list.
  * @param {object} [options.logger] Host logger (diagnostics are also returned).
  */
-export function createLocaleSource({ home, getModules, logger } = {}) {
+export function createLocaleSource({ home, getModules, logger, templateStorage } = {}) {
   const userDir = () => join(home(), USER_LOCALE_DIR)
   let revision = 0
   const warn = (message) => { try { logger?.warn?.(message) } catch {} }
@@ -241,9 +242,8 @@ export function createLocaleSource({ home, getModules, logger } = {}) {
     const document = { language: { id: 'en', label: 'English' }, packages }
     const path = value.templateFile
     try {
-      await fsp.mkdir(dirname(path), { recursive: true })
       const text = JSON.stringify(document, null, 2) + '\n'
-      await fsp.writeFile(path, text, 'utf8')
+      await transactShared(templateStorage,tx=>tx.write(text))
       return { ok: true, path, bytes: Buffer.byteLength(text) }
     } catch (error) {
       return { ok: false, error: msg('diag.locales.template-write-failed', { detail: String(error && error.code || error) }) }
