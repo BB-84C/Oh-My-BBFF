@@ -1936,6 +1936,12 @@ a.button {
   background: var(--tone-soft);
 }
 .cutover-callout h4, .cutover-callout h5 { color: var(--tone); }
+.cutover-fingerprint {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  font: .78rem/1.55 var(--ds-font-family-code);
+}
 .cutover-callout p, .cutover-plan-head p, .cutover-group > p {
   margin: 4px 0 0;
   color: var(--dsw-alias-label-secondary);

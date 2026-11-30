@@ -91,6 +91,11 @@
             <div class="cutover-body">
               <p id="cutoverStatus" class="cutover-status" role="status" hidden></p>
               <p id="cutoverFlash" class="unit-flash" role="alert" hidden></p>
+              <div id="cutoverRecovery" class="cutover-callout" data-tone="warning" hidden>
+                <h4 id="cutoverStoppedAt"></h4>
+                <p>Approved plan fingerprint</p>
+                <code id="cutoverFingerprint" class="cutover-fingerprint"></code>
+              </div>
               <div id="cutoverBlock" class="cutover-callout" data-tone="warning" hidden>
                 <h4>Stop these yourself</h4>
                 <p>The Hub does not own these processes. Save your work, stop them where you started them, then check again.</p>
@@ -129,6 +134,7 @@
             <div class="cutover-dialog-body">
               <h4 id="cutoverConfirmTitle"></h4>
               <p id="cutoverConfirmLine"></p>
+              <p id="cutoverConfirmFingerprint" class="cutover-fingerprint" hidden></p>
               <ul id="cutoverConfirmRows" class="cutover-list" hidden></ul>
               <div class="cutover-actions">
                 <button id="cutoverBack" class="button" type="button" autofocus>Back</button>

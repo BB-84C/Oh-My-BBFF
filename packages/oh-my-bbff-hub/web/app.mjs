@@ -493,6 +493,9 @@ const CUTOVER_STEPS={quiesce:'Stop managed processes',preview:'Check the exact p
   'profile-state':'Update profile settings and model configuration',serve:'Update remote access',restart:'Restart and check the Hub'};
 const CUTOVER_STEP_STATES={pending:['Waiting','stopped'],running:['Running','progress'],done:['Done','ready'],failed:['Could not finish','danger']};
 const cutoverItems=value=>Array.isArray(value)?value:[];
+const cutoverStopped=data=>cutoverItems(data.progress).find(step=>step.state==='failed')??cutoverItems(data.progress).find(step=>step.state==='running');
+const cutoverStepLabel=step=>step?(CUTOVER_STEPS[step.id]??step.label??step.id):'Not reported';
+const cutoverPlanStale=data=>data?.operation?.error?.code==='STALE_PLAN'||data?.plan?.id===cutover.deniedPlan;
 const cutoverElement=(tag,text,cls)=>{
   const el=document.createElement(tag);
   if(text!=null)el.textContent=text;
@@ -605,29 +608,33 @@ function paintCutover(){
   const {phase,plan,can:caps={}}=data, kind=cutoverDirection(data);
   const active=CUTOVER_ACTIVE.includes(phase), waiting=!!cutover.receipt||!!cutover.unknown, blocked=cutoverItems(data.blockers).length>0;
   const stale=!online||cutover.stale, frozen=stale||cutover.sending||active||waiting;
-  const denied=plan?.id===cutover.deniedPlan;
+  const denied=cutoverPlanStale(data), held=phase==='held';
   const choices={
     preview:!!kind&&caps.preview===true&&(CUTOVER_TERMINAL.includes(phase)||!plan||phase==='preview'),
     prepare:!!plan&&!plan.exact&&phase==='preview'&&caps.prepare===true,
-    review:!!plan&&plan.exact===true&&phase==='ready'&&(caps[plan.direction]===true||blocked),
-    recheck:phase==='ready'&&blocked,
+    review:plan?.exact===true&&(phase==='ready'&&(caps[plan.direction]===true||blocked)||held&&caps[plan.direction]===true&&!denied),
+    recheck:(phase==='ready'||held)&&blocked,
     cancel:!!plan&&caps.cancel===true,
   };
   // A blocked draft still shows the Prepare step, but cannot send it. A stale confirmation is invalidated immediately.
   if(blocked&&plan&&!plan.exact&&phase==='preview')choices.prepare=true;
-  if(cutover.dialog&&(frozen||((blocked||denied)&&cutover.dialog.choice!=='cancel')||cutover.dialog.planId!==plan?.id||!choices[cutover.dialog.choice]))$('cutoverConfirm').close();
+  if(cutover.dialog&&(frozen||((blocked||denied)&&cutover.dialog.choice!=='cancel')||cutover.dialog.planId!==plan?.id||cutover.dialog.phase!==phase||!choices[cutover.dialog.choice]))$('cutoverConfirm').close();
   const [tag,tone,summary]=CUTOVER_PHASES[phase]??['Unavailable','stopped','The setup state is not available.'];
   $('cutoverCard').dataset.tone=active||waiting?'progress':tone;
   put($('cutoverBadge'),stale?'Waiting for Hub':cutover.sending||cutover.receipt?'Working…':tag);
   const title=phase==='applied'?'Multi-profile is on':phase==='rolled-back'?'Rollback complete':phase==='applying'?'Switching to multi-profile':phase==='rolling-back'?'Rolling back':kind==='rollback'?'Roll back to the previous setup':'Switch to multi-profile';
   put($('cutoverTitle'),title);
   put($('cutoverIntro'),phase==='applied'?'The Hub now uses separate profiles. You can preview a rollback before changing anything back.':
-    phase==='rolled-back'?'The Hub has restored the previous setup.':kind==='rollback'?'Review what the Hub will restore before changing anything.':'This runs once. Review what will move before stopping any work.');
+    phase==='rolled-back'?'The Hub has restored the previous setup.':held?'The Hub stopped before it could verify the finished setup.':
+    kind==='rollback'?'Review what the Hub will restore before changing anything.':'This runs once. Review what will move before stopping any work.');
   const status=stale?'Waiting for the Hub to reconnect. No action will be sent again.':cutover.unknown?'The Hub did not confirm the request. Waiting for its current state. Do not repeat the action or start DSH separately.':
     cutover.receipt?'The Hub accepted the request. Checking progress…':cutover.sending?'Sending your request…':(['applied','rolled-back'].includes(phase)?'':summary);
   $('cutoverStatus').hidden=!status;put($('cutoverStatus'),status);
   const error=cutover.note||(['held','failed'].includes(phase)&&data.operation?.error?refusal(data.operation.error,'Review the setup before continuing.'):'');
   $('cutoverFlash').hidden=!error;put($('cutoverFlash'),error);
+  $('cutoverRecovery').hidden=!(held&&plan?.exact===true);
+  put($('cutoverStoppedAt'),held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}`:'');
+  put($('cutoverFingerprint'),held?plan?.id??'':'');
   $('cutoverBlock').hidden=!blocked;
   const showPlan=!!plan&&['preview','ready'].includes(phase);
   $('cutoverPlan').hidden=!showPlan;
@@ -645,11 +652,12 @@ function paintCutover(){
       const li=cutoverElement('li',null,'cutover-step');li.dataset.tone=stepTone;
       if(step.state==='running')li.setAttribute('aria-current','step');
       const n=cutoverElement('span',String(i+1),'cutover-step-id');n.setAttribute('aria-hidden','true');
-      li.append(n,cutoverElement('span',CUTOVER_STEPS[step.id]??step.label??step.id,'cutover-step-name'),cutoverElement('span',word,'cutover-step-state'));
+      li.append(n,cutoverElement('span',cutoverStepLabel(step),'cutover-step-name'),cutoverElement('span',word,'cutover-step-state'));
       return li;
     }));
   }
-  const names={preview:phase==='preview'?(blocked?'Check again':'Preview again'):kind==='rollback'?'Preview rollback':'Preview'};
+  const names={preview:phase==='preview'?(blocked?'Check again':'Preview again'):kind==='rollback'?'Preview rollback':'Preview',
+    review:held?(kind==='rollback'?'Resume rollback':'Resume switch'):'Review confirmation'};
   for(const choice of Object.keys(choices)){
     const button=$(`cutover${choice[0].toUpperCase()}${choice.slice(1)}`);
     button.hidden=!choices[choice];
@@ -698,9 +706,9 @@ async function readCutover(){
 
 const cutoverDialog=$('cutoverConfirm');
 function reviewCutover(choice){
-  const {plan}=cutover.data??{};
+  const data=cutover.data, {plan,phase}=data??{};
   if(!cutoverOwn()||!plan||cutoverDialog.open)return;
-  const rollback=plan.direction==='rollback';
+  const rollback=plan.direction==='rollback', resume=phase==='held'&&choice==='review';
   const text={
     prepare:['Prepare the exact preview','The Hub will stop only the processes listed below that it manages. Save active work first. No workspace, task, or profile changes are made by this step.','Confirm preparation'],
     review:rollback?['Confirm rollback','Restore the setup shown in the exact rollback preview? The Hub restarts and remote access may briefly go offline.','Confirm rollback']:
@@ -708,21 +716,24 @@ function reviewCutover(choice){
     cancel:['Cancel preparation?','The Hub will release the preparation hold and resume its previous start policy. It will not apply the preview.','Confirm cancellation'],
   }[choice];
   const steps=cutoverItems(plan.stop);
-  put($('cutoverConfirmTitle'),text[0]);
-  put($('cutoverConfirmLine'),choice==='prepare'&&!steps.length?'No managed processes are listed to stop. The Hub still checks that the data is ready before it shows the exact preview.':text[1]);
-  put($('cutoverConfirmGo'),text[2]);
+  put($('cutoverConfirmTitle'),resume?(rollback?'Resume the approved rollback?':'Resume the approved switch?'):text[0]);
+  put($('cutoverConfirmLine'),resume?`Continue the same approved plan? It stopped at: ${cutoverStepLabel(cutoverStopped(data))}. The Hub may briefly go offline.`:
+    choice==='prepare'&&!steps.length?'No managed processes are listed to stop. The Hub still checks that the data is ready before it shows the exact preview.':text[1]);
+  $('cutoverConfirmFingerprint').hidden=!resume;
+  put($('cutoverConfirmFingerprint'),resume?`Approved plan: ${plan.id}`:'');
+  put($('cutoverConfirmGo'),resume?'Confirm resume':text[2]);
   $('cutoverConfirmRows').hidden=choice!=='prepare'||!steps.length;
   cutoverList($('cutoverConfirmRows'),choice==='prepare'?steps.map(cutoverProcess):[]);
-  cutover.dialog={choice,planId:plan.id};cutoverDialog.showModal();
+  cutover.dialog={choice,planId:plan.id,phase};cutoverDialog.showModal();
 }
-async function sendCutover(choice,reviewedId){
+async function sendCutover(choice,reviewed){
   const data=cutover.data, direction=cutoverDirection(data), plan=data?.plan;
   if(!data||!cutoverOwn()||!online||cutover.sending||cutover.stale||cutover.receipt||cutover.unknown||!direction)return;
   if(choice==='preview'&&data.can?.preview!==true)return;
-  if(choice!=='preview'&&(!plan||plan.id!==reviewedId))return;
+  if(choice!=='preview'&&(!plan||plan.id!==reviewed?.planId||data.phase!==reviewed.phase))return;
   const action=choice==='review'?direction:choice;
-  if(data.can?.[action]!==true||(choice==='review'&&plan.exact!==true))return;
-  if(['prepare','review'].includes(choice)&&plan?.id===cutover.deniedPlan)return;
+  if(data.can?.[action]!==true||(choice==='review'&&(plan.exact!==true||!['ready','held'].includes(data.phase))))return;
+  if(['prepare','review'].includes(choice)&&cutoverPlanStale(data))return;
   if(!['preview','cancel'].includes(choice)&&cutoverItems(data.blockers).length)return;
   const body=choice==='preview'?{direction}:choice==='prepare'?{direction,planId:plan.id,confirm:true}:{planId:plan.id,confirm:true};
   const before=cutoverSignature(data);
@@ -1147,7 +1158,7 @@ cutoverDialog.addEventListener('close',()=>{if(!cutoverDialog.open)cutover.dialo
 $('cutoverConfirmGo').onclick=()=>{
   const reviewed=cutover.dialog;
   cutoverDialog.close();
-  if(reviewed)void sendCutover(reviewed.choice,reviewed.planId);
+  if(reviewed)void sendCutover(reviewed.choice,reviewed);
 };
 
 // The Hub accepts this only from a browser on its own loopback address; a published address is refused.
