@@ -86,7 +86,11 @@ export function readTeamSettings({home}) {
   let identity
   try { identity=fileIdentity(path) } catch { return teamSettingsState({home}).settings }
   const cached=settingsMemo.get(path)
-  if(cached?.identity!==identity){ settingsMemo.set(path,{identity,settings:teamSettingsState({home}).settings}); if(settingsMemo.size>8)settingsMemo.delete(settingsMemo.keys().next().value) }
+  if(cached?.identity!==identity){
+    const fresh=teamSettingsState({home})
+    if(fresh.diagnostics.length)return JSON.parse(JSON.stringify(cached?.settings??fresh.settings))
+    settingsMemo.set(path,{identity,settings:fresh.settings}); if(settingsMemo.size>8)settingsMemo.delete(settingsMemo.keys().next().value)
+  }
   return JSON.parse(JSON.stringify(settingsMemo.get(path).settings))
 }
 

@@ -39,8 +39,8 @@ const rowToAgent = row => {
   return out
 }
 
-export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } = {}) {
-  let db = null, closed = false, timer = null
+export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing, logger } = {}) {
+  let db = null, closed = false, timer = null, integrityChecked = false
   const pending = new Map()      // id -> patch (undefined = untouched, null = clear)
   const ringPending = new Map()  // id -> { reset, entries }
   const stats = { flushes: 0, busy: 0, errors: 0, rebuilds: 0, lastRebuild: null, lastError: null, written: 0 }
@@ -61,7 +61,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
       (SELECT count(*) FROM sqlite_master) AS objects`).get()
     if (application === LEDGER_POLICY.applicationId && version === LEDGER_POLICY.schemaVersion) return false
     if (application === 0 && version === 0 && objects === 0) return true
-    throw new Error(`unknown ledger identity or schema (application ${application}, version ${version})`)
+    throw Object.assign(new Error(`unknown ledger identity or schema (application ${application}, version ${version})`), { ledgerFatal: true })
   }
   function verify() {
     // Only initialization takes the write reservation. Recheck after admission:
@@ -73,17 +73,31 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
         db.exec('COMMIT')
       } catch (error) { try { db.exec('ROLLBACK') } catch {}; throw error }
     }
-    db.prepare(`SELECT id, ${Object.values(FIELDS).map(([column]) => column).join(', ')} FROM agents LIMIT 0`)
-    db.prepare('SELECT session_id, seq, time, entry FROM events LIMIT 0')
-    const check = Object.values(db.prepare('PRAGMA quick_check').get())[0]
-    if (check !== 'ok') throw new Error('ledger quick_check failed: ' + check)
+    try {
+      db.prepare(`SELECT id, ${Object.values(FIELDS).map(([column]) => column).join(', ')} FROM agents LIMIT 0`)
+      db.prepare('SELECT session_id, seq, time, entry FROM events LIMIT 0')
+    } catch (error) {
+      if (/no such (?:table|column)/i.test(error.message)) error.ledgerFatal = true
+      throw error
+    }
+    if (!integrityChecked) {
+      const check = Object.values(db.prepare('PRAGMA quick_check').get())[0]
+      if (check !== 'ok') throw Object.assign(new Error('ledger quick_check failed: ' + check), { ledgerFatal: true })
+      integrityChecked = true
+    }
   }
-  function unavailable(error) {
-    retryOpenAt = failed(error) ? Date.now() + LEDGER_POLICY.flushMs : Infinity
-    upserts.clear()
-    try { db?.close() } catch {}
-    db = null
-    if (retryOpenAt === Infinity) { pending.clear(); ringPending.clear() }
+  function unavailable(error, { keepBusyConnection = false } = {}) {
+    const busy = failed(error), fatal = error?.ledgerFatal || [11, 17, 26].includes(Number(error?.errcode) & 0xff)
+    retryOpenAt = fatal ? Infinity : Date.now() + LEDGER_POLICY.flushMs
+    if (!(busy && keepBusyConnection)) {
+      upserts.clear()
+      try { db?.close() } catch {}
+      db = null
+    }
+    if (fatal) {
+      pending.clear(); ringPending.clear()
+      try { logger?.warn?.('Team ledger refused: ' + stats.lastError + '. See Team README: Shared storage and recovery.') } catch {}
+    }
   }
   function open() {
     try {
@@ -96,7 +110,14 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
     } catch (error) { unavailable(error) }
   }
   // Opened on first use: a loaded but unused Team holds no database handle.
-  const ready = () => { if (!db && !closed && Date.now() >= retryOpenAt) open(); return !!db }
+  const ready = () => {
+    if (closed || Date.now() < retryOpenAt) return false
+    if (!db) open()
+    return !!db
+  }
+  function availability() {
+    return ready() ? { status: 'ready' } : { status: retryOpenAt === Infinity ? 'refused' : closed ? 'closed' : 'retrying', lastError: stats.lastError, recovery: 'Team README: Shared storage and recovery' }
+  }
 
   function schedule() {
     if (closed || timer) return
@@ -156,7 +177,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
       stats.lastError = null
       return true
     } catch (error) {
-      unavailable(error)
+      unavailable(error, { keepBusyConnection: true })
       if (retryOpenAt !== Infinity) schedule()
       return false
     }
@@ -205,7 +226,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
     db = null
   }
   return {
-    note, noteEvents, agent, children, events, flush, close,
+    note, noteEvents, agent, children, events, flush, close, availability,
     setRingSize(value) { if (Number.isSafeInteger(value)) ringSize = value },
     get closed() { return closed },
     diagnostics() {

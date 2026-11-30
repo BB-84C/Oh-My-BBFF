@@ -34,9 +34,17 @@ export function createSharedJson(file, { empty, decode, label }) {
   }
   function read() {
     if (!file) return memory
-    const identity = fileIdentity(file)
-    if (cache?.identity !== identity) cache = { identity, value: fresh() }
-    return cache.value
+    try {
+      const identity = fileIdentity(file)
+      if (cache?.identity !== identity) cache = { identity, value: fresh() }
+      return cache.value
+    } catch (error) {
+      // Another process's Windows rename can briefly deny a stat or read.
+      // Retain the last good view, and retry on the next read without caching
+      // the error or ever using this cache as a mutation baseline.
+      if (cache && process.platform === 'win32' && ['EPERM','EBUSY'].includes(error.cause?.code || error.code)) return cache.value
+      throw error
+    }
   }
   function transaction(fn) {
     const run = async () => {

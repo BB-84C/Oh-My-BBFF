@@ -2,6 +2,7 @@
 // validate + preflight, optimistic concurrency, immutable before snapshots, atomic
 // file replacement, shared provenance log. Workspace overlays are always read-only.
 import { createHash, randomUUID } from 'node:crypto'
+import { addAbortListener } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { buildCatalog, SEED_ROLES, RETIRED_ROLE_IDS, catalogPaths, readOverlayFile, migrateRoleText } from './catalog.js'
@@ -271,6 +272,19 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     const previous = beforeRoles === undefined ? diffValue(raw('roles.json')) : beforeRoles
     const previousOverlay = { ...globalOverlay, roles: Array.isArray(previous?.roles) ? previous.roles : [], remove: Array.isArray(previous?.remove) ? previous.remove : [] }
     const previousCatalog = buildCatalog(seeds, [previousOverlay], [])
+    // One shared preflight budget per validation, shorter than the SDK lock's
+    // acquisition window. Abort is advisory; the race also covers slow providers
+    // or implementations that ignore the signal. Preflight is warning-only.
+    const deadline = AbortSignal.timeout(750)
+    const preflight = signal ? AbortSignal.any([signal, deadline]) : deadline
+    async function checkModel(model) {
+      preflight.throwIfAborted()
+      let listener
+      try {
+        const aborted = new Promise((_, reject) => { listener = addAbortListener(preflight, () => reject(preflight.reason)) })
+        return await Promise.race([aborted, Promise.resolve().then(() => llm.resolveCallConfig(routeOptions(model), preflight))])
+      } finally { listener?.[Symbol.dispose]() }
+    }
     const seen = new Set()
     for (const role of base.roles) {
       const oldRoutes = new Set((previousCatalog.byId.get(role.id)?.models || []).map(model => JSON.stringify(routeOptions(model))))
@@ -282,10 +296,10 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
         let problem
         if (!llm || typeof llm.resolveCallConfig !== 'function') problem = 'LLM model preflight service is unavailable'
         else {
-          try { await llm.resolveCallConfig(routeOptions(model), signal) }
+          try { await checkModel(model) }
           catch (error) {
             if (signal?.aborted) throw signal.reason || error
-            problem = String(error?.message || error)
+            problem = deadline.aborted ? 'Model availability preflight timed out' : String(error?.message || error)
           }
         }
         if (problem) preflightWarnings.push({ code: 'model-preflight', role: role.id, provider: model.provider, model: model.model, reason: problem })
@@ -489,6 +503,7 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     const originals={}
     const operations=entry.files.map(item=>{
       if(!FILES.includes(item.file)||typeof item.snapshot!=='string'||basename(item.snapshot)!==item.snapshot)throw new Error('invalid snapshot identity')
+      if (digest(raw(item.file)) !== item.afterDigest) throw new Error(item.file + ' changed since this entry; review the current configuration before reverting')
       const original=item.beforeExists?readFileSync(join(historyDir,item.snapshot),'utf8'):null
       originals[item.file]=original
       return {op:'replace-file',file:item.file,value:original===null?null:JSON.parse(original)}

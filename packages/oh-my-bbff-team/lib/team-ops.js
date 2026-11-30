@@ -224,6 +224,7 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     return {
       available: true, version: 1, enabled, lead: { sessionId: String(lead.id), name: String(lead.name), status: lead.status, lastActiveAt: lead.lastActiveAt, ...(lead.status === 'running' ? { runningSince: lead.runningSince } : {}), ...outsourcedTally(lead.id) },
       counts: { core: core.length, outsourced: outsourced.length, outsourcedOmitted: outsourced.length - shown.length },
+      parts: { ledger: ledger.availability() },
       ...(tree.partial ? { partial: tree.partial } : {}),
       // Running agents first (core or outsourced), then by most recent activity.
       members: [...core, ...shown].sort(byRecency).map(row),
@@ -302,6 +303,11 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     }
     const facts = ledger.agent(key)
     if (!facts?.revision) {
+      const health = ledger.availability()
+      if (health.status !== 'ready') {
+        const part = { status:'unavailable', reason:health.lastError || 'Team ledger unavailable', asOf:null }
+        return { context:{...contextUsage(null,'unavailable'),reason:part.reason}, ...reportValue(reports.getById(key),true), lastTurnEnd:{state:'unavailable',reason:part.reason}, lastTurnEndPending:false, parts:{context:part,turnEnd:part,ledger:health}, pending:false,cached:false,asOf:null }
+      }
       nativeTree.requestSync(key)
       const pendingPart = { status: 'pending', reason: 'This member is queued for a one-time background ledger sync', asOf: null }
       return { context: { ...contextUsage(null, 'pending'), reason: 'Member facts are not in the Team ledger yet; background sync queued' }, lastReport: null, reportExcerpt: null, lastTurnEnd: { state: 'pending', reason: 'Last turn summary is queued or loading in the background' }, lastTurnEndPending: true, parts: { report: pendingPart, context: pendingPart, turnEnd: { ...pendingPart, pending: true } }, pending: true, cached: false, asOf: null }

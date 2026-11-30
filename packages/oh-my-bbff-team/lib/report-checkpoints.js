@@ -106,7 +106,7 @@ export function createReportCheckpoints(file) {
           after.reports={...after.reports,[id]:row};added.push(id)
         }
         mkdirSync(directory,{recursive:true})
-        const saved=backup(before,join(directory,basename(file)+'.before-import.'+digest+'.bak'))
+        const saved=backup(before,join(directory,basename(file)+'.before-import.'+digest+'.'+(before.sha256||'absent')+'.bak'))
         const complete={...result,imported:added.length,kind:'legacy-roster-import',sourceVersion:'0.5.4',backup:saved,preserved:before.preserved,added,at:new Date().toISOString()}
         after.imports[digest]=complete
         return {...complete,beforeSha256:before.sha256,...await verifyWrite(value,after,new Set(),write)}

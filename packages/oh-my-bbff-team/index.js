@@ -99,7 +99,7 @@ export function apply(ctx, config = {}) {
   const sessionModes = createSessionModes(join(dataDir, 'session-modes.json'), { getLimit: () => readTeamSettings({ home }).sessionModeLimit })
   const getTeamSettings = () => readTeamSettings({ home })
   // Team metadata ledger (derived, rebuildable SQLite): every repeated read answers from it.
-  const ledger = createLedger({ file: join(dataDir, 'ledger.sqlite'), ringSize: getTeamSettings().activityMaxLimit })
+  const ledger = createLedger({ file: join(dataDir, 'ledger.sqlite'), ringSize: getTeamSettings().activityMaxLimit, logger })
   const tree = createTree(get, { bindings, ledger, getSettings: getTeamSettings, ...(Number.isSafeInteger(config.treeRevalidateMs) ? { coldRevalidateMs: config.treeRevalidateMs } : {}) })
   const enforcer = createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes, getTeamSettings, tree, getFormationState: agent => team.formations.list(agent), getContextFacts: id => team.ops.peekContext(id), onBindingInvalid: (agent, issue) => team.ops.recordBindingDiagnostic(agent.id, issue) })
   const team = createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings, tree, pendingFile: join(dataDir, 'compaction-pending.json'), formationsFile: join(dataDir, 'formations.json'), reportFile: join(dataDir, 'report-checkpoints.json'), reportImportFile: join(dataDir, 'report-import.json'), sessionRoot: join(home, 'sessions') })

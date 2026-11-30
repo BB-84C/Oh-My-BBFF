@@ -69,9 +69,11 @@ rejects the earlier steps. The Lead re-sends the task after the switch.
 
 ## Shared storage and recovery
 
-When several DSH profiles use the same home, all active Team instances must be on Team 1.0.6 or later. Stop older instances before starting the new ones. There is no migration of the existing home-wide Team settings, roles, bindings, reports or pending work. The decision inbox stays in its owning profile directory. The binding and mode targets are diagnostic only. Team does not evict durable rows when a different profile could still need them.
+When several DSH profiles use the same home, all active Team instances must advertise the Hub's shared-home capability (Team 1.0.7 or later). Stop older instances before starting the new ones. There is no migration of the existing home-wide Team settings, roles, bindings, reports or pending work. The decision inbox stays in its owning profile directory. The binding and mode targets are diagnostic only. Team does not evict durable rows when a different profile could still need them.
 
 The shared SQLite ledger is a derived cache. If Team diagnostics report that it is corrupt or has an incompatible schema, first stop **all** DSH processes and tools using that home, and prevent any automatic restart. Only after all handles have closed, archive `ledger.sqlite` and any accompanying `ledger.sqlite-wal` and `ledger.sqlite-shm` together from the home-wide Team directory. Do not copy or move live SQLite sidecars. Start Team again to create a new cache. Native session logs and durable reports, including report import and repair receipts and backups, are separate. Leave them in place. Avoid hand-editing Team state while any profile is running.
+
+If a Team write reports a persistent lock timeout, first check that no Team profile is still writing. An intact lock whose former process has exited is normally recovered automatically. A malformed lock or one whose PID is still live is not stolen. Stop all profiles sharing the home and prevent restarts before archiving the identified stale Team `.lock` file and any of its `.takeover-*` claim files. Do not remove a lock that might still have a live holder or claimant.
 
 ## See also
 

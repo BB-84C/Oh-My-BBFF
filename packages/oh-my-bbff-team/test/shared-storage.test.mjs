@@ -6,6 +6,11 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+import { createLedger } from '../lib/ledger.js'
+import { createTree } from '../lib/tree.js'
+import { createTeamOps } from '../lib/team-ops.js'
+import { createConfigStore } from '../lib/config-store.js'
 
 const worker = fileURLToPath(new URL('./shared-storage-worker.mjs', import.meta.url))
 const workspace = resolve(dirname(worker), '../../../..')
@@ -48,6 +53,51 @@ function fixture(t) {
 const opts = { timeout: 15000 }
 const patch = settings => ({ op: 'patch-settings', settings })
 const rolesBefore = '{ "version": 3, "roles": [], "remove": [] }\n'
+
+test('refused ledger cannot enqueue log decodes on repeated team view polls', opts, async t => {
+  const { dir } = fixture(t)
+  const file=join(dir,'ledger.sqlite'), db=new DatabaseSync(file)
+  db.exec('PRAGMA user_version=99'); db.close()
+  const ledger=createLedger({file}), root={id:'root',status:'idle',session:{header:{id:'root'}}}
+  let opened=0
+  const get=key=>({
+    agents:{get:id=>id===root.id?root:undefined},
+    sessionProjections:{snapshot:()=>({values:{subagentCatalog:[{id:'cold',name:'cold',mode:'continuable'}]}})},
+    sessionPersistence:{async stat(id){return {revision:'r1',header:{id}}},async open(){opened++;return {async read(){return {events:[]}},async close(){}}}},
+  }[key])
+  const bindings={get:()=>null}, tree=createTree(get,{ledger,bindings})
+  const ops=createTeamOps({get},{bindings,getCatalog:()=>({}),tree})
+  t.after(async()=>{await ops.dispose();tree.dispose();ledger.close()})
+  let view
+  for(let i=0;i<3;i++){view=await ops.teamView(root);await delay(30)}
+  assert.equal(view.available,true)
+  assert.equal(tree.diagnostics().decodes,0)
+  assert.equal(opened,0)
+  assert.match(view.parts.ledger.lastError,/unknown ledger identity or schema/)
+})
+
+test('revert refuses to clobber a later edit made by a peer', opts, async t => {
+  const { dir, start } = fixture(t)
+  const [a,b]=await Promise.all([start('A'),start('B')])
+  const first=await a.call('update',patch({reportExcerptChars:351}))
+  const second=await b.call('update',patch({reportExcerptChars:352}))
+  const local=createConfigStore({get:()=>undefined},{home:dirname(dir)})
+  await assert.rejects(local.revert(first.id,{source:'settings-ui'}),/changed since this entry/i)
+  assert.equal(local.read().settings.reportExcerptChars,352)
+  await local.revert(second.id,{source:'settings-ui'})
+  assert.equal(local.read().settings.reportExcerptChars,351)
+  await Promise.all([a.close(),b.close()])
+})
+
+test('model preflight has a bounded warning-only budget even if the resolver ignores abort', {timeout:3000}, async t=>{
+  const {dir}=fixture(t)
+  const config=createConfigStore({get:key=>key==='llm'?{resolveCallConfig:()=>new Promise(()=>{})}:undefined},{home:dirname(dir)})
+  // Keep the test alive without depending on the runtime's unref'ed abort timer.
+  const guard=delay(2000,'preflight hung')
+  const stage=await Promise.race([config.stage({op:'patch-role',id:'fixer',patch:{models:[{label:'fixture',provider:'fixture',model:'fixture',use:'Test'}]}},{source:'settings-ui',reason:'bounded fixture'}),guard])
+  assert.notEqual(stage,'preflight hung')
+  assert.match(stage.warnings[0].reason,/timed out/i)
+})
 
 test('configuration preflight serializes a peer stage; stale stages are refused and exact old bytes survive in history', opts, async t => {
   const { dir, start } = fixture(t)

@@ -1,5 +1,11 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.7 — shared-home cutover safeguards
+
+- An unavailable ledger no longer triggers repeated full reads of member sessions. Team reports why the ledger is unavailable and leaves the existing files in place.
+- A timed-out model availability check is a warning. Reverting a config change refuses to overwrite a file edited after that change.
+- Uses the hardened shared-home lock protocol and explicitly declares that capability to the Hub. Binding cleanup and per-root report checkpoint sharding remain deferred.
+
 ## 1.0.6 — shared storage across profiles
 
 - Concurrent Team profiles keep their changes to shared configuration, bindings, session modes, deferred compactions and reports. Stale config stages still require review again before committing. Decision inboxes remain profile-local.

@@ -159,6 +159,7 @@ export function createTree(get, { bindings = null, ledger = null, getSettings = 
     const key = String(id)
     if (disposed) return Promise.resolve('unavailable')
     if (liveAgent(key)) return Promise.resolve('live')
+    if (store.availability().status !== 'ready') return Promise.resolve('unavailable')
     let flight = syncFlights.get(key)
     if (!flight) {
       flight = (async () => {
@@ -182,7 +183,9 @@ export function createTree(get, { bindings = null, ledger = null, getSettings = 
   /** The one decode: open the cold log once, fold every event, record the revision. */
   async function backfill(id, revision) {
     if (disposed || liveAgent(id)) return disposed ? 'unavailable' : 'live'
+    if (store.availability().status !== 'ready') return 'unavailable'
     if (store.agent(id)?.revision === revision) return 'current'
+    if (store.availability().status !== 'ready') return 'unavailable'
     const persistence = get('sessionPersistence')
     // A log that cannot be opened is recorded with its reason for this revision (no retry until it changes).
     if (typeof persistence?.open !== 'function') { store.note(id, { revision, syncedAt: Date.now(), syncError: 'Session persistence cannot open logs' }); return 'synced' }
@@ -190,6 +193,7 @@ export function createTree(get, { bindings = null, ledger = null, getSettings = 
     // member's fact records the skip with the session id, size and age — coverage is
     // visible and the queue never retries this revision.
     const budget = await sessionBudget.check(id)
+    if (disposed || store.availability().status !== 'ready') return 'unavailable'
     if (budget.skipped) {
       reads.skipped += 1
       store.note(id, { revision, syncedAt: Date.now(), skipped: { code: SESSION_READ_SKIP_CODE, sizeBytes: budget.stats?.sizeBytes ?? null, ageMs: budget.ageMs, maxSizeMb: budget.limits?.maxSizeMb ?? null, maxAgeDays: budget.limits?.maxAgeDays ?? null } })
