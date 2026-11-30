@@ -14,8 +14,8 @@
  * explicitly, and nothing else changes: stdio, cwd, env, and argv pass
  * through untouched.
  *
- * HOW IT IS LOADED. `dsh --profile mobile service start` launches the resident
- * instance as `node --require <this file> <dsh bin.js> --profile web …` on
+ * HOW IT IS LOADED. The scheduled Hub launches the managed DSH instance as
+ * `node --require <this file> <dsh bin.js> --profile <name> …` on
  * Windows only. A `--require` preload runs before any ESM module evaluates, so
  * the builtin named imports (`import { spawn } from 'node:child_process'`)
  * that dsh's subprocess layer snapshots at load time see the patched
