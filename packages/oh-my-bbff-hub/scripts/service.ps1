@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory,Position=0)][ValidateSet('install','start','disable','stop','status','uninstall')][string]$Action,
+  [Parameter(Mandatory,Position=0)][ValidateSet('validate','install','start','disable','stop','status','uninstall')][string]$Action,
   [ValidatePattern('^(Oh-My-BBFF-Hub|BBFF-Hub-Spike-[A-Za-z0-9-]{1,50})$')][string]$TaskName='Oh-My-BBFF-Hub',
   [ValidateRange(1,65535)][int]$Port=3079,
   [Alias('Home')][string]$DshHome,
@@ -14,11 +14,13 @@ function Item($path){ $i=Get-Item -LiteralPath $path; if($i.PSIsContainer){throw
 function Q($s){if($s -match '["%\r\n]' -or $s.EndsWith('\')){throw 'Unsupported path in scheduled action'}; '"'+$s+'"'}
 function X($s){[Security.SecurityElement]::Escape([string]$s)}
 if($Port -in @(3080,3081) -or ($TaskName.StartsWith('BBFF-Hub-Spike-') -and $Port -eq 3079)){throw 'Refusing reserved port'}
-$Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot 'run-hidden.vbs'); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
-if($DshEntry){$DshEntry=Item $DshEntry}
-if($CutoverConfig){if(!$DshEntry){throw 'DSH entry required in cutover mode'};$CutoverConfig=Item $CutoverConfig}
 $oldHome=$env:DSH_HOME
+$phase='TASK_PATHS'
 try{
+  $Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot 'run-hidden.vbs'); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
+  if($DshEntry){$DshEntry=Item $DshEntry}
+  if($CutoverConfig){if(!$DshEntry){throw 'DSH entry required in cutover mode'};$CutoverConfig=Item $CutoverConfig}
+  $phase='TASK_HOME'
   if($DshHome){$env:DSH_HOME=$DshHome}
   $text=& $Node $Cli service-home
   if($LASTEXITCODE -ne 0){throw 'Cannot resolve DSH_HOME'}
@@ -58,10 +60,10 @@ try{
     # Scheduler wrapper can still be associated with a terminated Node action briefly.
     # /End is not used for the Hub or child lifecycle.
   }
-  switch($Action){
-    'install' {
+  if($Action -in @('validate','install')){
+      $phase='TASK_OWNERSHIP'
       $task=Owned
-      if(!$task){
+      if(!$task -or $Action -eq 'validate'){
         $start=(Get-Date).AddSeconds(20).ToString('yyyy-MM-ddTHH:mm:sszzz')
         $xml=@"
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -73,11 +75,30 @@ try{
  <Actions Context="Author"><Exec><Command>$(X $wscript)</Command><Arguments>$(X $arguments)</Arguments><WorkingDirectory>$(X $cwd)</WorkingDirectory></Exec></Actions>
 </Task>
 "@
-        Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Xml $xml | Out-Null
+        $phase='TASK_XML_VALIDATE'
+        $scheduler=New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $folder=$scheduler.GetFolder('\')
+        $definition=$scheduler.NewTask(0)
+        $definition.XmlText=$xml
+        # TASK_VALIDATE_ONLY (1) cannot register or update the task.
+        $null=$folder.RegisterTaskDefinition($TaskName,$definition,1,$sid,$null,3,$null)
+        if($Action -eq 'validate'){
+          [ordered]@{validated=$true;taskName=$TaskName;serviceId=$id;sessionId=(Get-Process -Id $PID).SessionId} | ConvertTo-Json -Compress
+          return
+        }
+        $phase='TASK_CREATE'
+        # TASK_CREATE (2), not CREATE_OR_UPDATE: a racing task is not ours to overwrite.
+        $null=$folder.RegisterTaskDefinition($TaskName,$definition,2,$sid,$null,3,$null)
+        $phase='TASK_READBACK'
         $task=Owned
+        if(!$task -or $task.Settings.Enabled){throw 'Cannot verify newly registered task is disabled'}
       }
       [ordered]@{installed=[bool]$task;enabled=[bool]$task.Settings.Enabled;taskName=$TaskName;serviceId=$id} | ConvertTo-Json -Compress
-    }
+      return
+  }
+  $phase=('TASK_'+$Action.ToUpperInvariant())
+  switch($Action){
     'status' {
       $task=Owned
       if(!$task){[ordered]@{installed=$false;taskName=$TaskName}|ConvertTo-Json -Compress;break}
@@ -101,4 +122,9 @@ try{
       [ordered]@{installed=$false;taskName=$TaskName} | ConvertTo-Json -Compress
     }
   }
+}catch{
+  $nativeCode=$_.Exception.HResult
+  if($_.Exception.InnerException){$nativeCode=$_.Exception.InnerException.HResult}
+  [Console]::Error.WriteLine(('BBFF_SERVICE_CHECK {0} 0x{1:X8}' -f $phase,$nativeCode))
+  exit 1
 }finally{$env:DSH_HOME=$oldHome}
