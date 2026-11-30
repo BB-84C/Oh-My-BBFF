@@ -9,7 +9,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;verificationFailures=0;competingPids=[];competitorSamples=0;};
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const conflict=message=>{status='CONFLICT';lastError=message;};
-  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation};}
+  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation};}
   async function fail(msg){
     await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
     resetObservations();status=row().retry.latched?'FAILED':'BACKOFF';lastError=msg;
@@ -53,7 +53,8 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     if(r.operation)return; // failed stop: manual retry only
     const found=await reconcile(r);
     if(found.state==='unknown'){
-      if(++verificationFailures>=3||status!=='READY')conflict(found.reason??'Cannot verify DSH ownership');
+      if(++verificationFailures>=3)conflict(found.reason??'Cannot verify DSH ownership');
+      else if(status==='STOPPED'&&r.desired==='running')status='STARTING';
       return;
     }
     verificationFailures=0;

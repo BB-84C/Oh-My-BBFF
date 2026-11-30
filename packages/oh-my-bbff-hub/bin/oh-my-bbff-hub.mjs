@@ -13,6 +13,10 @@ import {sameIdentity} from '../lib/windows.mjs';
 const commands=['setup','uninstall','status','open','pair','remote'];
 const help=`Usage: oh-my-bbff-hub <serve|open|status>\n\n  serve [--port N] [--dsh-entry PATH] [--dsh-node PATH] [--remote-config PATH]\n        [--heap-mib N] [--memory-alert-mib N] [--trusted-host AUTHORITY]\n  open    Print a fresh one-time onboarding link (expires in 60 seconds)\n  status  Print persisted configuration, not process liveness\n\nDSH_HOME selects the installation; the default Hub address is 127.0.0.1:3079.\n`;
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
+export function setupOutput(result){
+  const headline=result.startNotSent?'Hub is running; DSH Start was not sent. Use the Hub page to start DSH.':result.starting?`Hub is running; DSH profile ${result.profile} is still starting or verification is pending. Run dsh bbff-hub status or dsh bbff-hub open.`:`Hub is ready and managing DSH profile ${result.profile}.`;
+  return `${headline}${result.warning?`\n${result.warning}`:''}\nOpen the complete one-time sign-in link (expires in 60 seconds):\n${result.url}`;
+}
 export async function main(argv=process.argv.slice(2),{carrier=false}={}){
   const [command,...args]=argv;
   if(command===undefined||command==='--help'||['--help','-h'].some(x=>args.includes(x))){console.log(carrier?'Usage: dsh bbff-hub <setup [--profile NAME]|uninstall|status|open|pair NAME|remote [plan|status]>\nStop DSH before setup. The managed profile defaults to web.':help);return;}
@@ -24,11 +28,7 @@ export async function main(argv=process.argv.slice(2),{carrier=false}={}){
     else if(command==='remote'&&args.length<=1)parsed={action:args[0]};
     else if(command==='pair'||args.length)throw Error('Invalid command arguments');
     const output=await managedCommand(command,parsed);
-    if(command==='setup'){
-      if(output.starting)console.log(`Hub is running; DSH profile ${output.profile} is still starting. Run dsh bbff-hub status or dsh bbff-hub open.\n${output.warning}`);
-      else console.log(`Hub is ready and managing DSH profile ${output.profile}.`);
-      console.log(`Open the complete one-time sign-in link (expires in 60 seconds):\n${output.url}`);
-    }
+    if(command==='setup')console.log(setupOutput(output));
     else console.log(typeof output==='string'?output:JSON.stringify(output,null,2));
     return;
   }

@@ -88,10 +88,15 @@ export async function waitForSetup({web,config,attest,interrupted=()=>false,now=
  const deadline=now()+config.setupTimeoutSeconds*1000;
  for(;;){
    const v=await web.status();
-   if(['CONFLICT','FAILED','BACKOFF'].includes(v.status))throw Error('Managed DSH did not start: '+(v.lastError??v.status));
-   if(v.status==='READY')return true;
+   if(!v.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(v.status))throw Error('Managed DSH did not start: '+(v.lastError??v.status));
+   if(v.status==='READY'&&!v.verificationPending)return true;
    if(interrupted()||now()>=deadline){
-     if(v.desired==='running'&&['STARTING','UNHEALTHY'].includes(v.status)&&await attest())return false;
+     // An unavailable inventory cannot prove launch failure. Leave the Hub in
+     // place to reconcile rather than rolling back a potentially healthy boot.
+     if(v.verificationPending)return false;
+     if(v.desired==='running'&&['STARTING','UNHEALTHY'].includes(v.status)){
+       try{if(await attest())return false;}catch{return false;}
+     }
      throw Error('Managed DSH did not become ready and no live generation could be verified');
    }
    await delay(550);
@@ -183,7 +188,7 @@ export async function managedCommand(command,options={},deps={}){
       if(!started?.running||started.pid!==id?.pid||started.creationKey!==id.creationKey||!sameIdentity(await adapter.inspect(id.pid),id))throw Error('Hub task does not own its listener');
       await refuseForeignDsh(adapter,[caller,id]);
       const inert=await web.status();if(inert.status!=='STOPPED'||inert.pid!==null||inert.desired!=='stopped')throw Error('Hub is not inert before profile Start');
-      if(interrupted)return {profile:config.profile,url:await web.open(),starting:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
+      if(interrupted)return {profile:config.profile,url:await web.open(),startNotSent:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
       await web.action('start');
       const attested=async()=>{const row=(await readSettings(home)).instances[config.profile];return (await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(row)).state==='owned';};
       const ready=await waitForSetup({web,config,attest:attested,interrupted:()=>interrupted});
@@ -214,9 +219,15 @@ async function removeManaged(saved,service,adapter,web){
   }
   const off=await service('uninstall');
   if(off.installed!==false||await adapter.listener(saved.config.hubPort)!==null)throw Error('Hub task or listener did not disappear');
-  // The verified uninstall retires only the Hub port/profile binding. Keep user settings, sessions, auth and history.
+  // An already-dispatched trigger can leave a newer child before the Hub
+  // drains. Now that the task and Hub listener are gone, attest the final row.
   const state=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
-  if(state&&state.hubPort===saved.config.hubPort&&(state.profile??PROFILE)===saved.config.profile)await unlink(paths.state);
+  if(!state)return;
+  if(state.hubPort!==saved.config.hubPort||(state.profile??PROFILE)!==saved.config.profile)throw Error('Saved Hub binding changed during uninstall; preserving the runtime state');
+  const final=state.instances[saved.config.profile];
+  if(final.launch)await stopOfflineGeneration(createLaunchOps({paths,adapter}),adapter,final);
+  // Retire only the verified Hub binding. Keep user settings, sessions, auth and history.
+  await unlink(paths.state);
 }
 async function remoteCommand(saved,{action='plan'}={}){
   if(!saved)throw Error('Run dsh bbff-hub setup first.');

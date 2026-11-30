@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,writeFile,readFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,readFile,realpath} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {hubPaths} from '../lib/hub-paths.js';
+import {openState} from '../lib/state.mjs';
+import * as cli from '../bin/oh-my-bbff-hub.mjs';
 import {createLaunchOps} from '../lib/launch.mjs';
 import {makeSupervisor} from '../lib/supervisor.mjs';
 import * as m from '../lib/managed.mjs';
@@ -47,6 +50,47 @@ test('one native verification hiccup does not eject a healthy generation',async(
  const store={snapshot:()=>({instances:{web:row}}),update:async fn=>fn(row)};
  const sup=makeSupervisor({store,ops:{reconcile:async()=>{if(fail)throw Error('WMI timed out');return {state:'owned',identity:row.process};},probe:async()=>({healthy:true})}});
  await sup.tick();assert.equal(sup.view().status,'READY');fail=true;await sup.tick();assert.equal(sup.view().status,'READY');fail=false;await sup.tick();assert.equal(sup.view().status,'READY');
+});
+test('a transient verification failure during STARTING does not reject setup or roll back',async()=>{
+ const row={launch:{generation:'abc'},process:{pid:17},desired:'running',retry:{consecutiveFailures:0}};
+ const store={snapshot:()=>({instances:{web:row}}),update:async fn=>fn(row)};
+ let samples=0;
+ const sup=makeSupervisor({store,ops:{reconcile:async()=>{if(!samples++)throw Error('One WMI timeout');return {state:'owned',identity:row.process};},probe:async()=>({healthy:true})}});
+ const result=await m.waitForSetup({web:{status:async()=>{await sup.tick();return sup.view();}},config:{setupTimeoutSeconds:10},attest:async()=>true,sleep:async()=>{}});
+ assert.equal(result,true);assert.equal(sup.view().status,'READY');assert.equal(row.process.pid,17);
+ let time=0;
+ const pending=await m.waitForSetup({web:{status:async()=>({status:'CONFLICT',desired:'running',verificationPending:true})},config:{setupTimeoutSeconds:1},now:()=>{time+=2000;return time;},attest:async()=>assert.fail('Do not reclassify missing inventory as launch failure')});
+ assert.equal(pending,false);
+});
+test('uninstall attests a late launch after drain before removing state',async()=>{
+ for(const uncertain of [false,true]){
+   const home=await realpath((await specimen()).home), paths=hubPaths(home),exe=resolve(home,'node.exe'),entry=resolve(home,'bin.js');
+   await mkdir(join(home,'profiles','bbff-hub'),{recursive:true});
+   const taskName='Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
+   const config=m.validateHubConfig({},home);
+   const carrier={pid:1,creationKey:'1',executable:exe,commandLine:`"${exe}" "${entry}" bbff-hub setup`};
+   await writeFile(m.managementPath(home),JSON.stringify({home,exe,entry,taskName,config,carrier}));
+   const state=await openState(paths,config.hubPort), signals=[];
+   const late={pid:44,creationKey:'639000000100000001',ownerId:'owner',sessionId:1,executable:exe,commandLine:`"${exe}" "${entry}" --profile web`};
+   let observed;
+   const adapter={supported:true,listener:async()=>null,inventory:async()=>({ownerId:'owner',sessionId:1,processes:observed?[observed]:[]}),inspect:async pid=>pid===late.pid?observed:null,terminate:async id=>{signals.push(id.pid);observed=null;}};
+   const service=()=>async action=>{
+     if(action==='disable')return {enabled:false};
+     if(action==='status')return {runtime:{running:false}};
+     assert.equal(action,'uninstall');const generation=randomUUID(), spec={home,exe,port:40123,generation,args:[entry,'--profile','web']};
+     await writeFile(paths.generation(generation).receipt,JSON.stringify(spec));
+     await state.update(r=>{r.backendPort=spec.port;r.launch={generation,specDigest:digest(spec),preparedAtUtc:new Date(2025,0,1).toISOString()};r.process=late;r.desired='running';});
+     observed=uncertain?{...late,commandLine:'same birth but changed'}:late;
+     return {installed:false};
+   };
+   const uninstall=()=>m.managedCommand('uninstall',{}, {home,adapter,service});
+   if(uncertain){await assert.rejects(uninstall(),/saved PID 44/i);assert.deepEqual(signals,[]);assert.equal(JSON.parse(await readFile(paths.state,'utf8')).instances.web.process.pid,44);}
+   else{assert.deepEqual(await uninstall(),{installed:false});assert.deepEqual(signals,[44]);await assert.rejects(readFile(paths.state),{code:'ENOENT'});}
+ }
+});
+test('interrupt before Start names the unstarted DSH truthfully',()=>{
+ const text=cli.setupOutput({profile:'web',startNotSent:true,url:'test'});
+ assert.match(text,/DSH Start was not sent/);assert.doesNotMatch(text,/still starting|is ready/);
 });
 test('service fatal diagnostics persist without copying arbitrary input or tokens',async()=>{
  const f=await specimen();await s.recordServiceError(f.home,Object.assign(new Error('listen secret?token=do-not-copy'),{code:'EACCES',port:40123}));
