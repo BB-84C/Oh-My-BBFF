@@ -5,7 +5,7 @@ param(
   [ValidateRange(1,65535)][int]$Port=3079,
   [Alias('Home')][string]$DshHome,
   [string]$Node=(Get-Command node.exe -ErrorAction Stop).Source,
-  [string]$Cli=(Join-Path $PSScriptRoot '..\bin\oh-my-bbff-hub.mjs'),
+  [string]$Cli,
   [string]$DshEntry,
   [string]$CutoverConfig
 )
@@ -17,6 +17,8 @@ if($Port -in @(3080,3081) -or ($TaskName.StartsWith('BBFF-Hub-Spike-') -and $Por
 $oldHome=$env:DSH_HOME
 $phase='TASK_PATHS'
 try{
+  # On Windows PowerShell 5.1 -File, $PSScriptRoot may be empty during parameter binding.
+  if(!$Cli){$Cli=Join-Path $PSScriptRoot '..\bin\oh-my-bbff-hub.mjs'}
   $Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot 'run-hidden.vbs'); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
   if($DshEntry){$DshEntry=Item $DshEntry}
   if($CutoverConfig){if(!$DshEntry){throw 'DSH entry required in cutover mode'};$CutoverConfig=Item $CutoverConfig}
@@ -88,8 +90,8 @@ try{
           return
         }
         $phase='TASK_CREATE'
-        # TASK_CREATE (2), not CREATE_OR_UPDATE: a racing task is not ours to overwrite.
-        $null=$folder.RegisterTaskDefinition($TaskName,$definition,2,$sid,$null,3,$null)
+        # Keep the established P1 registration path. Never force replacement.
+        Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Xml $xml | Out-Null
         $phase='TASK_READBACK'
         $task=Owned
         if(!$task -or $task.Settings.Enabled){throw 'Cannot verify newly registered task is disabled'}
