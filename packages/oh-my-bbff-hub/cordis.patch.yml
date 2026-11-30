@@ -1,0 +1,18 @@
+# Dedicated `bbff-hub` command profile. It must not own any DSH session/store.
+- id: storage-json
+  disabled: true
+- id: session-persistence-jsonl
+  disabled: true
+- id: storage-domain
+  disabled: true
+- id: session-projection-cache
+  disabled: true
+- id: agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: session-checkpoint-policy
+  disabled: true
+- insert:
+    - id: bbff-hub-command
+      name: oh-my-bbff-hub/command

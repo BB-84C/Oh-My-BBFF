@@ -9,9 +9,9 @@ import {readFile} from 'node:fs/promises';
 import {tailscalePlan} from '../lib/remote/transports.mjs';
 const help=`Usage: oh-my-bbff-hub <serve|open|status>\n\n  serve [--port N] [--dsh-entry PATH] [--dsh-node PATH] [--remote-config PATH]\n        [--heap-mib N] [--memory-alert-mib N] [--trusted-host AUTHORITY]\n  open    Print a fresh one-time onboarding link (expires in 60 seconds)\n  status  Print persisted configuration, not process liveness\n\nDSH_HOME selects the installation; the default Hub address is 127.0.0.1:3079.\n`;
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
-export async function main(argv=process.argv.slice(2)){
+export async function main(argv=process.argv.slice(2),{carrier=false}={}){
   const [command,...args]=argv;
-  if(command===undefined||command==='--help'||['--help','-h'].some(x=>args.includes(x))){console.log(help);return;}
+  if(command===undefined||command==='--help'||['--help','-h'].some(x=>args.includes(x))){console.log(carrier?help.replace('Usage: oh-my-bbff-hub','Usage: dsh bbff-hub'):help);return;}
   if(command==='open'&&args.length===0){console.log(await createOpenUrl());return;}
   if(command==='pair'&&args.length===1){
     const url=new URL(await createOpenUrl()), auth=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(5000)});
