@@ -75,6 +75,69 @@
           <div id="units" class="units"></div>
         </section>
 
+        <section id="cutover" class="section" hidden aria-labelledby="cutoverTitle">
+          <header class="section-head">
+            <h2>Profile setup</h2><span class="section-rule" aria-hidden="true"></span>
+          </header>
+          <article id="cutoverCard" class="card cutover" aria-labelledby="cutoverTitle" data-tone="stopped">
+            <header class="cutover-head">
+              <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19v-3a4 4 0 0 1 4-4h10m-6 7v-3a4 4 0 0 0-4-4m-4 0V5m10 3 4 4-4 4"/></svg></span>
+              <div class="card-id">
+                <h3 id="cutoverTitle" tabindex="-1">Switch to multi-profile</h3>
+                <p id="cutoverIntro">This runs once. Review what will move before stopping any work.</p>
+              </div>
+              <span id="cutoverBadge" class="cutover-tag">One-time setup</span>
+            </header>
+            <div class="cutover-body">
+              <p id="cutoverStatus" class="cutover-status" role="status" hidden></p>
+              <p id="cutoverFlash" class="unit-flash" role="alert" hidden></p>
+              <div id="cutoverBlock" class="cutover-callout" data-tone="warning" hidden>
+                <h4>Stop these yourself</h4>
+                <p>The Hub does not own these processes. Save your work, stop them where you started them, then check again.</p>
+                <ul id="cutoverBlockRows" class="cutover-list"></ul>
+              </div>
+              <div id="cutoverPlan" hidden aria-labelledby="cutoverPlanTitle">
+                <header class="cutover-plan-head">
+                  <h4 id="cutoverPlanTitle" tabindex="-1"></h4>
+                  <p id="cutoverPlanLine"></p>
+                </header>
+                <div id="cutoverStop" class="cutover-callout" data-tone="stopped" hidden>
+                  <h5 id="cutoverStopTitle"></h5>
+                  <p id="cutoverStopLine"></p>
+                  <ul id="cutoverStopRows" class="cutover-list"></ul>
+                </div>
+                <div id="cutoverPlanRows" class="cutover-plan-rows"></div>
+                <details id="cutoverInput" class="cutover-input" hidden>
+                  <summary>View the settings used for this preview</summary>
+                  <pre id="cutoverInputText"></pre>
+                </details>
+              </div>
+              <div id="cutoverProgress" class="cutover-progress" hidden>
+                <div class="cutover-progress-head"><h4>Progress</h4><span id="cutoverStepCount" aria-hidden="true"></span></div>
+                <ol id="cutoverSteps" class="cutover-steps"></ol>
+              </div>
+              <div id="cutoverActions" class="cutover-actions" hidden>
+                <button id="cutoverPreview" class="button button-primary" type="button" hidden>Preview</button>
+                <button id="cutoverPrepare" class="button button-primary" type="button" hidden>Prepare</button>
+                <button id="cutoverReview" class="button button-primary" type="button" hidden>Review confirmation</button>
+                <button id="cutoverRecheck" class="button" type="button" hidden>Check again</button>
+                <button id="cutoverCancel" class="button" type="button" hidden>Cancel preparation</button>
+              </div>
+            </div>
+          </article>
+          <dialog id="cutoverConfirm" class="cutover-dialog" aria-labelledby="cutoverConfirmTitle" aria-describedby="cutoverConfirmLine">
+            <div class="cutover-dialog-body">
+              <h4 id="cutoverConfirmTitle"></h4>
+              <p id="cutoverConfirmLine"></p>
+              <ul id="cutoverConfirmRows" class="cutover-list" hidden></ul>
+              <div class="cutover-actions">
+                <button id="cutoverBack" class="button" type="button" autofocus>Back</button>
+                <button id="cutoverConfirmGo" class="button button-primary" type="button"></button>
+              </div>
+            </div>
+          </dialog>
+        </section>
+
         <!-- The next two sections appear only when the Hub says this viewer may manage them (the local owner). -->
         <section id="remote" class="section" hidden aria-labelledby="remoteTitle">
           <header class="section-head">
