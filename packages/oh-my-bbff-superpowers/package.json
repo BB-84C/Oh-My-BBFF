@@ -1,6 +1,7 @@
 {
   "name": "oh-my-bbff-superpowers",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "oh-my-bbff": { "sharedHome": 1 },
   "type": "module",
   "description": "Oh-My-BBFF Superpowers - practical team leadership, planning, review, debugging, testing, and verification skills for DeepSeek Harness.",
   "license": "MIT",

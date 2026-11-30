@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Superpowers
 
+## 1.0.1 — shared-home compatibility
+
+- Declares shared-home compatibility to Oh-My-BBFF Hub. Superpowers reads skills from the bundle and does not write to the shared DSH home.
+
 ## 1.0.0 — first public release
 
 - First public release of Oh-My-BBFF Superpowers. Family-wide version reset to 1.0.0. The eight skills are unchanged from 0.2.0 and 0.2.1.

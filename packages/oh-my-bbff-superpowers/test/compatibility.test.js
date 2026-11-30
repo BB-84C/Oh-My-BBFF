@@ -34,9 +34,14 @@ test('lead instructions use named agents, inbox-only waits and current model evi
   assert.match(await text('skills/bbff-team-member/SKILL.md'), /send_message\(\{agent: "lead", message\}\)/)
 })
 
+test('the package declares shared-home compatibility to Hub', async () => {
+  const info = JSON.parse(await text('package.json'))
+  assert.equal(info['oh-my-bbff']?.sharedHome, 1)
+})
+
 test('packaging uses a shipped runtime resolver rather than the test-only preloader', async () => {
   const info = JSON.parse(await text('package.json'))
-  assert.equal(info.version, '1.0.0')
+  assert.equal(info.version, '1.0.1')
   assert.equal(info.engines.dsh, '>=0.2.2-rc.2')
   assert(info.files.includes('scripts/dsh-runtime.mjs'))
   assert.equal(info.scripts.prepack, 'node scripts/dsh-runtime.mjs --release --write-manifest')

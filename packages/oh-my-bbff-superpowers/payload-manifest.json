@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "packageName": "oh-my-bbff-superpowers",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "skills": [
     "bbff-team-leading",
     "bbff-team-member",
@@ -15,8 +15,8 @@
   "files": [
     {
       "path": "CHANGELOG.md",
-      "bytes": 3974,
-      "sha256": "ff8f3be6c67eb1f3daa0bdc16366ff11bca38c81b5f4b7bcde1523e5aef4a395"
+      "bytes": 4155,
+      "sha256": "3a2994bad2d41ccab17d51bfec862b92cdce52f2eaf4d137fc21b5d3d6d99ada"
     },
     {
       "path": "README.md",
@@ -65,8 +65,8 @@
     },
     {
       "path": "package.json",
-      "bytes": 1445,
-      "sha256": "855d5125cafeb60b8f2300f26544cf0c817fdc61b38dad2e3b1402f712c81762"
+      "bytes": 1482,
+      "sha256": "933e4b8eeab9b444b3b42a81839e2203f052684c8c817737559fa048edf0176f"
     },
     {
       "path": "scripts/check-package.mjs",
