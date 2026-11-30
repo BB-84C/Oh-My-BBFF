@@ -19,6 +19,8 @@
     <symbol id="g-failed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m7.2 7.2 9.6 9.6M16.8 7.2l-9.6 9.6"/></symbol>
     <symbol id="g-blocked" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="7.5"/><path d="m6.8 6.8 10.4 10.4"/></symbol>
     <symbol id="g-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="10.5" width="13" height="9" rx="2.6"/><path d="M8.4 10.5V8a3.6 3.6 0 0 1 7.2 0v2.5"/></symbol>
+    <symbol id="g-device" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3.5" width="10" height="17" rx="2.6"/><path d="M11 17.2h2"/></symbol>
+    <symbol id="g-remote" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.4 2.3 3.6 5 3.6 8s-1.2 5.7-3.6 8c-2.4-2.3-3.6-5-3.6-8s1.2-5.7 3.6-8z"/></symbol>
     <symbol id="g-open" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11 5M6 5h5v5"/></symbol>
   </svg>
 
@@ -49,20 +51,14 @@
           <header class="card-head">
             <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-lock"/></svg></span>
             <div class="card-id">
-              <h3 id="signinTitle">Get a fresh launch link</h3>
-              <p>Each link works once and expires after 60 seconds</p>
+              <h3 id="signinTitle">Continue on this computer</h3>
+              <p>This browser stays signed in for 8 hours</p>
             </div>
           </header>
-          <ol class="steps">
-            <li>
-              <p>On the computer that runs this Hub, open a terminal and run</p>
-              <div class="command">
-                <code id="signinCmd">oh-my-bbff-hub open</code>
-                <button id="copyCmd" class="button button-small" type="button">Copy</button>
-              </div>
-            </li>
-            <li><p>Open the link it prints in this browser. It keeps you signed in for 8 hours.</p></li>
-          </ol>
+          <p id="signinFlash" class="unit-flash" role="alert" hidden></p>
+          <div class="actions">
+            <button id="signinGo" class="button button-primary" type="button">Continue</button>
+          </div>
         </section>
 
         <section id="processes" class="section" hidden aria-labelledby="processesTitle">
@@ -72,6 +68,63 @@
             <span id="processCount" class="section-count"></span>
           </header>
           <div id="units" class="units"></div>
+        </section>
+
+        <!-- The next two sections appear only when the Hub says this viewer may manage them (the local owner). -->
+        <section id="remote" class="section" hidden aria-labelledby="remoteTitle">
+          <header class="section-head">
+            <h2 id="remoteTitle">Remote access</h2>
+            <span class="section-rule" aria-hidden="true"></span>
+          </header>
+          <article id="reach" class="card reach" data-state="off" data-tone="stopped" aria-labelledby="reachTitle">
+            <header class="card-head">
+              <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-remote"/></svg></span>
+              <div class="card-id">
+                <h3 id="reachTitle"></h3>
+                <p id="reachLine"></p>
+              </div>
+              <p class="state"><span class="sr-only">Status: </span><span id="reachState"></span></p>
+            </header>
+            <ul id="reachRows" class="links"></ul>
+            <div id="reachError" class="unit-error" role="alert" hidden>
+              <span class="unit-error-label">Last error</span>
+              <p id="reachErrorText"></p>
+            </div>
+            <p id="reachFlash" class="unit-flash" role="alert" hidden></p>
+            <div id="reachActions" class="actions">
+              <button id="reachApply" class="button button-primary" type="button">Turn on</button>
+              <button id="reachRemove" class="button action-stop" type="button">Turn off</button>
+            </div>
+          </article>
+        </section>
+
+        <section id="devices" class="section" hidden aria-labelledby="devicesTitle">
+          <header class="section-head">
+            <h2 id="devicesTitle">Devices</h2>
+            <span class="section-rule" aria-hidden="true"></span>
+            <span id="deviceCount" class="section-count"></span>
+          </header>
+          <article id="roster" class="card roster" aria-labelledby="devicesTitle">
+            <p id="rosterEmpty" class="roster-empty" hidden>No device is paired with this machine.</p>
+            <ul id="deviceRows" class="rows"></ul>
+            <p id="deviceFlash" class="unit-flash" role="alert" hidden></p>
+            <details id="revoked" class="more" hidden>
+              <summary><span class="more-label" id="revokedLabel"></span></summary>
+              <ul id="revokedRows" class="rows rows-quiet"></ul>
+            </details>
+            <!-- Pairing codes are created on the command line only; this is the one command the page names. -->
+            <details id="pairHow" class="more">
+              <summary><span class="more-label">Pair a device</span></summary>
+              <div class="more-body pair-help">
+                <p>On this computer, open a terminal and run</p>
+                <div class="command">
+                  <code id="pairCmd">dsh bbff-hub pair "My phone"</code>
+                  <button id="pairCopy" class="button button-small" type="button">Copy</button>
+                </div>
+                <p id="pairHowLine"></p>
+              </div>
+            </details>
+          </article>
         </section>
       </div>
     </main>
@@ -83,6 +136,25 @@
 
   <template id="pipTemplate">
     <li><a class="pip"><svg viewBox="0 0 24 24" aria-hidden="true"><use/></svg><span class="sr-only"></span></a></li>
+  </template>
+
+  <template id="deviceTemplate">
+    <li class="row">
+      <span class="lamp lamp-small" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-device"/></svg></span>
+      <div class="row-id">
+        <p class="row-name" data-ref="name"></p>
+        <p class="row-line" data-ref="line"></p>
+      </div>
+      <button class="button button-small action-stop" type="button" data-ref="action">Revoke</button>
+    </li>
+  </template>
+
+  <template id="linkTemplate">
+    <li class="link-row">
+      <span class="link-role" data-ref="role"></span>
+      <code class="link-url" data-ref="url"></code>
+      <span class="link-mark" data-ref="mark"></span>
+    </li>
   </template>
 
   <template id="unitTemplate">

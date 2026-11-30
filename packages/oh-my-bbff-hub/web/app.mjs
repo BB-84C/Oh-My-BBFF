@@ -1,7 +1,11 @@
 const $=id=>document.getElementById(id);
 const app=$('app'), unitsEl=$('units');
 const units=new Map(), pending=new Set(), flashTimers=new Map();
-let rows=[], online=false, inflight=false, lastContact=null, skew=0, pipKey='', copyTimer=null;
+let rows=[], online=false, inflight=false, lastContact=null, skew=0, pipKey='';
+// What this viewer may do comes from the Hub (`viewer.can`), never from the address in the browser.
+let viewer=null, roster=null, remoteInfo=null, rosterKey='', reachKey='', reachBusy=false;
+const noteTimers=new Map();
+const can=name=>viewer?.can?.[name]!==false;
 
 // status -> [tone, glyph]. Tone picks the colour, glyph picks the shape.
 const KINDS={READY:['ready','ready'],STOPPED:['stopped','stopped'],STARTING:['progress','progress'],STOPPING:['progress','progress'],BACKOFF:['warning','retry'],UNHEALTHY:['warning','alert'],FAILED:['danger','failed'],CONFLICT:['danger','blocked']};
@@ -15,6 +19,15 @@ const put=(el,text)=>{if(el.textContent!==text)el.textContent=text;};
 function secondsUntil(stamp){
   const at=Date.parse(stamp??'');
   return Number.isNaN(at)?null:Math.max(0,Math.ceil((at-Date.now()-skew)/1000));
+}
+
+const day=ms=>new Date(ms).toLocaleDateString([], {day:'numeric',month:'short'});
+const relative=new Intl.RelativeTimeFormat('en',{numeric:'always'});
+// The Hub records activity at most once every five minutes, so anything fresher is "in the last 5 minutes".
+function seen(ms){
+  const s=Math.max(0,(Date.now()+skew-ms)/1000);
+  if(s<360)return 'Active in the last 5 minutes';
+  return `Last seen ${s<3600?relative.format(-Math.round(s/60),'minute'):s<86400?relative.format(-Math.round(s/3600),'hour'):relative.format(-Math.round(s/86400),'day')}`;
 }
 
 function lineFor(row){
@@ -38,7 +51,7 @@ function lineFor(row){
 // One answer for the whole page: is everything alive, and what needs you?
 function verdict(){
   const view=app.dataset.view;
-  if(view==='signin')return {tone:'locked',title:'Sign-in needed',lede:'This Hub opens only with a one-time launch link from the machine it runs on. Yours is missing or has expired.'};
+  if(view==='signin')return {tone:'locked',title:'Sign-in needed',lede:'You are on the computer that runs this Hub. Continue to manage it from this browser.'};
   if(view==='offline')return {tone:'danger',title:'Hub unreachable',lede:lastContact?`Last contact at ${clock(lastContact)}. What you see may be out of date. Still trying.`:'This page cannot reach the Hub. Still trying.'};
   if(!rows.length)return view==='live'?{tone:'stopped',title:'Nothing to supervise',lede:'The Hub is running, with no processes registered.'}:{tone:'idle',title:'Checking the Hub',stop:'…',lede:''};
   const pick=(...list)=>rows.filter(row=>list.includes(row.status)), one=list=>list.length===1;
@@ -83,6 +96,8 @@ function paintUnit(row){
   ref.error.hidden=!row.lastError;
   put(ref.errorLabel,status==='READY'?'Earlier error':'Last error');
   put(ref.errorText,row.lastError??'');
+  ref.open.hidden=!can('open');
+  for(const name of ['start','restart','stop'])ref[name].hidden=!can('lifecycle');
   ref.open.disabled=locked||status!=='READY';
   ref.start.disabled=locked||['STARTING','READY','UNHEALTHY'].includes(status);
   ref.restart.disabled=locked||status==='STOPPED';
@@ -109,6 +124,115 @@ function paintPips(){
   }));
 }
 
+// ---------- Remote access and paired devices ----------
+// Every signed-in viewer sees whether remote access is on; only the local owner gets the controls and the device list.
+
+function note(id,message){
+  put($(id),message);$(id).hidden=false;
+  clearTimeout(noteTimers.get(id));noteTimers.set(id,setTimeout(()=>{$(id).hidden=true;},8000));
+}
+// state -> [tone, title, sentence]. The state word is always printed beside it.
+const REACH={
+  on:['ready','Remote access is on','Paired devices can reach this machine through Tailscale.'],
+  off:['stopped','Remote access is off','Nothing on this machine is published to other devices.'],
+  partial:['warning','Remote access is partly on','Only some of the addresses below are published.'],
+  conflict:['danger','Remote access is blocked','Another Tailscale rule already uses these addresses. The Hub will not overwrite it.'],
+  unavailable:['stopped','Tailscale is not available','Tailscale is not installed or not signed in on this computer.'],
+  unset:['stopped','Remote access is not set up','No Tailscale address is configured for this Hub.'],
+};
+const REACH_ERRORS={STALE_REMOTE_PLAN:'The addresses changed while you were looking. Check them and try again.',REMOTE_CONFLICT:'Another Tailscale rule uses these addresses. Nothing was changed.',REMOTE_UNAVAILABLE:'Tailscale is not available on this computer. Nothing was changed.',REMOTE_CHANGE_FAILED:'Tailscale did not accept the change.'};
+function paintRemote(){
+  const view=app.dataset.view, plan=remoteInfo?.tailscale, shown=!!plan&&(view==='live'||view==='offline');
+  $('remote').hidden=!shown;
+  if(!shown)return;
+  const state=plan.configured===false?'unset':Object.hasOwn(REACH,plan.state)?plan.state:'off', [tone,title,line]=REACH[state], card=$('reach');
+  card.dataset.state=state;card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
+  put($('reachTitle'),title);put($('reachLine'),reachBusy?'Applying your request…':line);
+  put($('reachState'),state==='unset'?'NOT SET UP':state.toUpperCase());
+  // For a conflict or a missing Tailscale the sentence above already is the error; the box is for anything else.
+  const extra=['conflict','unavailable'].includes(state)?'':plan.lastError??'';
+  $('reachError').hidden=!extra;put($('reachErrorText'),extra);
+  const apply=can('remote')&&plan.canApply===true, remove=can('remote')&&plan.canRemove===true;
+  $('reachApply').hidden=!apply;$('reachRemove').hidden=!remove;$('reachActions').hidden=!apply&&!remove;
+  $('reachApply').disabled=$('reachRemove').disabled=!online||reachBusy;
+  const rows=(Array.isArray(plan.mappings)?plan.mappings:[]).map(row=>({role:row.role==='web'?'DSH':'Hub',url:String(row.url??''),mark:state==='unavailable'?'Not known':row.applied?'Published':'Not published',applied:!!row.applied}));
+  const key=JSON.stringify(rows);
+  $('reachRows').hidden=!rows.length;
+  if(key===reachKey)return;
+  reachKey=key;
+  $('reachRows').replaceChildren(...rows.map(row=>{
+    const item=$('linkTemplate').content.firstElementChild.cloneNode(true);
+    for(const name of ['role','url','mark'])item.querySelector(`[data-ref=${name}]`).textContent=row[name];
+    item.dataset.applied=String(row.applied);
+    return item;
+  }));
+}
+async function changeRemote(action){
+  const plan=remoteInfo?.tailscale;
+  if(!online||reachBusy||!plan)return;
+  if(action==='remove'&&!confirm('Turn off remote access? Paired devices cannot reach this machine until you turn it on again.'))return;
+  reachBusy=true;$('reachFlash').hidden=true;paintRemote();
+  try{
+    const response=await fetch('./api/v1/remote/tailscale',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,revision:plan.revision}),signal:AbortSignal.timeout(20000)});
+    const body=await response.json().catch(()=>null);
+    if(response.ok&&body&&typeof body==='object')remoteInfo={...remoteInfo,tailscale:body.tailscale??body};
+    else note('reachFlash',REACH_ERRORS[body?.code]??'The Hub did not change remote access. Try again.');
+  }catch{note('reachFlash','Unable to reach the Hub. Remote access may or may not have changed; the state above will update.');}
+  finally{reachBusy=false;paintRemote();void refresh();}
+}
+
+function deviceRow({id,name,line,revocable}){
+  const item=$('deviceTemplate').content.firstElementChild.cloneNode(true), button=item.querySelector('[data-ref=action]');
+  item.querySelector('[data-ref=name]').textContent=name;
+  item.querySelector('[data-ref=line]').textContent=line;
+  if(!revocable)button.remove();
+  else{button.dataset.revoke=id;button.dataset.name=name;button.disabled=!online;button.setAttribute('aria-label',`Revoke ${name}`);}
+  return item;
+}
+function paintDevices(){
+  const view=app.dataset.view, shown=!!roster&&can('devices')&&(view==='live'||view==='offline');
+  $('devices').hidden=!shown;
+  if(!shown)return;
+  const active=roster.filter(row=>row.revokedAt==null), gone=roster.filter(row=>row.revokedAt!=null);
+  const reachable=remoteInfo?.tailscale?.state==='on'||remoteInfo?.modeStates?.relay==='connected';
+  put($('deviceCount'),String(active.length));
+  $('roster').toggleAttribute('data-stale',!online);
+  $('rosterEmpty').hidden=active.length>0;
+  // Pairing has no end date on the Hub. The one limit is the browser's own: it drops a sign-in it has not used for about 400 days.
+  put($('pairHowLine'),`${reachable?'':'Turn on remote access first. '}The command prints a one-time code and the address to open on the device. A paired device stays paired until you revoke it here. If its browser data is cleared, or it does not open this Hub for more than 400 days, pair it again.`);
+  const lines=active.map(row=>({id:row.id,name:row.name,line:seen(row.lastSeenAt)+(typeof row.createdAt==='number'?` · paired ${day(row.createdAt)}`:''),revocable:true}));
+  const former=gone.map(row=>({id:row.id,name:row.name,line:`Revoked ${day(row.revokedAt)}`}));
+  const key=JSON.stringify([online,lines,former]);
+  if(key===rosterKey)return;
+  // With nothing paired, the way to pair is the answer, so it starts open.
+  if(rosterKey===''&&!active.length)$('pairHow').open=true;
+  rosterKey=key;
+  $('deviceRows').replaceChildren(...lines.map(deviceRow));
+  $('deviceRows').hidden=!lines.length;
+  $('revoked').hidden=!former.length;
+  put($('revokedLabel'),`Revoked (${former.length})`);
+  $('revokedRows').replaceChildren(...former.map(deviceRow));
+}
+async function loadManaged(){
+  const get=name=>fetch(`./api/v1/${name}`,{signal:AbortSignal.timeout(3500),cache:'no-store'});
+  try{
+    // The device list is asked for only when the Hub says this viewer may manage devices.
+    const [remote,list]=await Promise.all([get('remote'),can('devices')?get('devices'):null]);
+    // An older Hub without these routes: the sections stay hidden.
+    if(remote.ok)remoteInfo=await remote.json();
+    if(!list)roster=null;
+    else if(list.ok){const body=await list.json();roster=Array.isArray(body.devices)?body.devices:[];}
+  }catch{}
+}
+async function revokeDevice(id,name){
+  if(!confirm(`Revoke ${name}? It is signed out at once and has to be paired again.`))return;
+  try{
+    const response=await fetch(`./api/v1/devices/${encodeURIComponent(id)}/revoke`,{method:'POST',signal:AbortSignal.timeout(5000)});
+    if(!response.ok)throw Error('Not revoked');
+  }catch{note('deviceFlash',`Unable to revoke ${name}. Try again.`);}
+  void refresh();
+}
+
 function paint(){
   const view=app.dataset.view, listed=rows.length>0&&(view==='live'||view==='offline');
   for(const [profile,unit] of units)if(!rows.some(row=>row.profile===profile)){unit.root.remove();units.delete(profile);}
@@ -129,6 +253,8 @@ function paint(){
     paintPips();
   }
   put($('notice'),view==='live'?'Live':view==='signin'?'Locked':view==='offline'?'Offline':'Connecting…');
+  paintRemote();
+  paintDevices();
 }
 
 function show(view){app.dataset.view=view;paint();}
@@ -156,13 +282,19 @@ async function refresh(){
   if(inflight||document.hidden)return;inflight=true;
   try{
     const response=await fetch('./api/v1/instances',{signal:AbortSignal.timeout(3500),cache:'no-store'});
-    if(response.status===401){online=false;rows=[];pipKey='';show('signin');return;}
+    if(response.status===401){
+      // A paired device whose session ended goes back to pairing. Signing in with one click is for the machine itself.
+      if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){location.replace('/_bbff/pair');return;}
+      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;show('signin');return;
+    }
     if(!response.ok)throw Error('Hub unavailable');
     const body=await response.json(), stamp=Date.parse(response.headers.get('date')??''), drift=stamp-Date.now();
     // Retry countdowns follow the Hub clock when this device's clock disagrees with it.
     skew=Number.isNaN(stamp)||Math.abs(drift)<2000?0:drift;
     rows=Array.isArray(body.instances)?body.instances.filter(row=>row&&typeof row.profile==='string'):[];
+    viewer=body.viewer??null;
     online=true;lastContact=new Date();
+    await loadManaged();
     show('live');
     await Promise.all(rows.filter(row=>units.get(row.profile)?.ref.more.open).map(row=>loadLogs(row.profile)));
   }catch{
@@ -202,12 +334,30 @@ unitsEl.addEventListener('click',event=>{
   void (button.dataset.action==='open'?openInstance(profile):act(profile,button.dataset.action));
 });
 
-$('copyCmd').onclick=async()=>{
-  const button=$('copyCmd');
-  try{await navigator.clipboard.writeText('oh-my-bbff-hub open');button.textContent='Copied';}
-  catch{button.textContent='Select and copy';}
-  clearTimeout(copyTimer);copyTimer=setTimeout(()=>{button.textContent='Copy';},1800);
+// The Hub accepts this only from a browser on its own loopback address; a published address is refused.
+$('signinGo').onclick=async()=>{
+  const button=$('signinGo'), note=$('signinFlash');
+  button.disabled=true;note.hidden=true;
+  try{
+    const response=await fetch('./api/v1/local-session',{method:'POST',signal:AbortSignal.timeout(5000)});
+    if(response.status!==204)throw Error('Refused');
+    await refresh();
+  }catch{put(note,'The Hub did not sign this browser in. Reload the page and try again.');note.hidden=false;}
+  finally{button.disabled=false;}
 };
+
+$('reachApply').onclick=()=>void changeRemote('apply');
+$('reachRemove').onclick=()=>void changeRemote('remove');
+$('pairCopy').onclick=async()=>{
+  const button=$('pairCopy');
+  try{await navigator.clipboard.writeText($('pairCmd').textContent);button.textContent='Copied';}
+  catch{button.textContent='Select and copy';}
+  setTimeout(()=>{button.textContent='Copy';},1800);
+};
+$('deviceRows').addEventListener('click',event=>{
+  const button=event.target.closest('button[data-revoke]');
+  if(button&&!button.disabled)void revokeDevice(button.dataset.revoke,button.dataset.name);
+});
 
 $('hubHost').textContent=location.host;
 void refresh();

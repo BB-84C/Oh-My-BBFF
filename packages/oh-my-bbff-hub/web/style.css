@@ -1128,3 +1128,307 @@ ul {
     flex-wrap: wrap;
   }
 }
+
+/* ---------- Remote access and paired devices ---------- */
+
+.button-primary:not(:disabled) {
+  color: var(--dsw-alias-label-primary-foreground);
+  background: var(--dsw-alias-button-primary-fill);
+  box-shadow: none;
+}
+@media (hover: hover) {
+  .button-primary:hover:not(:disabled) {
+    background: var(--dsw-alias-button-primary-hover);
+    box-shadow: none;
+  }
+}
+a.button {
+  text-decoration: none;
+}
+.field {
+  appearance: none;
+  min-width: 0;
+  height: 40px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  font: inherit;
+  font-size: 15px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--hub-well);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
+}
+
+.reach[data-stale] > *,
+.roster[data-stale] > :not(.more) {
+  opacity: 0.55;
+}
+.reach[data-tone="ready"] .lamp svg {
+  color: var(--tone-solid);
+}
+.reach[data-tone="warning"] #reachLine,
+.reach[data-tone="danger"] #reachLine {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+/* The addresses a paired device opens. Each row says in words whether it is published. */
+.links {
+  display: grid;
+  margin-top: 18px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--hub-well);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+}
+.link-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 10px 14px;
+}
+.link-row + .link-row {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.link-role {
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
+.link-url {
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.link-mark {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.link-row[data-applied="true"] .link-mark {
+  font-weight: 600;
+  color: var(--hub-ready);
+}
+.link-row[data-applied="false"] .link-url {
+  color: var(--dsw-alias-label-secondary);
+}
+/* Turning access off is the rarer, riskier act: it stays a plain button. */
+.reach .actions .button {
+  flex: 0 1 180px;
+}
+
+.roster {
+  padding-top: 8px;
+  padding-bottom: 0;
+}
+.roster-empty {
+  padding: 14px 0 16px;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary);
+}
+.rows {
+  display: grid;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 14px 0;
+}
+.row + .row {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.roster .lamp {
+  --tone: var(--hub-progress);
+  --tone-soft: var(--hub-progress-soft);
+  --tone-edge: var(--hub-progress-edge);
+}
+.rows-quiet .lamp {
+  --tone: var(--hub-stopped);
+  --tone-soft: var(--hub-stopped-soft);
+  --tone-edge: var(--hub-stopped-edge);
+}
+.lamp.lamp-small {
+  width: 36px;
+  height: 36px;
+}
+.lamp-small svg {
+  width: 20px;
+  height: 20px;
+}
+.row-id {
+  flex: 1;
+  min-width: 0;
+}
+.row-name {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.row-line {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.roster .unit-flash {
+  margin: 0 0 12px;
+}
+/* Two folded parts stack at the foot of the card; only the last one meets its rounded corners. */
+.roster .more {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.roster .more:not(:last-child) > summary,
+.roster .more[open] > summary {
+  border-radius: 0;
+}
+.rows-quiet {
+  padding: 0 24px 8px;
+}
+.rows-quiet .row-name {
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+.pair-help p {
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-secondary);
+}
+.pair-help .command {
+  margin-bottom: 12px;
+}
+
+@media (min-width: 961px) {
+  .lamp.lamp-small {
+    width: 36px;
+    height: 36px;
+  }
+  .rows-quiet {
+    padding: 0 28px 10px;
+  }
+}
+@media (max-width: 540px) {
+  .link-row {
+    grid-template-columns: 40px minmax(0, 1fr);
+  }
+  .link-mark {
+    grid-column: 2;
+  }
+  .reach .actions {
+    display: flex;
+  }
+  .reach .actions .button {
+    flex: 1;
+  }
+  .lamp.lamp-small {
+    grid-area: auto;
+  }
+  .rows-quiet {
+    padding: 0 18px 6px;
+  }
+}
+
+/* ---------- Device gate: what a phone sees before and while it pairs (no script on these pages) ---------- */
+
+.stage-solo {
+  grid-template-columns: minmax(0, 560px);
+}
+.stage-solo .overview {
+  position: static;
+}
+.stage-solo .lede {
+  max-width: 42ch;
+}
+/* A command is typed as one piece, so it never breaks across lines. */
+.lede code {
+  font-family: var(--ds-font-family-code);
+  font-size: 0.86em;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.gate-go {
+  display: inline-flex;
+  min-width: 220px;
+  height: 52px;
+  margin-top: 32px;
+  padding: 0 22px;
+  font-size: 16px;
+}
+.gate-card {
+  margin-top: 42px;
+}
+.gate-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 22px;
+}
+.gate-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+.gate-code {
+  width: 100%;
+  height: 64px;
+  padding: 0 16px;
+  font-family: var(--ds-font-family-code);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  font-variant-numeric: tabular-nums;
+}
+.gate-code::placeholder {
+  letter-spacing: 0.32em;
+  font-weight: 400;
+}
+.gate-form .button {
+  height: 52px;
+  font-size: 16px;
+}
+.gate-error {
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--hub-danger-soft);
+  box-shadow: inset 0 0 0 1px var(--hub-danger-edge);
+}
+.gate-error:empty {
+  display: none;
+}
+.gate-help {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary);
+}
+.gate-help code {
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+@media (max-width: 960px) {
+  .gate-card {
+    margin-top: 0;
+  }
+}
+@media (max-width: 540px) {
+  .gate-go {
+    display: flex;
+    width: 100%;
+    margin-top: 28px;
+  }
+  .gate-code {
+    font-size: 26px;
+  }
+}
