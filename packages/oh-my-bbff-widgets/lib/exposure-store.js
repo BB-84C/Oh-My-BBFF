@@ -13,7 +13,7 @@
  *
  * @module oh-my-bbff-widgets/exposure-store
  */
-import { committedJson } from './storage.js'
+import { committedJson, decodeDocument, resetMalformed } from './storage.js'
 import { transactShared } from './storage-ownership.js'
 export const EXPOSURE_VERSION = 1
 export const EXPOSURE_KINDS = ['skill', 'tool', 'mcp']
@@ -55,8 +55,7 @@ function normalizeExposure(parsed) {
 
 function decode(bytes) {
   if(bytes===null)return emptyExposure()
-  const doc=JSON.parse(bytes)
-  if(doc?.version!==EXPOSURE_VERSION||!doc.sessions||typeof doc.sessions!=='object'||Array.isArray(doc.sessions))throw Error('Invalid exposure preferences')
+  const doc=decodeDocument(bytes,doc=>doc?.version===EXPOSURE_VERSION&&doc.sessions&&typeof doc.sessions==='object'&&!Array.isArray(doc.sessions))
   return normalizeExposure(doc)
 }
 
@@ -66,7 +65,7 @@ export function createExposureStore(storage) {
     const store=setDisabled({...change,store:decode(await tx.read())})
     await tx.write(JSON.stringify(store,null,2)+'\n')
   })
-  return {read,update}
+  return {read,update,reset:()=>resetMalformed(storage,decode,emptyExposure())}
 }
 
 /** The disabled name sets for one root session. */

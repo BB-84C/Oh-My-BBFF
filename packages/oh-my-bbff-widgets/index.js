@@ -16,7 +16,7 @@
 import ROOT_PACKAGE from './package.json' with {type:'json'}
 import { dirname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { committedJson, resolveWidgetsStorage } from './lib/storage.js'
+import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage } from './lib/storage.js'
 import { transactShared } from './lib/storage-ownership.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -100,8 +100,7 @@ export function apply(ctx) {
 
   function decodeHuman(bytes) {
     if(bytes===null)return {items:[],updatedAt:0}
-    const parsed=JSON.parse(bytes)
-    if(!parsed||!Array.isArray(parsed.items))throw new Error('Invalid notes document')
+    const parsed=decodeDocument(bytes,value=>Array.isArray(value?.items))
     return {items:parsed.items.flatMap((item,index)=>item&&typeof item.text==='string'?[{id:String(item.id||createHash('sha256').update(JSON.stringify([index,item])).digest('hex')),text:item.text,done:!!item.done,createdAt:Number(item.createdAt)||0,updatedAt:Number(item.updatedAt)||0}]:[]),updatedAt:Number(parsed.updatedAt)||0}
   }
 
@@ -207,15 +206,23 @@ export function apply(ctx) {
   function mutateHuman(body){const run=humanWriteQueue.then(()=>mutateHumanNow(body));humanWriteQueue=run.catch(()=>{});return run}
   async function mutateHumanNow(body) {
     const op = String(body.op || '')
+    const unreadable=error=>({ok:false,code:'notes-unreadable',canReset:isMalformed(error),error:msg('error.notes-unreadable')})
     if(op==='list'){
-      try{return {ok:true,humanTodos:readHuman().items.slice()}}catch{return {ok:false,error:msg('error.notes-unreadable')}}
+      try{return {ok:true,humanTodos:readHuman().items.slice()}}catch(error){return unreadable(error)}
+    }
+    if(op==='reset'){
+      if(body.confirm!==true)return {ok:false,error:msg('error.store-reset-confirm')}
+      try{
+        const backup=await resetMalformed(storage.notes,decodeHuman,{items:[],updatedAt:0})
+        return backup?{ok:true,backup,humanTodos:[]}:{ok:false,error:msg('error.store-reset-not-needed')}
+      }catch{return {ok:false,error:msg('error.note-save-failed')}}
     }
     const limits=settingsStore.current()
     const textValue=String(body.text??'').trim()
     if((op==='add'||op==='update')&&textValue.length>limits.noteMaxLength)return {ok:false,error:msg('error.note-too-long',{limit:limits.noteMaxLength})}
     try{return await transactShared(storage.notes,async tx=>{
       let human
-      try{human=decodeHuman(await tx.read())}catch{return {ok:false,error:msg('error.notes-unreadable')}}
+      try{human=decodeHuman(await tx.read())}catch(error){return unreadable(error)}
       const failure=editHuman(human,body,op,textValue,limits)
       if(failure)return failure
       human.updatedAt=Date.now()
@@ -359,13 +366,14 @@ export function apply(ctx) {
             }
             const sessionId = String(body.sessionId || '')
             // 0.13.0 — exposure cards (POST {action:'exposure'|'exposure-toggle', sessionId, kind?, name?, enabled?})
-            if (action === 'exposure' || action === 'exposure-toggle') {
+            if (['exposure','exposure-toggle','exposure-reset'].includes(action)) {
               if (!sessionId) {
                 sendJsonStatus(res, 400, { ok: false, error: msg('error.session-required') })
                 return
               }
               const result = action === 'exposure'
                 ? await exposure.inventory(sessionId, { cold: body.view === 'cold' })
+                : action === 'exposure-reset' ? await exposure.reset({sessionId,confirm:body.confirm})
                 : await exposure.toggle({ sessionId, kind: body.kind, name: body.name, enabled: body.enabled })
               const status = Number(result && result.status) || 200
               const payload = { ...decorateExposure(result,settingsStore.current()) }
@@ -454,7 +462,8 @@ export function apply(ctx) {
         },
         execute: async (args) => {
           await humanWriteQueue
-          const human=readHuman()
+          let human
+          try{human=readHuman()}catch{throw Object.assign(new Error('User notes storage is unreadable. Its original bytes were preserved.'),{code:'notes-unreadable'})}
           const includeDone = !args || args.includeDone !== false
           const items = human.items.filter((item) => includeDone || !item.done)
           return {

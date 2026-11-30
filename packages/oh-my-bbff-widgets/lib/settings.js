@@ -61,7 +61,13 @@ export function createRootSettingsStore({storage,root={},onChange=()=>{}}={}){
   issue=next.corrupt?msg('diag.settings.read-failed'):undefined
   try{onChange(settings)}catch{}
  }
- function refresh(){try{observe(readCache())}catch{issue=msg('diag.settings.read-failed')}}
+ let lastCheck=-Infinity
+ function refresh(force=true){
+  const now=performance.now()
+  if(!force&&now-lastCheck<250)return
+  lastCheck=now
+  try{observe(readCache())}catch{issue=msg('diag.settings.read-failed')}
+ }
  const diagnostic=reason=>({code:'settings-storage-error',inference:'settings',severity:'warning',reason})
  function payload(){return freeze({ok:true,root:{...root},revision,settings:clone(settings),defaults:clone(ROOT_SETTINGS_DEFAULTS),limits:{...ROOT_SETTINGS_LIMITS,displayLabels:ROOT_DISPLAY_LABEL_LIMITS},descriptors:rootSettingsDescriptors(settings,ROOT_SETTINGS_DEFAULTS,ROOT_SETTINGS_LIMITS),cardDefaults:ROOT_CARD_DEFAULTS,cardPreferenceDefaults:ROOT_CARD_PREFERENCE_DEFAULTS,settingsSectionRule:{source:msg('settings.rule.source'),default:msg('settings.rule.description'),settingPath:'settingsSectionOrder'},fixedContracts:[{id:'read-user-notes',title:'read_user_notes',source:msg('settings.fixed.source'),description:msg('settings.fixed.description')}],diagnostics:issue?[diagnostic(issue)]:[]})}
  const failure=(status,code,error)=>({...payload(),ok:false,status,code,error})
@@ -86,5 +92,5 @@ export function createRootSettingsStore({storage,root={},onChange=()=>{}}={}){
   })
   queue=run.catch(()=>{});return run
  }
- return Object.freeze({file,read,peek:read,isLoaded:()=>loaded,current:()=>{refresh();return freeze(clone(settings))},update:(patch,expectedRevision)=>commit(patch,expectedRevision),reset:expectedRevision=>commit({},expectedRevision,{reset:true}),flush:()=>queue})
+ return Object.freeze({file,read,peek:read,isLoaded:()=>loaded,current:()=>{refresh(false);return freeze(clone(settings))},update:(patch,expectedRevision)=>commit(patch,expectedRevision),reset:expectedRevision=>commit({},expectedRevision,{reset:true}),flush:()=>queue})
 }

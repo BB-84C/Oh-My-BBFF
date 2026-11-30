@@ -20,18 +20,23 @@ let route,guard
 const dispose=[],listeners=new Map(),tools={schemas:()=>schemas,get:()=>undefined,register(tool){services.notesTool=tool},guard(fn){guard=fn;return ()=>{guard=undefined}},restrict:()=>()=>{}}
 const agent={id,session:{id,header,seq:events.length},ctx:{get:key=>services[key],reflect:{trace:target=>target}}}
 const services={
- profileContext:{home,name,dir:join(home,'profiles',name)},
+ profileContext:name==='no-profile'?undefined:{home,name,dir:join(home,'profiles',name)},
  webServer:{register(value){route=value;return ()=>{route=undefined}}},
  tools,agents:{get:value=>value===id?agent:undefined,list:()=>[agent]},sessionPersistence:persistence,
  workspaceRegistry:{list:()=>[]},skills:{snapshot:async()=>({complete:true,skills:[]})},systemPrompt:{assemble:async()=>({sections:[]})},
 }
 const ctx={get:key=>services[key],provide:(key,value)=>{services[key]=value},logger:{warn(){}},effect:fn=>dispose.push(fn()),on(event,fn){const set=listeners.get(event)||new Set();listeners.set(event,set);set.add(fn);return ()=>set.delete(fn)}}
+if(name==='no-profile'){
+ let refused=false
+ try{apply(ctx)}catch{refused=true}
+ process.send({pid:process.pid,kind:refused?'rejected':'unexpectedly-started'});process.disconnect()
+}else{
 apply(ctx)
 process.send({pid:process.pid,kind:'ready'})
 process.on('message',async message=>{
  try{
   if(message.stop){for(const fn of dispose.reverse())await fn?.();process.send({kind:'stopped'});process.disconnect();return}
-  if(message.tool){process.send({value:await services.notesTool.execute({})});return}
+  if(message.tool){try{process.send({value:await services.notesTool.execute({})})}catch(error){process.send({value:{code:error.code,message:error.message}})}return}
   if(message.guard){process.send({value:!!guard?.({name:message.guard,arguments:{}})});return}
   if(message.event){for(const fn of listeners.get(message.event)||[])await fn();process.send({value:true});return}
   let status,value
@@ -39,3 +44,4 @@ process.on('message',async message=>{
   process.send({status,value})
  }catch(error){process.send({error:String(error?.stack||error)})}
 })
+}

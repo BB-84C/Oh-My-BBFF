@@ -1731,20 +1731,30 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = React.useState(true)
       const [dragId, setDragId] = React.useState(null)
       const [overId, setOverId] = React.useState(null)
-
+      const [notesIssue, setNotesIssue] = React.useState(null)
+      const notesInterval = settings?.settings?.refreshIntervalMs || 5000
+      const acceptNotes = value => {
+        setNotesIssue(value?.code === 'notes-unreadable' ? value : null)
+        if (value && Array.isArray(value.humanTodos)) setItems(value.humanTodos)
+      }
       React.useEffect(() => {
-        post({ action: 'human', op: 'list' }).then((value) => {
-          if (value && Array.isArray(value.humanTodos)) setItems(value.humanTodos)
-          setLoading(false)
-        }).catch(() => setLoading(false))
-      }, [])
+        if (busy) return
+        let stopped = false, timer
+        async function refresh() {
+          try { const value = await post({ action: 'human', op: 'list' }); if (!stopped) acceptNotes(value) }
+          catch (reason) { if (!stopped) setNotesIssue(reason) }
+          finally { if (!stopped) { setLoading(false); timer = setTimeout(refresh, notesInterval) } }
+        }
+        void refresh()
+        return () => { stopped = true; clearTimeout(timer) }
+      }, [busy, notesInterval])
 
       const mutate = (op, extra) => {
         setBusy(true)
         post({ action: 'human', op, ...(extra || {}) })
           .then((value) => {
-            if (value && value.ok === false) setError(String(value.error || t('error')))
-            else { setError(''); if (value && Array.isArray(value.humanTodos)) setItems(value.humanTodos) }
+            if (value?.ok === false) { setError(errorMessage(value) || t('error')); if(value.canReset)acceptNotes(value) }
+            else { setError(''); acceptNotes(value) }
           })
           .catch((reason) => setError(String(reason && reason.message ? reason.message : reason)))
           .finally(() => setBusy(false))
@@ -1771,8 +1781,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         post({ action: 'human', op: 'reorder', ids: nextIds })
           .then((value) => {
-            if (value && value.ok === false) setError(String(value.error || t('error')))
-            else { setError(''); if (value && Array.isArray(value.humanTodos)) setItems(value.humanTodos) }
+            if (value?.ok === false) { setError(errorMessage(value) || t('error')); if(value.canReset)acceptNotes(value) }
+            else { setError(''); acceptNotes(value) }
           })
           .catch((reason) => setError(String(reason && reason.message ? reason.message : reason)))
           .finally(() => setBusy(false))
@@ -1789,6 +1799,9 @@ window.__ModuleLoader__.load({
             h('button', { className: 'gb-btn', 'data-danger': 'true', disabled: busy, onClick: () => mutate('clearAll') }, t('clearAll')))),
         h('div', { className: 'gb-body' },
           error ? h('div', { className: 'gb-err' }, t('error') + ': ' + error) : null,
+          notesIssue ? h('div', { className: 'gb-err' }, errorMessage(notesIssue), notesIssue.canReset ? h('button', {
+            className: 'gb-btn', disabled: busy, onClick: () => { if (globalThis.confirm?.(t('storage.reset-confirmation'))) mutate('reset', { confirm: true }) },
+          }, t('storage.reset-with-backup')) : null) : null,
           h('div', { className: 'gb-card' },
             h('div', { className: 'gb-card-body' },
               h('div', { className: 'gb-add' },
@@ -1800,7 +1813,7 @@ window.__ModuleLoader__.load({
                 h('button', { className: 'gb-btn', 'data-primary': 'true', disabled: busy || !draft.trim(), onClick: add }, '+')),
               h('div', { className: 'gb-hint', 'data-notes-limits': 'true' }, ['noteMaxLength', 'notesMaxItems'].map((key) => key + ': ' + (settings && settings.settings[key] !== undefined ? settings.settings[key] : '—') + ' · default: ' + (settings && settings.defaults[key] !== undefined ? settings.defaults[key] : '—')).join(' · ')),
               items.length === 0
-                ? h('div', { className: 'gb-empty' }, loading ? t('loading') : t('notesEmpty'))
+                ? h('div', { className: 'gb-empty' }, loading ? t('loading') : notesIssue ? null : t('notesEmpty'))
                 : h('div', { className: 'gb-list' }, items.map((item) => h('div', {
                   key: item.id, className: 'gb-item', 'data-status': item.done ? 'completed' : 'pending',
                   'data-dragging': String(dragId === item.id),
@@ -2351,7 +2364,7 @@ window.__ModuleLoader__.load({
           if (cancelled) return
           const payload = normalizeExposure(value)
           if (!payload) {
-            setExposure({ status: 'unavailable', data: null, error: errorMessage(value), toggling: '' })
+            setExposure({ status: 'unavailable', data: null, error: errorMessage(value), canReset: value?.canReset === true, toggling: '' })
             return
           }
           rememberExposure(sessionId, payload); setExposure({ status: 'ready', data: payload, error: '', toggling: '' })
@@ -3092,7 +3105,20 @@ window.__ModuleLoader__.load({
         sourceBadge(entry, kind),
         null)
       /** Body states shared by the three exposure cards. */
-      const exposureBody = (rows, emptyText) => !exposureReady ? [spinner('exposure')]
+      const resetExposure = async () => {
+        if (!sessionId || exposure.toggling || !globalThis.confirm?.(t('storage.reset-confirmation'))) return
+        setExposure(state => ({ ...state, toggling: 'reset' }))
+        try {
+          const result = await post({ action: 'exposure-reset', sessionId, confirm: true })
+          const payload = normalizeExposure(result)
+          if (payload) {
+            rememberExposure(sessionId, payload)
+            setExposure({ status: 'ready', data: payload, error: '', toggling: '' })
+          } else setExposure(state => ({ ...state, error: errorMessage(result), toggling: '' }))
+        } catch (reason) { setExposure(state => ({ ...state, error: errorMessage(reason), toggling: '' })) }
+      }
+      const exposureBody = (rows, emptyText) => !exposureReady ? [exposure.error ? h('div', { className: 'gb-err' }, exposure.error,
+        exposure.canReset ? h('button', { className: 'gb-btn', disabled: !!exposure.toggling, onClick: resetExposure }, t('storage.reset-with-backup')) : null) : spinner('exposure')]
         : [rows.length ? h('div', { className: 'gb-list' }, rows) : h('div', { className: 'gb-empty' }, emptyText)]
       const skillsCard = h('div', { className: 'gb-card' },
         h('div', { className: 'gb-card-head' },

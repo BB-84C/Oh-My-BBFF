@@ -50,7 +50,7 @@
     }
   },
   "dependencies": {
-    "oh-my-bbff-widgets": "1.0.6",
+    "oh-my-bbff-widgets": "1.0.7",
     "oh-my-bbff-team": "1.0.7",
     "oh-my-bbff-memory": "1.0.7",
     "oh-my-bbff-scope": "1.0.1",

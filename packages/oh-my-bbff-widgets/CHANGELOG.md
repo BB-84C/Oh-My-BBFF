@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.7 — safe shared-store recovery
+
+- An unreadable notes or exposure store is reported as unavailable, not empty. An explicit reset makes a backup of malformed bytes before replacement. A running agent retains the last valid exposure policy, and a new process without a readable policy denies non-reserved tool calls until recovery.
+- Updated the shared SDK lock to publish complete PID records, recover abandoned empty locks, and sweep interrupted writes without replacing another profile's changes.
+
 ## 1.0.6 — concurrent profile storage
 
 - Work profiles share Widgets settings, human notes, and session exposure preferences. Edits read the current file while holding the SDK lock and commit atomically. A stale settings revision receives the latest settings and a conflict instead of overwriting another profile's changes.

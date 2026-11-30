@@ -1,6 +1,7 @@
 import { wmsg as msg } from './locale-keys.js'
 /** Root exposure controls. Catalog discovery lives ONLY in catalog-discovery.js. */
-import {EXPOSURE_KINDS,createExposureStore,disabledFor,emptyExposure} from './exposure-store.js'
+import {EXPOSURE_KINDS,createExposureStore,disabledFor} from './exposure-store.js'
+import {isMalformed} from './storage.js'
 import {createRootResolver} from './root-session.js'
 import {createExposureSnapshots} from './exposure-snapshots.js'
 import {parseMcpToolName as decodeMcp,unknownRestrictionNames,reservedTool,SKILL_NAME_PATTERN,sessionHeaderFacts,resourceServerArgument,skillNameArgument,serverFromMcpSectionName,rewriteResourceSection,MCP_RESOURCE_SECTION_NAME} from './dsh-adapter.js'
@@ -30,7 +31,7 @@ export function createExposureEngine(ctx,options={}){
   try{return await run}finally{coldMetaFlights.delete(sessionId)}
  }
  const snapshots=createExposureSnapshots({file:options.snapshotFile,logger:options.logger,getSettings:options.getSettings}),apps=new Map(),caches=new Map(),subscriptions=[]
- let disposed=false,installed=false,timer,policyPoll,running,again=false,writes=Promise.resolve(),policy=emptyExposure(),policyIssue=false
+ let disposed=false,installed=false,timer,policyPoll,running,again=false,writes=Promise.resolve(),policy,policyIssue
  const warn=reason=>{try{options.logger?.warn?.('Widgets exposure: '+reason)}catch{}}
  const family=()=>get('bbffFamily')
  const attribute=(name,hints=[])=>provider?.catalog?.attributeTool(name,{serverHints:hints})||(()=>{const decoded=decodeMcp(name,[],hints);return decoded.value||{basis:'none',candidates:[],diagnostics:decoded.diagnostics}})()
@@ -42,8 +43,8 @@ export function createExposureEngine(ctx,options={}){
  }
  function cacheFor(id){if(!caches.has(id))caches.set(id,{skills:new Map(),tools:new Map(),mcp:new Map()});return caches.get(id)}
  function loadStore(){
-  try{const next=store.read();if(next!==policy){policy=next;schedule()}policyIssue=false}
-  catch{if(!policyIssue)warn('Shared preferences could not be read; last known restrictions retained');policyIssue=true}
+  try{const next=store.read();if(next!==policy||policyIssue){policy=next;policyIssue=undefined;schedule()}}
+  catch(error){if(!policyIssue)warn('Shared preferences could not be read. Last known restrictions retained, or exposure blocked until recovery.');policyIssue=error}
   return policy
  }
  function mutatePreference(rootSessionId,kind,name,enabled){const run=writes.then(()=>store.update({rootSessionId,kind,name,disabled:!enabled}));writes=run.catch(()=>{});return run}
@@ -66,19 +67,23 @@ export function createExposureEngine(ctx,options={}){
   const app=appFor(agent),resolution=await rootResolver.resolve(agent.id,{header:agent.session?.header})
   if(!resolution.resolved&&app.resolved){app.diagnostics=[issue('root-policy-stale','Root ancestry cannot be reconfirmed; the previous applied deny/mask is retained without a new ancestry claim.')];return {applied:false,cached:true,rootSessionId:app.rootSessionId,diagnostics:app.diagnostics}}
   app.rootSessionId=resolution.rootSessionId||agent.id;app.resolved=resolution.resolved;app.diagnostics=[];app.cache=cacheFor(agent.id)
-  app.disabled=disabledFor(loadStore(),app.rootSessionId)
+  const currentPolicy=loadStore();app.policyUnknown=!currentPolicy
+  app.disabled=disabledFor(currentPolicy,app.rootSessionId)
+  if(policyIssue)app.diagnostics.push(issue('exposure-unreadable',msg('error.exposure-unreadable')))
   let tools,skills
   try{tools=traced(agent,'tools');skills=traced(agent,'skills')}catch{app.diagnostics.push(issue('unsupported-agent-trace','Agent-owned mutation tracing is unavailable; no raw registry mutation was attempted.'));return {applied:false,rootSessionId:app.rootSessionId,diagnostics:app.diagnostics}}
-  const needsTools=app.disabled.tools.size||app.disabled.mcp.size||app.disabled.skills.size
+  const isDenied=name=>app.policyUnknown?!reservedTool(name):denied(name,app.disabled)
+  const needsTools=app.policyUnknown||app.disabled.tools.size||app.disabled.mcp.size||app.disabled.skills.size
   if(needsTools&&tools){
-   if(!app.guard&&typeof tools.guard==='function')app.guard=tools.guard(exec=>denied(exec.name,app.disabled)||app.disabled.mcp.has(resourceServerArgument(exec.name,exec.arguments))||app.disabled.skills.has(skillNameArgument(exec.name,exec.arguments))?'Disabled by the root session exposure setting':undefined)
+   if(!app.guard&&typeof tools.guard==='function')app.guard=tools.guard(exec=>isDenied(exec.name)||app.disabled.mcp.has(resourceServerArgument(exec.name,exec.arguments))||app.disabled.skills.has(skillNameArgument(exec.name,exec.arguments))?'Disabled by the root session exposure setting':undefined)
   }
-  if(app.disabled.mcp.size&&!app.sectionFilter&&typeof agent.ctx.on==='function')app.sectionFilter=agent.ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
+  if((app.policyUnknown||app.disabled.mcp.size)&&!app.sectionFilter&&typeof agent.ctx.on==='function')app.sectionFilter=agent.ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
    const value=await next()
    if(disposed||apps.get(agent)!==app||context.scope!==agent)return value
    return {contexts:value.contexts,variables:value.variables,sections:value.sections.flatMap(section=>{
     const server=serverFromMcpSectionName(section.name).value
-    if(server&&app.disabled.mcp.has(server))return []
+    if(app.policyUnknown&&(server||section.name===MCP_RESOURCE_SECTION_NAME))return []
+     if(server&&app.disabled.mcp.has(server))return []
     if(section.name!==MCP_RESOURCE_SECTION_NAME)return [section]
     const rewritten=rewriteResourceSection(section,[...app.disabled.mcp]);for(const diagnostic of rewritten.diagnostics)if(!app.diagnostics.some(row=>row.code===diagnostic.code))app.diagnostics.push(diagnostic)
     return rewritten.value===null?[]:[{...section,...rewritten.value}]
@@ -86,7 +91,7 @@ export function createExposureEngine(ctx,options={}){
   })
   let inherited=[]
   try{if(tools?.schemas)inherited=tools.schemas(parentKey(agent)).map(row=>row.name)}catch{app.diagnostics.push(issue('enforcement-view-error','Inherited tool definitions could not be read; previous restrictions are retained.'))}
-  const names=sorted(inherited.filter(name=>denied(name,app.disabled)))
+  const names=sorted(inherited.filter(isDenied))
   if(!same(app.denied,names)||(names.length&&!app.restriction)){
    app.restriction?.();app.restriction=undefined;app.denied=[]
    if(names.length&&tools?.restrict){
@@ -123,7 +128,9 @@ export function createExposureEngine(ctx,options={}){
   let cwd=resolution.cwd||header.cwd,presetId=header.presetId
   try{const session=agent?.session;if(session)cwd=get('workingDirectory')?.get?.(session)||cwd}catch{}
   if(options.readSessionMeta){const meta=options.readSessionMeta(sessionId);if(meta?.ready){presetId=meta.presetId||presetId;cwd=meta.cwd||cwd}if(agent)try{const presets=agent.ctx?.get?agent.ctx.get('agentPresets'):get('agentPresets');presetId=presets?.composedPreset?.(agent.ctx)||presetId}catch{}}else try{const meta=await coldSessionMeta(sessionId);if(meta){presetId=meta.presetId||presetId;cwd=meta.cwd||cwd}}catch{}
-  const view=provider.sessionView({agent,presetId,cwd}),snapshot=view.snapshot,cache=cacheFor(sessionId),disabled=disabledFor(loadStore(),rootSessionId),localKeys=new Set(view.entries.map(row=>row.kind+'\0'+row.name)),rows=new Map(snapshot.entries.map(row=>[row.kind+'\0'+row.name,row]))
+  const currentPolicy=loadStore()
+  if(policyIssue)return {ok:false,status:503,code:'exposure-unreadable',canReset:isMalformed(policyIssue),error:msg('error.exposure-unreadable')}
+  const view=provider.sessionView({agent,presetId,cwd}),snapshot=view.snapshot,cache=cacheFor(sessionId),disabled=disabledFor(currentPolicy,rootSessionId),localKeys=new Set(view.entries.map(row=>row.kind+'\0'+row.name)),rows=new Map(snapshot.entries.map(row=>[row.kind+'\0'+row.name,row]))
   for(const row of view.entries)if(!rows.has(row.kind+'\0'+row.name))rows.set(row.kind+'\0'+row.name,row)
   const visible=new Set(view.visibleNames),globalNames=new Set(view.globalNames),diagnostics=[...snapshot.diagnostics,...view.diagnostics,...snapshots.diagnostics(),...(apps.get(agent)?.diagnostics||[])]
   const tools=[],skills=[],mcp=[]
@@ -195,10 +202,20 @@ export function createExposureEngine(ctx,options={}){
   await reapplyRoot(resolution.rootSessionId)
   return inventory(sessionId)
  }
+ async function reset({sessionId,confirm}){
+  if(confirm!==true)return {ok:false,status:400,error:msg('error.store-reset-confirm')}
+  if(disposed)return {ok:false,status:503,error:msg('error.exposure-disposed')}
+  const run=writes.then(()=>store.reset());writes=run.catch(()=>{})
+  let backup
+  try{backup=await run}catch{return {ok:false,status:500,error:msg('error.exposure-persist-failed')}}
+  if(!backup)return {ok:false,status:409,error:msg('error.store-reset-not-needed')}
+  loadStore();await refreshAll()
+  return {...await inventory(sessionId),backup}
+ }
  function install(){if(installed)return;installed=true;for(const [event,callback]of [['agent/created',async({agent})=>{try{await applyAgent(agent)}catch{warn('Initial Agent enforcement failed')}}],['agent/disposed',({agent})=>disposeAgent(agent)],['tools/change',schedule]]){const dispose=ctx.on?.(event,callback);if(typeof dispose==='function')subscriptions.push(dispose)}if(provider?.catalog?.subscribe)subscriptions.push(provider.catalog.subscribe(schedule));if(family()?.subscribe)subscriptions.push(family().subscribe(schedule));ctx.effect?.(()=>()=>disposeAll());schedule()
   // Catch another profile's edits even when none of this process's agents is recreated.
   policyPoll=setInterval(()=>{if(apps.size)loadStore()},1000);policyPoll.unref?.()
  }
  async function disposeAll(){disposed=true;if(timer)clearTimeout(timer);clearInterval(policyPoll);for(const dispose of subscriptions.splice(0))dispose();for(const agent of [...apps.keys()])disposeAgent(agent);if(running)await running;await writes;caches.clear()}
- return {rootResolver,inventory,toggle,applyAgent,disposeAgent,reapplyRoot,refreshAll,disposeAll,install,HIDE_PROVIDER,cacheFor}
+ return {rootResolver,inventory,toggle,reset,applyAgent,disposeAgent,reapplyRoot,refreshAll,disposeAll,install,HIDE_PROVIDER,cacheFor}
 }

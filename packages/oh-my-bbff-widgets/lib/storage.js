@@ -1,7 +1,10 @@
 import {readFileSync,statSync} from 'node:fs'
+import {writeFile} from 'node:fs/promises'
+import {basename} from 'node:path'
+import {randomUUID} from 'node:crypto'
 import pkg from '../package.json' with {type:'json'}
 import {LOCALE_TEMPLATE_FILE,USER_LOCALE_DIR} from './bbff-contract.js'
-import {inventoryStorage,resolveStorage} from './storage-ownership.js'
+import {inventoryStorage,resolveStorage,transactShared} from './storage-ownership.js'
 
 const declaration=(scope,kind,...segments)=>Object.freeze({scope,kind,segments:Object.freeze(segments)})
 const shared=(...segments)=>declaration('global','shared-locked',...segments)
@@ -25,7 +28,7 @@ export function resolveWidgetsSettings(home){return resolveStorage({home,scope:'
 /** Read-side cache only: writes must use the bytes read inside the SDK transaction.
  * Atomic replacement changes file identity even for equal-sized commits at the same time. */
 export function committedJson(file,decode){
- let generation,cached
+ let generation,cached,issue
  return ()=>{
   let stat
   try{stat=statSync(file,{bigint:true})}catch(error){if(error.code!=='ENOENT')throw error}
@@ -33,8 +36,26 @@ export function committedJson(file,decode){
   if(key!==generation){
    let bytes
    if(stat)try{bytes=readFileSync(file)}catch(error){if(error.code!=='ENOENT')throw error;return decode(null)}
-   cached=decode(bytes??null);generation=key
+   issue=undefined
+   try{cached=decode(bytes??null)}catch(error){issue=error}
+   generation=key
   }
+  if(issue)throw issue
   return cached
  }
+}
+export function decodeDocument(bytes,validate){
+ try{const doc=JSON.parse(bytes);if(validate(doc))return doc}catch{}
+ throw Object.assign(new Error('Malformed Widgets storage document'),{code:'malformed-widget-store'})
+}
+export const isMalformed=error=>error?.code==='malformed-widget-store'
+export function resetMalformed(storage,decode,empty){
+ return transactShared(storage,async tx=>{
+  const bytes=await tx.read()
+  try{decode(bytes);return null}catch(error){if(!isMalformed(error))throw error}
+  const backup=tx.path+'.corrupt-'+randomUUID()
+  await writeFile(backup,bytes,{flag:'wx',mode:0o600})
+  await tx.write(JSON.stringify(empty,null,2)+'\n')
+  return basename(backup)
+ })
 }
