@@ -508,7 +508,7 @@ const cutoverDirection=data=>{
   if(!CUTOVER_TERMINAL.includes(data.phase)&&['apply','rollback'].includes(data.plan?.direction))return data.plan.direction;
   return data.topology==='partitioned'?'rollback':data.topology==='legacy'?'apply':null;
 };
-const cutoverSignature=data=>JSON.stringify([data?.phase,data?.topology,data?.plan?.id,data?.plan?.direction,data?.operation?.id,data?.operation?.state]);
+const cutoverSignature=data=>JSON.stringify([data?.phase,data?.topology,data?.plan?.id,data?.plan?.direction,data?.operation?.id,data?.operation?.state,data?.recoveryError]);
 const cutoverProcess=item=>[
   item.label??item.profile??'DSH process',
   item.label&&item.profile?`${item.profile} profile`:null,
@@ -632,7 +632,9 @@ function paintCutover(){
     cutover.receipt?'The Hub accepted the request. Checking progress…':cutover.sending?'Sending your request…':cutover.readFailed?'Could not refresh the setup status. Showing the last check.':
       phase==='failed'&&caps.cancel===true?'No changes from this request were applied. Cancel preparation before making a new preview.':(CUTOVER_TERMINAL.includes(phase)?'':summary);
   $('cutoverStatus').hidden=!status;put($('cutoverStatus'),status);
-  const error=cutover.note||(['held','failed'].includes(phase)&&data.operation?.error?refusal(data.operation.error,'Review the setup before continuing.'):'');
+  const operationError=['held','failed'].includes(phase)&&data.operation?.error?refusal(data.operation.error,'Review the setup before continuing.'):'';
+  const restoreError=held&&data.recoveryError?`Could not prepare the restore. ${refusal(data.recoveryError,'The interrupted switch remains on hold.')}`:'';
+  const error=[cutover.note,operationError,restoreError].filter(Boolean).join(' ');
   $('cutoverFlash').hidden=!error;put($('cutoverFlash'),error);
   $('cutoverRecovery').hidden=!(held&&plan?.exact===true);
   put($('cutoverStoppedAt'),held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}`:'');
@@ -673,7 +675,7 @@ function paintCutover(){
 function setCutover(data){
   const prior=cutover.data, mark=cutoverSignature(data);
   if(data?.available!==true){clearCutover();return;}
-  if(cutover.receipt&&(data.operation?.id===cutover.receipt.id||mark!==cutover.receipt.before))cutover.receipt=null;
+  if(cutover.receipt&&(data.operation?.id===cutover.receipt.id||data.recoveryError?.operationId===cutover.receipt.id||mark!==cutover.receipt.before))cutover.receipt=null;
   if(cutover.unknown&&mark!==cutover.unknown)cutover.unknown=null;
   if(data.plan?.id!==cutover.deniedPlan)cutover.deniedPlan=null;
   cutover.data=data;
