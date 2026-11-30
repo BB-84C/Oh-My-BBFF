@@ -749,7 +749,9 @@ function paintCutover(){
   for(const choice of Object.keys(choices)){
     const button=$(`cutover${choice[0].toUpperCase()}${choice.slice(1)}`);
     button.hidden=!choices[choice];
-    button.disabled=frozen||(active&&choice!=='cancel')||(['prepare','review'].includes(choice)&&(blocked||denied));
+    const blockedSwitch=choice==='preview'&&kind==='apply'&&phase!=='preview'&&blocked;
+    button.disabled=frozen||(active&&choice!=='cancel')||blockedSwitch||(['prepare','review'].includes(choice)&&(blocked||denied));
+    if(blockedSwitch)button.setAttribute('aria-describedby','cutoverStops');else button.removeAttribute('aria-describedby');
     if(names[choice])put(button,names[choice]);
   }
   $('cutoverActions').hidden=!Object.values(choices).some(Boolean);
@@ -829,6 +831,7 @@ async function sendCutover(choice,reviewed){
   const data=cutover.data, plan=data?.plan;
   const direction=cutoverDirection(data);
   if(!data||!cutoverOwn()||!online||cutover.sending||cutover.receipt||cutover.unknown||!direction)return;
+  if(choice==='preview'&&direction==='apply'&&data.phase!=='preview'&&cutoverItems(data.blockers).length)return;
   if(choice!=='preview'&&(!plan||plan.id!==reviewed?.planId||data.phase!==reviewed.phase))return;
   const action=choice==='review'?direction:choice;
   const capability=action;
