@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
-import {mkdir,mkdtemp,readFile,writeFile,symlink} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,symlink,lstat,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {buildArgv,createLaunchOps} from '../lib/launch.mjs';
@@ -96,6 +96,28 @@ test('compensated storage without a custody journal no longer holds the legacy b
   assert.equal((await api.partitionFence(f)).phase,'rolled-back');
   await writeFile(f.paths.profileState,text({version:1,phase:'prepared',approval:{id:'b'.repeat(64),sourceProfile:'web',targetProfile:'base'}}));
   assert.equal((await api.partitionFence(f)).phase,'pending','real incomplete custody must continue to hold');
+});
+
+test('terminal archival resumes after activation rename and permits an exact fresh attempt',async()=>{
+  const custodyId='c'.repeat(64), f=await fixture({profileStateId:custodyId});
+  const cfg={...f,direction:'restore'}, reverse=await planMigration(cfg);await applyMigration(cfg,reverse.id);
+  await writeFile(f.paths.profileState,text({version:1,phase:'rolled-back',approval:{id:custodyId,sourceProfile:'web',targetProfile:'base'}}));
+  const active=join(f.paths.legacy,'schedule.json'), restored=await readFile(active), terminal=await readFile(f.paths.journal), {archiveRolledBackPartition}=await import('../lib/migrate-storages.mjs');
+  await assert.rejects(archiveRolledBackPartition({...f,renamePath:async(from,to)=>{
+    await rename(from,to);if(from===f.paths.journal)throw Error('interrupted after archiving activation');
+  }}),/after archiving activation/);
+  assert.equal((await api.partitionFence(f)).phase,'pending');
+  await assert.rejects(lstat(f.paths.journal),{code:'ENOENT'});
+  await assert.rejects(planMigration(f),/archive.*pending/i);
+  const receipt=await archiveRolledBackPartition(f);assert.equal(receipt.phase,'archived');
+  assert.equal((await api.partitionFence(f)).phase,'clear');
+  assert.deepEqual(await readFile(active),restored);
+  assert.deepEqual(await readFile(join(receipt.archiveRoot,'activation.json')),terminal);
+  assert.equal(JSON.parse(await readFile(join(receipt.archiveRoot,'profile-state.json'),'utf8')).approval.id,custodyId);
+  assert.equal((await archiveRolledBackPartition(f)).archiveId,receipt.archiveId);
+  const fresh=await planMigration(f);assert.equal(fresh.id,f.activationId);
+  assert.equal((await applyMigration(f,fresh.id)).phase,'activated');
+  assert.deepEqual(await readFile(join(receipt.archiveRoot,'frozen','schedule.json')),restored);
 });
 
 test('a named profile argv assigns an explicit nonreserved loopback port',()=>{

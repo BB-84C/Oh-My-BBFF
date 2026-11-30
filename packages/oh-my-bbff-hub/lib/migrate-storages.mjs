@@ -20,7 +20,8 @@ const fspath=p=>process.platform==='win32'?resolve(p).toLowerCase():resolve(p);
 export function partitionPaths(home){
   pathKey(home);const base=resolve(home), meta=join(base,'hub','partition');
   return {home:base,meta,legacy:join(base,'storages'),frozen:join(base,'storages.bbff-frozen'),
-    journal:join(meta,'activation.json'),arming:join(meta,'arming.json'),profileState:join(meta,'profile-state.json'),lock:join(meta,'transaction'),escapeBackup:join(base,'storages.bbff-escape-before-rollback')};
+    journal:join(meta,'activation.json'),arming:join(meta,'arming.json'),profileState:join(meta,'profile-state.json'),lock:join(meta,'transaction'),
+    archiveProgress:join(meta,'archive-progress.json'),archives:join(meta,'archive'),escapeBackup:join(base,'storages.bbff-escape-before-rollback')};
 }
 /** Validate each existing component; never follow symlinks, junctions or aliases. */
 export async function vetPartitionPath(home,p,{file=false,required=false}={}){
@@ -116,8 +117,8 @@ function splitFacts(c,files){
 }
 function stageRoot(destination,id){return join(dirname(destination),`.storages.bbff-stage-${id}`);}
 /** No recursive deletion, copy-over, or cross-volume fallback. All destinations are absent. */
-async function move(c,source,destination){
-  await vetPartitionPath(c.home,source,{required:true});await vetPartitionPath(c.home,destination);
+async function move(c,source,destination,{file=false}={}){
+  await vetPartitionPath(c.home,source,{required:true,file});await vetPartitionPath(c.home,destination,{file});
   if(await stat(destination))throw Error('Migration rename target already exists');
   const from=await lstat(source),parent=await lstat(dirname(destination));
   if(!parent.isDirectory()||from.dev!==parent.dev)throw Error('Migration requires a same-volume directory rename');
@@ -225,7 +226,9 @@ async function resumedRollback(c,journal,expectedId){
 }
 /** Read-only fingerprint. Launchers must keep the complete home quiesced across apply. */
 export async function planMigration(config){
-  const c=await normalize(config);await c.offline();const journal=await loadPartitionRecord(c,c.journal);
+  const c=await normalize(config);await c.offline();
+  if(await partitionArchivePending(c))throw Error('Storage archive is pending');
+  const journal=await loadPartitionRecord(c,c.journal);
   if(c.direction==='split')return splitFacts(c,await splitInput(c,journal)).descriptor;
   return await resumedRollback(c,journal)??(await rollbackFacts(c,journal)).descriptor;
 }
@@ -303,11 +306,93 @@ const rollbackConfig=(config,mode)=>{
 export function planStorageRollback(config,{mode}={}){return planMigration(rollbackConfig(config,mode));}
 /** Compensate a virgin split (prepared or activated) or merge committed current state. */
 export function applyStorageRollback(config,{mode,approval}={}){return applyMigration(rollbackConfig(config,mode),approval);}
+async function readArchiveProgress(paths){
+  const row=await loadPartitionRecord(paths,paths.archiveProgress);
+  if(!row)return null;
+  const {phase,id,...facts}=row;
+  if(!['archiving','archived'].includes(phase)||facts.version!==1||facts.home!==paths.home||!hex(facts.activationId)||!/^[-a-f0-9]{36}$/.test(facts.archiveId)||facts.archiveRoot!==join(paths.archives,facts.archiveId)||!Array.isArray(facts.entries)||facts.entries.length>140||id!==fingerprint(facts))throw Error('Invalid storage archive progress');
+  return row;
+}
+export async function partitionArchivePending(paths){return (await readArchiveProgress(paths))?.phase==='archiving';}
+function archiveCandidates(paths,journal,activation){
+  const approved=activatedJournal(journal,activation), rollback=checkedApproval(journal.rollback);
+  if(journal.phase!=='rolled-back'||approved.home!==paths.home||approved.legacy!==paths.legacy||approved.frozen!==paths.frozen||rollback.activationId!==activation||rollback.legacy!==paths.legacy||!['restore','merge'].includes(rollback.direction))throw Error('Only an exact finalized rollback can be archived');
+  const pathsByKey=new Map();
+  const names=[...approved.ownership.workProfiles,WORKER_PROFILE];
+  if(names.length>65||new Set(names).size!==names.length)throw Error('Invalid archive partition names');
+  for(const name of names){
+    if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)||['web','bbff-hub'].includes(name))throw Error('Unsafe archive partition name');
+    const root=join(paths.home,'profiles',name,'storages'), stage=stageRoot(root,activation);
+    if(root!==approved.destinations?.[name]||stage!==journal.stages?.[name])throw Error('Archive partition does not match rollback custody');
+    pathsByKey.set('partition-'+name,root);pathsByKey.set('stage-'+name,stage);
+  }
+  if(journal.rollbackStage!==stageRoot(paths.legacy,rollback.id))throw Error('Unverified rollback scratch');
+  pathsByKey.set('rollback-stage',journal.rollbackStage);pathsByKey.set('frozen',paths.frozen);pathsByKey.set('escape',paths.escapeBackup);
+  pathsByKey.set('profile-state.json',paths.profileState);pathsByKey.set('arming.json',paths.arming);
+  pathsByKey.set('activation.json',paths.journal); // Last; the pending receipt fences the rename boundary.
+  return {pathsByKey,approved,rollback};
+}
+async function archiveIdentity(paths,path,file){
+  await vetPartitionPath(paths.home,path,{file,required:true});
+  const identity=await lstat(path,{bigint:true});
+  if(file&&identity.size>16777216n)throw Error('Archive journal exceeds its bound');
+  return {device:String(identity.dev),inode:String(identity.ino),...(file?{sha256:digest(await readFile(path))}:{})};
+}
+/** Terminal Undo custody only. The configured legacy storage root is never moved or copied. */
+export async function archiveRolledBackPartition({home,activationId,inspectOffline,beforeMutation,renamePath=rename}){
+  const p=partitionPaths(home), offline=()=>requireOffline(inspectOffline,p.home);
+  await offline();await vetPartitionPath(p.home,p.meta,{required:true});
+  return withFileLock(p.lock,async()=>{
+    await offline();await vetPartitionPath(p.home,p.legacy,{required:true});
+    let progress=await readArchiveProgress(p), writing=false;
+    const c={...p,offline,renameDirectory:renamePath,willWrite:async()=>{if(!writing){await beforeMutation?.();writing=true;}}};
+    const live=await loadPartitionRecord(p,p.journal);
+    if(progress?.phase==='archived'&&!live){
+      if(progress.activationId!==activationId)throw Error('Wrong terminal storage archive');
+      const archived=await loadPartitionRecord(p,join(progress.archiveRoot,'receipt.json'),{required:true});
+      if(!same(archived,progress))throw Error('Terminal storage archive receipt changed');
+      return {...progress,archived:progress.entries};
+    }
+    const journal=live??(progress?.phase==='archiving'?await loadPartitionRecord(p,join(progress.archiveRoot,'activation.json'),{required:true}):null);
+    const {pathsByKey,approved,rollback}=archiveCandidates(p,journal,activationId);
+    if(progress?.phase!=='archiving'){
+      const custody=await loadPartitionRecord(p,p.profileState);
+      if(custody?custody.version!==1||custody.phase!=='rolled-back'||custody.approval?.id!==approved.profileStateId:approved.profileStateId&&rollback.direction!=='restore')throw Error('Profile custody is not finalized');
+      const entries=[];
+      for(const [key,path] of pathsByKey)if(await stat(path)){
+        const file=key.endsWith('.json');entries.push({key,...await archiveIdentity(p,path,file)});
+      }
+      const archiveId=randomUUID(), archiveRoot=join(p.archives,archiveId), facts={version:1,home:p.home,activationId,archiveId,archiveRoot,entries};
+      await vetPartitionPath(p.home,archiveRoot);
+      if(await stat(archiveRoot))throw Error('Existing storage archive destination');
+      progress={...facts,phase:'archiving',id:fingerprint(facts)};
+      await c.willWrite();await save(p,p.archiveProgress,progress);
+    }
+    if(progress.activationId!==activationId||new Set(progress.entries.map(e=>e.key)).size!==progress.entries.length||progress.entries.at(-1)?.key!=='activation.json')throw Error('Archive attempt does not match the finalized rollback');
+    await vetPartitionPath(p.home,progress.archiveRoot);await mkdir(progress.archiveRoot,{recursive:true,mode:0o700});
+    for(const key of pathsByKey.keys())if(!progress.entries.some(e=>e.key===key)&&await stat(pathsByKey.get(key)))throw Error('Unapproved storage path appeared during archival');
+    for(const {key,...identity} of progress.entries){
+      if(!pathsByKey.has(key))throw Error('Unexpected storage archive entry');
+      const from=pathsByKey.get(key), to=join(progress.archiveRoot,key), file=key.endsWith('.json');
+      const [source,target]=await Promise.all([stat(from),stat(to)]);
+      if(Boolean(source)===Boolean(target)||!same(await archiveIdentity(p,source?from:to,file),identity))throw Error('Archive source or parked evidence changed');
+      if(source)await move(c,from,to,{file});
+      if(!same(await archiveIdentity(p,to,file),identity))throw Error('Storage archive read-back failed');
+    }
+    await offline();const done={...progress,phase:'archived'}, receiptPath=join(done.archiveRoot,'receipt.json');
+    const priorReceipt=await loadPartitionRecord(p,receiptPath);
+    if(priorReceipt&&!same(priorReceipt,done))throw Error('Storage archive receipt collision');
+    await c.willWrite();if(!priorReceipt)await save(p,receiptPath,done);
+    await save(p,p.archiveProgress,done);
+    return {...done,archived:done.entries};
+  });
+}
 export async function applyMigration(config,approval){
   if(!hex(approval))throw Error('Exact migration approval fingerprint is required');
   const c=await normalize(config);await c.offline();await mkdir(c.meta,{recursive:true,mode:0o700});await vetPartitionPath(c.home,c.meta,{required:true});
   return withFileLock(c.lock,async()=>{
-    await c.offline();const journal=await loadPartitionRecord(c,c.journal);
+    await c.offline();if(await partitionArchivePending(c))throw Error('Storage archive is pending');
+    const journal=await loadPartitionRecord(c,c.journal);
     return c.direction==='split'?applySplit(c,approval,journal):applyRollback(c,approval,journal);
   });
 }

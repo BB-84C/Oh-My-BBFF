@@ -5,7 +5,7 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
-import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
+import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionArchivePending,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
 export const WORKER=WORKER_PROFILE;
 export const CONTROL_PATH='/oh-my-bbff-memory/dreaming/control';
@@ -29,6 +29,7 @@ async function activation(home,activationId){
 export async function partitionFence({home}){
   const paths=partitionPaths(home);
   try{
+    if(await partitionArchivePending(paths))return {phase:'pending'};
     await vetPartitionPath(paths.home,paths.frozen);
     const journal=await loadPartitionRecord(paths,paths.journal), profileState=await loadPartitionRecord(paths,paths.profileState);
     if(!journal)return {phase:await optionalFile(paths.frozen)||profileState&&profileState.phase!=='rolled-back'?'pending':'clear'};
