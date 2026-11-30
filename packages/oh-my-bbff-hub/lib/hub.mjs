@@ -19,6 +19,7 @@ import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
 import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
+import {createCutover,cutoverTopology,cutoverFrozen,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
@@ -397,7 +398,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       const r=row(k);if(!r.launch&&r.desired!==(r.autoStart?'running':'stopped'))await store.update(x=>{x.desired=x.autoStart?'running':'stopped';},k);
     }
   }catch(e){await Promise.allSettled([...gates.values()].map(g=>g.close()));throw e;}
-  return {supervisors,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
+  return {supervisors,worker:workerSupervisor,hasPending:()=>pending.size>0,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
     start(){timer=setInterval(kick,5000);timer.unref();kick();},
     async close(){closed=true;clearInterval(timer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
     instances:viewer=>({schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,unmanaged:{detected:unmanaged},viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local))}),
@@ -428,7 +429,7 @@ export async function createOpenUrl(home=resolveDshHome()){
 export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,tailscaleRunner,profile=PROFILE,...options}={}){
   if(!isPort(port)||port===3080||!isHubProfile(profile))throw Error('Invalid Hub port or profile');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
-  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl,fleet;
+  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl,fleet,cutover;
   const controlRoutes=new Map(), webRoutes=new Map(), relayState=new Map();
   const pairingUrls=()=>[...webRoutes.values()].map(route=>route.pairingUrl);
   function addRoutes(control,web){
@@ -440,7 +441,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   const api=makeHttpServer({port:()=>port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
     devices:()=>devices,remote:()=>fleet?.remote()??({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),modeStates:{tailscale:tailscale?'planned':'disabled',relay:relay?(relayState.get('hub')&&relayState.get('web')?'connected':'connecting'):'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[...webRoutes.values()].map(route=>route.origin)},restartRequired:false,lastError:null}),
     tailscale:()=>fleet?.tailscale??tailControl,
-    multi:()=>fleet,
+    multi:()=>fleet,cutover:()=>cutover,
     published:host=>fleet?fleet.published(host):(()=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};})(),
     openInstance:async (generation,authority,cookie)=>{
       const r=ready();if(!r)return null;
@@ -463,13 +464,17 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     try{actualHome=await realpath(requested.home);}catch(e){if(e.code!=='ENOENT')throw e;actualHome=requested.home;}
     paths=hubPaths(actualHome,profile);
     const pendingPartition=await partition.partitionFence({home:actualHome});
-    if(pendingPartition.phase==='pending'&&!options.authorizeTopology)throw Error('Partition migration is pending; no DSH process was started');
+    const maintenance=cutoverFrozen(options.cutoverBoot);
+    if(pendingPartition.phase==='pending'&&!options.authorizeTopology&&!maintenance)throw Error('Partition migration is pending; no DSH process was started');
     store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh});
-    if(!isV2(store.snapshot())&&pendingPartition.phase==='armed')throw Error('Partition is committed but Hub v2 state has not been activated');
+    if(!isV2(store.snapshot())&&pendingPartition.phase==='armed'&&!maintenance)throw Error('Partition is committed but Hub v2 state has not been activated');
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
     let adoptionPath;
-    if(isV2(store.snapshot())){
+    if(maintenance){
+      const view=()=>({profile,desired:'stopped',status:'STOPPED',pid:null,publicPort:null,lastError:'A local cutover is holding DSH offline.'});
+      supervisor={view,logs:async()=>({lines:[],truncated:false}),isActionPending:()=>true,close:async()=>{}};
+    }else if(isV2(store.snapshot())){
       if(relay)throw Error('Relay is not supported by the multi-profile Hub');
       const handoff=join(paths.run,'adopt-only.json');
       if(serviceId)try{
@@ -520,9 +525,31 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       const id=await adapter.inspect(process.pid);
       if(!id||id.pid!==process.pid||!id.creationKey||!id.sessionId||!id.ownerId||!id.commandLine||!id.executable)throw Error('Cannot attest Hub service process');
       await writeFileAtomic(serviceReceipt(paths),JSON.stringify({serviceId,port,id})+'\n');
+      if(options.registration&&!relay){
+        const input=await readCutoverInput(actualHome,port).catch(e=>{onError(e);return null;});
+        const {cutoverNative,inspectCutover}=await import('./cutover-native.mjs');
+        const native=cutoverNative({home:actualHome,port,registration:options.registration,adapter,tailscaleRunner,env:options.env});
+        const inspect=()=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter,hubIdentity:id});
+        const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
+        cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,
+          exact:(direction,record)=>native.planExact(direction,record,async()=>{
+            const c=await inspect();return [...c.blockers,...c.stop];
+          }),
+          async quiesce(observed){
+            if(fleet?.hasPending()||runtimeStamp(store.snapshot())!==observed.stamp)throw failure('STALE_PLAN');
+            const controls=fleet?new Map([...fleet.supervisors,...(fleet.worker?[[DREAMING_PROFILE,fleet.worker]]:[])]):new Map([[profile,supervisor]]);
+            for(const {profile:key} of observed.stop){
+              const ctl=controls.get(key);if(!ctl||!await ctl.action('stop'))throw failure('LIFECYCLE_UNVERIFIED');
+            }
+          },
+          async resume(prior){
+            await store.mutate(s=>{for(const [key,row] of Object.entries(prior.instances))if(s.instances[key]?.launch===null)s.instances[key].desired=row.desired;if(s.worker&&s.worker.launch===null)s.worker.desired=prior.worker?.desired??'stopped';});
+            if(maintenance)setImmediate(()=>void recycle().catch(onError));
+          },recycle,onError});
+      }
     }
     if(adoptionPath)await unlink(adoptionPath);
-    if(fleet)fleet.start();else startLegacy();
+    if(!maintenance){if(fleet)fleet.start();else startLegacy();}
     return {port,paths,supervisor,close,...legacyRoutes,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}
 }

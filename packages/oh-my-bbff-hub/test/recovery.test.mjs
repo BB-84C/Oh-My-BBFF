@@ -11,6 +11,7 @@ import {createLaunchOps} from '../lib/launch.mjs';
 import {makeSupervisor} from '../lib/supervisor.mjs';
 import * as m from '../lib/managed.mjs';
 import * as s from '../lib/service.mjs';
+import manifest from '../package.json' with {type:'json'};
 const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/productize/',import.meta.url));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 async function specimen(){
@@ -103,11 +104,11 @@ test('setup upgrades only the verified Hub and requires the same DSH generation 
     const steps=[];let observed=change==='before'?{...child,creationKey:'639000000100000002'}:child;
     const adapter={supported:true,listener:async p=>p===spec.port?child.pid:p===config.hubPort&&steps.at(-1)==='start'?66:null,inventory:async()=>({ownerId:'owner',sessionId:1,processes:[observed]}),inspect:async pid=>pid===child.pid?observed:null,terminate:()=>assert.fail('No child signal')};
     const service=()=>async action=>{steps.push(action);if(action==='status')return {installed:true,runtime:{running:true,pid:55,creationKey:'200'}};if(action==='stop')return {running:false,stoppedPid:55};if(action==='start'){if(change==='during')observed={...child,creationKey:'639000000100000002'};return {running:true,pid:66,creationKey:'201'};}assert.fail(action);};
-    const request=async (_url,opts)=>{assert.equal(opts.method,'GET');return Response.json({version:steps.includes('start')?'0.2.2':undefined,instances:[{profile:'web',status:'READY',pid:child.pid,backendPort:spec.port,desired:'running'}]});};
+    const request=async (_url,opts)=>{assert.equal(opts.method,'GET');return Response.json({version:steps.includes('start')?manifest.version:undefined,instances:[{profile:'web',status:'READY',pid:child.pid,backendPort:spec.port,desired:'running'}]});};
     const {openAuth}=await import('../lib/auth.mjs');await openAuth(paths,`127.0.0.1:${config.hubPort}`);
     const restart=()=>m.managedCommand('setup',{}, {home,adapter,service,request});
     if(change!=='none'){await assert.rejects(restart(),/generation|identity/i);assert.deepEqual(steps,change==='before'?['status']:['status','stop','start']);}
-    else{const r=await restart();assert.equal(r.upgrade.hubPid,66);assert.equal(r.upgrade.dshPid,44);assert.equal(r.upgrade.hubVersion,'0.2.2');assert.deepEqual(steps,['status','stop','start']);}
+    else{const r=await restart();assert.equal(r.upgrade.hubPid,66);assert.equal(r.upgrade.dshPid,44);assert.equal(r.upgrade.hubVersion,manifest.version);assert.deepEqual(steps,['status','stop','start']);}
     const after=JSON.parse(await readFile(paths.state,'utf8')).instances.web;
     assert.deepEqual(after.process,child);assert.equal(after.launch.generation,generation);
   }

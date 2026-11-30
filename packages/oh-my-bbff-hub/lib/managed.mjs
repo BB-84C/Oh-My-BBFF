@@ -26,6 +26,8 @@ const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
 const namedTask=home=>'Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
 const allowed=new Set(['profile','hubPort','instancePort','gatePort','heapMiB','overlayFiles','tailscale','setupTimeoutSeconds']);
+// Cutover is validated and loaded by the local Hub, never by routine setup.
+const installSettings=raw=>{if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;const {multiProfile,...config}=raw;return config;};
 export const managementPath=home=>join(home,'profiles','bbff-hub','hub-registration.json');
 export function validateHubConfig(raw={},home,override){
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!allowed.has(key)))throw Error('Invalid Hub configuration: unknown field');
@@ -165,7 +167,7 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
 
 /** Consumes two explicitly approved offline digests. There is no automatic
  * upgrade or destructive public CLI path to this function. */
-export async function applyHubCutover({home,hubPort=HUB_PORT,activation,profileState,instancePolicy={},profiles={},remote,native,inspectComposition},adapter=windowsAdapter()){
+export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,native,inspectComposition,onStep=async()=>{}},adapter=windowsAdapter()){
   home=await realpath(home);
   const inspectOffline=cutoverInspector(adapter,{hubPort});
   await requireOffline(inspectOffline,home);
@@ -175,8 +177,8 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,activation,profileS
   const relocation={home,sourceProfile:PROFILE,targetProfile:ownership.defaultProfile,entry:native.entry,inspectOffline};
   // Resolve optional migration machinery before any state is moved.
   const {applyProfileState}=await import('./profile-state.mjs');
-  await applyMigration(migration,activation.id);
-  await applyProfileState(relocation,profileState.id);
+  await onStep('storage');await applyMigration(migration,activation.id);
+  await onStep('profile-state');await applyProfileState(relocation,profileState.id);
   await armPartition({home,activationId:activation.id,inspectOffline,inspectComposition});
   const proof=await openPartitionV2({home,activationId:activation.id});
   const paths=hubPaths(home), migrationPaths=partitionPaths(home), committed=checkedApproval((await loadPartitionRecord(migrationPaths,migrationPaths.journal,{required:true})).approval);
@@ -194,11 +196,11 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,activation,profileS
     if(Object.keys(instancePolicy).some(k=>!names.includes(k))||Object.keys(profiles).some(k=>!names.includes(k)||k===PROFILE))throw Error('Unapproved profile settings');
     const rows=names.map(name=>{const policy=instancePolicy[name]??{}, escape=name===PROFILE;
       if(policy.autoStart!==undefined&&typeof policy.autoStart!=='boolean'||policy.publish!==undefined&&typeof policy.publish!=='boolean')throw Error('Invalid instance policy');
-      const r=newInstance({autoStart:policy.autoStart??(name===committed.ownership.defaultProfile),publicPort:escape?3080:policy.publicPort??null,httpsPort:policy.httpsPort??null});
+      const r=newInstance({autoStart:policy.autoStart??(name===committed.ownership.defaultProfile),publicPort:escape?escapePort:policy.publicPort??null,httpsPort:policy.httpsPort??null});
       r.publish.enabled=policy.publish===true;
       return [name,r];
     });
-    const state=validateState({schemaVersion:2,revision:(old?.revision??0)+1,homeId:old?.homeId??randomUUID(),hubPort,profile:PROFILE,escapeProfile:PROFILE,defaultWorkProfile:committed.ownership.defaultProfile,topology:{phase:'partitioned',activationId:proof.activationId},workspaceRules:committed.ownership.workspaceRules,profiles,instances:Object.fromEntries(rows),...(remote?{remote}:{})});
+    const state=validateState({schemaVersion:2,revision:(old?.revision??0)+1,homeId:old?.homeId??randomUUID(),hubPort,profile:PROFILE,escapeProfile:PROFILE,defaultWorkProfile:committed.ownership.defaultProfile,...(escapePort===3080?{}:{escapePort}),topology:{phase:'partitioned',activationId:proof.activationId},workspaceRules:committed.ownership.workspaceRules,profiles,instances:Object.fromEntries(rows),...(remote?{remote}:{})});
     await writeFileAtomic(paths.state,JSON.stringify(state,null,2)+'\n');
     return state;
   });
@@ -243,7 +245,7 @@ export async function managedCommand(command,options={},deps={}){
       const upgrade=await restartHub(saved,service,adapter,web,live);
       return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade};
     }
-    const config=validateHubConfig(await json(join(home,'hub.config.json'))??{},home,options.profile), caller=await adapter.inspect(process.pid);
+    const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await adapter.inspect(process.pid);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
     await refuseForeignDsh(adapter,[caller]);
     for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);

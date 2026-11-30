@@ -11,7 +11,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -50,6 +50,17 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       if(local?!localValue:!device)return send(res,401,{code:'LOGIN_REQUIRED'});
       const session=local?localValue:store.cookieValue(req.headers.cookie);
       if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
+      const migration=cutover();
+      if(path==='/api/v1/cutover'||path.startsWith('/api/v1/cutover/')){
+        if(!local)return send(res,403,{code:'LOCAL_ONLY'});
+        if(!migration)return path==='/api/v1/cutover'&&method==='GET'?send(res,200,{available:false}):send(res,404,{code:'NOT_FOUND'});
+        const answer=await migration.call({method,path,session,body:async()=>{
+          if(method!=='POST'||!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
+          try{return await readBody(req);}catch{return null;}
+        }});
+        return send(res,...answer);
+      }
+      if(migration?.frozen()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'CUTOVER_IN_PROGRESS'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
       if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local})});
       if(method==='POST'&&path==='/api/v1/remote/tailscale'){

@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,readFile} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
+import test from 'node:test';
+import {createCutover,cutoverJournal,executeCutover,validateCutoverInput} from '../lib/cutover.mjs';
+
+const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/unit');
+const makeHome=async()=>{await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'cutover-'));await mkdir(join(home,'hub'));return home;};
+const api=(c,op='',input,session='owner')=>c.call({method:op?'POST':'GET',path:'/api/v1/cutover'+(op?'/'+op:''),session,body:async()=>input});
+const eventually=async fn=>{for(let i=0;i<100;i++){const hit=await fn();if(hit)return hit;await wait(10);}throw Error('Timed out');};
+
+test('blocker prevents all stops; exact confirmed digest survives fresh service and enters only approved journal phase',async()=>{
+  const home=await makeHome(), pid=31;
+  const blockers=[{profile:'stock',pid:42,label:'Stock Web'}];
+  let stopped=false, restarted=0, native=0, epoch=0, resumes=0;
+  const deps={home,config:{},topology:()=> 'legacy',inspect:async()=>({stamp:String(stopped),prior:{state:'original'},blockers,stop:stopped?[]:[{profile:'web',pid}]}),draft:async()=>({policy:'plan'}),
+    exact:async()=>({binding:{value:epoch},public:{policy:'exact'}}),async quiesce(){stopped=true;},async recycle(){restarted++;},async resume(){stopped=false;resumes++;}};
+  const c=await createCutover(deps);
+  let [,view]=await api(c,'preview',{direction:'apply'});
+  assert.deepEqual(view.blockers,[{profile:'stock',pid:42,label:'Stock Web',manual:true}]);assert.equal(view.can.prepare,false);
+  assert.equal((await api(c,'prepare',{direction:'apply',planId:view.plan.id,confirm:true}))[0],409);assert.equal(stopped,false);
+  blockers.length=0;
+  assert.equal((await api(c,'prepare',{direction:'apply',planId:view.plan.id,confirm:true},'other'))[0],409);
+  const [queued]=await api(c,'prepare',{direction:'apply',planId:view.plan.id,confirm:true});assert.equal(queued,202);
+  view=await eventually(async()=>{const [,now]=await api(c);return now.can.apply&&now;});
+  assert.equal(c.frozen(),true);assert.equal(view.plan.exact,true);assert.deepEqual(view.plan.stop,[{profile:'web',pid,state:'stopped'}]);
+  assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:false}))[0],400);
+  epoch++;assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:true}))[1].code,'STALE_PLAN');
+  assert.equal(restarted,0);assert.equal((await cutoverJournal(home).read()).phase,'ready');
+  // A stale exact approval does not become a new approval silently. Cancel,
+  // obtain another draft and explicitly confirm it at the newer revision.
+  assert.equal((await api(c,'cancel',{planId:view.plan.id,confirm:true}))[0],200);assert.equal(resumes,1);
+  [,view]=await api(c,'preview',{direction:'apply'});
+  assert.equal((await api(c,'prepare',{direction:'apply',planId:view.plan.id,confirm:true}))[0],202);
+  view=await eventually(async()=>{const [,now]=await api(c);return now.can.apply&&now;});
+  assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:true}))[0],202);
+  await eventually(()=>restarted===1);
+  const durable=await cutoverJournal(home).read();assert.equal(durable.phase,'applying');assert.equal(durable.plan.id,view.plan.id);
+  await executeCutover({home,async apply(record,step){native++;assert.equal(record.plan.id,durable.plan.id);await step('profile-state');},rollback:()=>assert.fail()});
+  await executeCutover({home,apply:()=>assert.fail('Routine restart cannot re-run migration')});
+  const latest=JSON.parse(await readFile(join(home,'hub','cutover.json'),'utf8'));
+  assert.equal(latest.phase,'applied');assert.equal(native,1);assert.equal(latest.operation.state,'succeeded');
+});
+
+test('unknown native failure remains held across triggers, without unconfirmed retry',async()=>{
+  const home=await makeHome();
+  const c=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>({stamp:'same',prior:{},blockers:[],stop:[]}),draft:async()=>({}),exact:async()=>({binding:{value:1},public:{}}),quiesce:async()=>{},recycle:async()=>{}});
+  const [,{plan}]=await api(c,'preview',{direction:'apply'});
+  assert.equal((await api(c,'prepare',{direction:'apply',planId:plan.id,confirm:true}))[0],202);
+  const exact=await eventually(async()=>{const [,v]=await api(c);return v.can.apply&&v.plan;});
+  assert.equal((await api(c,'apply',{planId:exact.id,confirm:true}))[0],202);
+  let calls=0;
+  const deps={home,apply:async()=>{calls++;throw Error('Foreign changed');}};
+  assert.equal((await executeCutover(deps)).phase,'held');assert.equal((await executeCutover(deps)).phase,'held');assert.equal(calls,1);
+  const rebuilt=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>({blockers:[],stop:[]})});assert.equal(rebuilt.frozen(),true);
+});
+
+test('owner config needs distinct valid addresses, pins and known working profiles',async()=>{
+  const home=await makeHome(), sha='f'.repeat(64), raw={workProfiles:['base','re'],defaultProfile:'base',workspaceRules:[{path:join(home,'re'),profile:'re'}],memory:{tarball:'memory.tgz',sha256:sha,patchSha256:{interactive:sha,dreaming:sha}},overlayFiles:['model.yml'],instances:{base:{publish:true,httpsPort:8443,publicPort:20960}},hubHttpsPort:443};
+  const p=validateCutoverInput(raw,3079===0?'':home,3079);
+  assert.equal(p.instances.web.publicPort,3080);assert.equal(p.instances.base.autoStart,true);assert.equal(p.instances.re.autoStart,false);
+  assert.throws(()=>validateCutoverInput({...raw,escapePort:20960},home,3079),/Conflicting/);
+  assert.throws(()=>validateCutoverInput({...raw,memory:{...raw.memory,sha256:'unknown'}},home,3079),/Invalid/);
+  assert.throws(()=>validateCutoverInput({...raw,instances:{scope:{}}},home,3079),/Unknown/);
+});
