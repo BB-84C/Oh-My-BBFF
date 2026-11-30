@@ -6,6 +6,7 @@ import {dirname,join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {createDecisionStore} from '../../oh-my-bbff-team/lib/decision-store.js';
+import {entryPath} from '../lib/launch.mjs';
 
 const moduleUnderTest=new URL('../lib/profile-state.mjs',import.meta.url);
 const scratch=resolve(dirname(fileURLToPath(import.meta.url)),'../../../../.dsh/artifacts/next-gen-hub/multi-profile/profile-state');
@@ -14,7 +15,7 @@ const patchName='cordis.patch.yml';
 const decisionDir=dir=>join(dir,'oh-my-bbff-team','decision-inbox');
 const stock=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'];
 const sourcePatch=`# Must remain in source backup only\n- id: provider-private\n  config:\n    apiKey: DO_NOT_COPY_SOURCE_VALUE\n- id: ui-theme\n  name: '@deepseek-ai/dsh-client-ui-theme'\n  config: {fontSize: 14, preference: dark}\n- id: ui-settings-general\n  config: {welcomeNoticeVersion: '2026-09-28.1'}\n- id: locale\n  config: {preference: zh}\n`;
-const targetPatch=`# Preserve comment exactly\r\n- id: provider-existing # leave existing row verbatim\r\n  config: {apiKey: KEEP_TARGET_VALUE}\r\n- id: ui-theme # same values, different syntax\r\n  config:\r\n    preference: dark\r\n    fontSize: 14\r\n# Keep trailing comment here\r\n`;
+const targetPatch=`# Preserve comment exactly · 中文注释\r\n- id: provider-existing # leave existing row verbatim\r\n  config:\r\n    apiKey: KEEP_TARGET_VALUE\r\n    expression: !!js '({ test: true })'\r\n    description: >\r\n      This folded block stays\r\n      byte-for-byte unchanged.\r\n- id: ui-theme # same values, different syntax\r\n  config:\r\n    preference: dark\r\n    fontSize: 14\r\n# Keep trailing comment here\r\n`;
 async function fixture(t){
   await mkdir(scratch,{recursive:true});const base=await mkdtemp(join(scratch,'cutover-'));
   const home=join(base,'home'), web=join(home,'profiles','web'), work=join(home,'profiles','base'), external=join(base,'external');
@@ -62,14 +63,17 @@ test('offline cutover moves full inbox lifecycle, copies only allowlisted UI row
   assert.deepEqual(inbox.view(root).answered.map(row=>row.delivery).sort(),['admitted','discarded','queued','saved']);
   const patch=await readFile(join(work,patchName),'utf8');
   assert.ok(patch.includes('KEEP_TARGET_VALUE')&&!patch.includes('DO_NOT_COPY_SOURCE_VALUE'));
-  assert.ok(patch.includes('# Preserve comment exactly\r\n'));
+  assert.ok(patch.includes('# Preserve comment exactly · 中文注释\r\n'));
+  assert.ok(patch.includes("expression: !!js '({ test: true })'\r\n    description: >\r\n      This folded block stays\r\n      byte-for-byte unchanged.\r\n"));
   assert.ok(patch.includes('# Keep trailing comment here\r\n'));
   assert.deepEqual(JSON.parse(await readFile(join(web,'package.json'),'utf8')).dsh.profile.bundles,stock);
-  if(config.entry){
-    const dump=execFileSync(process.execPath,[config.entry,'--profile','web','--dump-config'],{cwd:home,env:{...process.env,DSH_HOME:home,TEMP:home,TMP:home},windowsHide:true,encoding:'utf8',timeout:30000});
-    assert.match(dump,/^- id: webserver$/m);
-    assert.doesNotMatch(dump,/DO_NOT_COPY|KEEP_TARGET|example-package|provider-private/);
-  }
+  const entry=await entryPath(config.entry);
+  const env={DSH_HOME:home,TEMP:home,TMP:home,TMPDIR:home,HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,
+    ...(process.platform==='win32'&&process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{})};
+  const dump=execFileSync(process.execPath,[entry,'--profile','web','--dump-config'],{cwd:home,env,windowsHide:true,encoding:'utf8',timeout:30000});
+  assert.match(dump,/^- id: webserver$/m);
+  assert.match(dump,/^- id: web-runtime$/m);
+  assert.doesNotMatch(dump,/DO_NOT_COPY|KEEP_TARGET|example-package|provider-private/);
   await assert.rejects(readFile(join(work,'oh-my-bbff-memory','session-read-models','rebuildable.json')),{code:'ENOENT'});
   assert.equal(await readFile(join(applied.backup,patchName),'utf8'),sourcePatch);
   assert.ok((await lstat(join(applied.backup,'vendor-packages'))).isSymbolicLink());
@@ -94,6 +98,7 @@ test('duplicate inbox or conflicting/malicious UI row refuses without modifying 
   const original=await planProfileState(config);
   await mkdir(decisionDir(work),{recursive:true});
   await writeFile(join(decisionDir(work),name),bytes);
+  await assert.rejects(planProfileState(config),/collision/i);
   await assert.rejects(applyProfileState(config,original.id),/collision/i);
   assert.deepEqual(await readFile(join(decisionDir(web),name)),bytes);
   await unlink(join(decisionDir(work),name));
@@ -112,8 +117,7 @@ test('refuses live owners, linked inbox paths and changed target bytes during ro
   await assert.rejects(applyProfileState(config,plan.id),/offline proof/i);
   setBusy(false);
   const away=join(base,'away');await mkdir(away);
-  await mkdir(join(work,'oh-my-bbff-team'));
-  const link=decisionDir(work);await symlink(away,link,process.platform==='win32'?'junction':'dir');
+  const link=join(work,'oh-my-bbff-team');await symlink(away,link,process.platform==='win32'?'junction':'dir');
   try{await assert.rejects(applyProfileState(config,plan.id),/unsafe|alias|link/i);assert.deepEqual(await readdir(away),[]);}
   finally{await unlink(link);}
   const result=await applyProfileState(config,plan.id);
@@ -145,9 +149,77 @@ test('prepared journal resumes after the original profile was renamed, with nati
   const applied=await applyProfileState(config,plan.id);
   assert.equal(applied.phase,'activated');
   assert.match(await readFile(join(work,patchName),'utf8'),/retained inline/);
+  const custom='- id: locale\n  config: {preference: en}\n';
+  await writeFile(join(web,patchName),custom);
   assert.equal((await applyProfileState(config,plan.id)).alreadyApplied,true);
-  await rollbackProfileState(config,plan.id);
+  assert.equal(await readFile(join(web,patchName),'utf8'),custom);
+  const rolled=await rollbackProfileState(config,plan.id);
+  assert.equal(await readFile(join(rolled.stockStash,patchName),'utf8'),custom);
   assert.equal((await rollbackProfileState(config,plan.id)).alreadyApplied,true);
   assert.equal(await readFile(join(work,patchName),'utf8'),flow);
   assert.deepEqual(await readFile(join(decisionDir(web),name)),bytes);
+});
+
+test('rollback removes only unchanged imported UI rows and preserves other patch bytes', async t=>{
+  const {planProfileState,applyProfileState,rollbackProfileState}=await methods();
+  const {config,work}=await fixture(t);
+  const plan=await planProfileState(config);
+  await applyProfileState(config,plan.id);
+  const target=join(work,patchName), installed=await readFile(target,'utf8');
+  await writeFile(target,installed.replace('"preference":"zh"','"preference":"en"'));
+  await assert.rejects(rollbackProfileState(config,plan.id),/approved UI row .*changed/i);
+  const unrelated='\r\n# Added after cutover · 不变\r\n- id: another-row\r\n  config: {keep: true}\r\n';
+  await writeFile(target,installed.replace('KEEP_TARGET_VALUE','NEW_TARGET_VALUE').replace('- {"id":"locale","config":{"preference":"zh"}}','- id: locale\r\n  config:\r\n    preference: zh')+unrelated);
+  const offline=config.inspectOffline;
+  config.inspectOffline=async()=>((await readFile(target,'utf8')).includes('id: locale')?[]:[{pid:1}]);
+  await assert.rejects(rollbackProfileState(config,plan.id),/offline proof/i);
+  const expected=targetPatch.replace('KEEP_TARGET_VALUE','NEW_TARGET_VALUE')+unrelated;
+  assert.equal(await readFile(target,'utf8'),expected);
+  config.inspectOffline=offline;
+  assert.equal((await rollbackProfileState(config,plan.id)).phase,'rolled-back');
+  assert.equal(await readFile(target,'utf8'),expected);
+});
+
+test('stock stash collision refuses before moving any state', async t=>{
+  const {planProfileState,applyProfileState,rollbackProfileState}=await methods();
+  const {config,home,web,work,bytes,name}=await fixture(t);
+  const plan=await planProfileState(config), applied=await applyProfileState(config,plan.id);
+  await mkdir(applied.stockStash);await writeFile(join(applied.stockStash,'keep'),'original collision');
+  await assert.rejects(rollbackProfileState(config,plan.id),/Stock profile archive collision/);
+  assert.deepEqual(await readFile(join(decisionDir(work),name)),bytes);
+  assert.deepEqual(JSON.parse(await readFile(join(web,'package.json'),'utf8')).dsh.profile.bundles,stock);
+  assert.equal(JSON.parse(await readFile(join(home,'hub','partition','profile-state.json'),'utf8')).phase,'activated');
+  assert.equal(await readFile(join(applied.stockStash,'keep'),'utf8'),'original collision');
+});
+
+test('rollback from prepared restores the source directly, before any stock profile was created', async t=>{
+  const {planProfileState,applyProfileState,rollbackProfileState}=await methods();
+  const {config,home,web,work,bytes,name}=await fixture(t);
+  const plan=await planProfileState(config), stopped=config.inspectOffline;
+  config.inspectOffline=async()=>{try{await lstat(web);return [];}catch(e){if(e.code!=='ENOENT')throw e;return [{pid:1}];}};
+  await assert.rejects(applyProfileState(config,plan.id),/offline proof/i);
+  assert.equal(JSON.parse(await readFile(join(home,'hub','partition','profile-state.json'),'utf8')).phase,'prepared');
+  config.inspectOffline=stopped;
+  const rolled=await rollbackProfileState(config,plan.id);
+  assert.equal(rolled.phase,'rolled-back');
+  await assert.rejects(lstat(rolled.stockStash),{code:'ENOENT'});
+  assert.deepEqual(await readFile(join(decisionDir(web),name)),bytes);
+  assert.equal(await readFile(join(work,patchName),'utf8'),targetPatch);
+});
+
+test('an inbox rename destination appearing after prepare is never overwritten', async t=>{
+  const {planProfileState,applyProfileState}=await methods();
+  const {config,home,web,work,bytes,name}=await fixture(t);
+  const journal=join(home,'hub','partition','profile-state.json');
+  const plan=await planProfileState(config), stopped=config.inspectOffline;
+  config.inspectOffline=async()=>{try{await lstat(journal);return [{pid:1}];}catch(e){if(e.code!=='ENOENT')throw e;return [];}};
+  await assert.rejects(applyProfileState(config,plan.id),/offline proof/i);
+  config.inspectOffline=stopped;
+  await mkdir(decisionDir(work),{recursive:true});
+  const dest=join(decisionDir(work),name), collision=Buffer.concat([bytes,Buffer.from('\n')]);
+  await writeFile(dest,collision);
+  await assert.rejects(applyProfileState(config,plan.id),/rename collision|inbox collision/i);
+  assert.deepEqual(await readFile(dest),collision);
+  assert.deepEqual(await readFile(join(decisionDir(web),name)),bytes);
+  assert.equal(await readFile(join(work,patchName),'utf8'),targetPatch);
 });

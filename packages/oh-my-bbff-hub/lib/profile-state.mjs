@@ -10,6 +10,8 @@ import {digest,fingerprint,partitionPaths,requireOffline,vetPartitionPath,loadPa
 import {entryPath} from './launch.mjs';
 import {isInstanceProfile} from './state.mjs';
 
+const Y=createRequire(import.meta.url)('yaml');
+
 const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const hash=v=>v===null?null:digest(v);
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -30,17 +32,18 @@ const allowed=Object.freeze({
 async function nativeFor(entry){
   const req=createRequire(await entryPath(entry));
   const load=name=>import(pathToFileURL(req.resolve(name)).href);
-  const [boot,official,Y]=await Promise.all([load('@deepseek-ai/dsh-app-boot'),load('@deepseek-ai/dsh-official-bundles'),load('yaml')]);
-  return {boot,templates:official.PROFILE_TEMPLATES,Y};
+  const [boot,official]=await Promise.all([load('@deepseek-ai/dsh-app-boot'),load('@deepseek-ai/dsh-official-bundles')]);
+  return {boot,templates:official.PROFILE_TEMPLATES};
 }
 async function setup(config){
   const paths=partitionPaths(config.home), {sourceProfile,targetProfile}=config;
-  if(![sourceProfile,targetProfile].every(isInstanceProfile)||sourceProfile.toLowerCase()===targetProfile.toLowerCase())throw Error('Expected distinct native profile names');
+  if(sourceProfile!=='web')throw Error('Only the shipped web profile can be reset');
+  if(!isInstanceProfile(targetProfile)||targetProfile.toLowerCase()===sourceProfile)throw Error('Expected a distinct target profile name');
   const offline=()=>requireOffline(config.inspectOffline,paths.home);
   await offline();
-  const {boot,templates,Y}=await nativeFor(config.entry);
-  const stock=Object.hasOwn(templates,sourceProfile)?templates[sourceProfile].bundles:null;
-  if(!Array.isArray(stock)||!isDeepStrictEqual(stock,templates.web.bundles))throw Error('Source is not a shipped Web profile');
+  const {boot,templates}=await nativeFor(config.entry);
+  const stock=templates.web?.bundles;
+  if(!Array.isArray(stock))throw Error('Installed DSH has no shipped Web template');
   const profiles=join(paths.home,boot.PROFILES_DIR), source=boot.resolveProfileDir(sourceProfile,paths.home), target=boot.resolveProfileDir(targetProfile,paths.home);
   const c={...paths,offline,boot,Y,stock,sourceProfile,targetProfile,profiles,source,target,patch:boot.PROFILE_PATCH_FILENAME,
     stateFile:join(paths.meta,'profile-state.json'),stateLock:join(paths.meta,'profile-state-transaction')};
@@ -111,11 +114,49 @@ function addBytes(before,edit){
   if(edit.at>target.length)throw Error('Profile patch insertion out of range');
   return Buffer.from(target.slice(0,edit.at)+edit.add+target.slice(edit.at));
 }
-function undoBytes(after,edit,beforeHash){
-  const text=after?.toString('utf8')||'';
-  if(text.slice(edit.at,edit.at+edit.add.length)!==edit.add)throw Error('Approved UI rows changed since cutover');
-  const bytes=beforeHash===null?null:Buffer.from(text.slice(0,edit.at)+text.slice(edit.at+edit.add.length));
-  if(hash(bytes)!==beforeHash)throw Error('Previous profile patch hash differs');
+function revertRows(c,content,a){
+  if(!a.uiRows.length)return content;
+  const {text,document}=yaml(c,content), now=approveRows(c,document), owned=new Set();
+  for(const row of a.uiRows){
+    if(!isDeepStrictEqual(now.get(row.id)?.config,row.config))throw Error(`Approved UI row ${row.id} changed since cutover`);
+    owned.add(row.id);
+  }
+  const seq=document.contents, parts=seq.srcToken.items, ranges=[];
+  const selected=seq.items.map(node=>owned.has(node.get('id',true)?.value));
+  if(seq.flow){
+    let kept=0;
+    seq.items.forEach((node,index)=>{
+      if(selected[index])ranges.push(node.range.slice(0,2));
+      // Keep one separator before each retained item except the first. Leave
+      // every other comment and byte where it was, including trailing comma.
+      if(selected[index]||!kept)for(const t of parts[index].start)if(t.type==='comma')ranges.push([t.offset,t.offset+1]);
+      if(!selected[index])kept++;
+    });
+    if(!kept)for(const part of parts.slice(seq.items.length))for(const t of part.start)if(t.type==='comma')ranges.push([t.offset,t.offset+1]);
+  }else{
+    seq.items.forEach((node,index)=>{
+      if(!selected[index])return;
+      const start=parts[index].start.find(token=>token.type==='seq-item-ind');
+      if(!start)throw Error('Cannot isolate approved YAML row');
+      ranges.push([start.offset,node.range[2]]);
+    });
+  }
+  let next=text;
+  for(const [start,end] of ranges.sort((x,y)=>y[0]-x[0]))next=next.slice(0,start)+next.slice(end);
+  // Only on the byte-identical unchanged version, remove any insertion
+  // punctuation/whitespace too. The semantic ownership check above still
+  // decides what can be reverted. No stored offsets are used for rollback.
+  if(hash(content)===a.targetAfter){
+    if(a.targetBefore===null)return null;
+    const inserted=text.indexOf(a.uiEdit.add);
+    if(inserted>=0&&text.lastIndexOf(a.uiEdit.add)===inserted){
+      const exact=Buffer.from(text.slice(0,inserted)+text.slice(inserted+a.uiEdit.add.length));
+      if(hash(exact)===a.targetBefore)return exact;
+    }
+  }
+  if(!seq.flow&&selected.every(Boolean))next+='\n[]\n';
+  const bytes=Buffer.from(next), remaining=approveRows(c,yaml(c,bytes).document);
+  if([...now].some(([id,row])=>owned.has(id)?remaining.has(id):!isDeepStrictEqual(remaining.get(id),row)))throw Error('UI rollback readback differs from the approved deletion');
   return bytes;
 }
 function validateInbox(name,bytes){
@@ -168,7 +209,7 @@ async function inputs(c){
   const sourceManifest=await file(c,join(c.source,'package.json'));
   if(!sourceManifest)throw Error('Native source profile manifest is missing');
   const facts={version:1,home:c.home,sourceProfile:c.sourceProfile,targetProfile:c.targetProfile,stock:c.stock,
-    sourceIdentity:identity(await missing(c.source)),targetIdentity:identity(await missing(c.target)),sourceManifest:hash(sourceManifest),sourcePatch:hash(from),targetBefore:hash(to),targetAfter:hash(next),uiEdit,uiAdded:rows.map(row=>row.id),inboxes,targetInboxes};
+    sourceIdentity:identity(await missing(c.source)),targetIdentity:identity(await missing(c.target)),sourceManifest:hash(sourceManifest),sourcePatch:hash(from),targetBefore:hash(to),targetAfter:hash(next),uiEdit,uiAdded:rows.map(row=>row.id),uiRows:rows,inboxes,targetInboxes};
   return {...facts,id:fingerprint(facts)};
 }
 function locations(c,journal){
@@ -212,7 +253,7 @@ async function proveStock(c,path){
   if(!isDeepStrictEqual(manifest.dsh?.profile?.bundles,c.stock)||!plain(manifest.dependencies)||Object.keys(manifest.dependencies).length)throw Error('Recreated profile is not stock');
   return manifest;
 }
-async function planMoves(c,a,original,forward){
+async function planMoves(c,a,original,forward,journal){
   if(identity(await missing(c.target))!==a.targetIdentity)throw Error('Target profile changed since approval');
   const left=inboxDir(original),right=inboxDir(c.target);
   await vetPartitionPath(c.home,left);await vetPartitionPath(c.home,right);
@@ -227,11 +268,26 @@ async function planMoves(c,a,original,forward){
     if(hash(before??after)!==sha256)throw Error('Decision inbox changed since approval: '+name);
     if(before)moves.push({from,to,sha256});
   }
-  const target=join(c.target,c.patch), content=await file(c,target), current=hash(content), prior=forward?a.targetBefore:a.targetAfter, expected=forward?a.targetAfter:a.targetBefore;
-  if(current!==prior&&current!==expected)throw Error('Target profile patch changed since approval');
-  const patch=current===expected?undefined:forward?addBytes(content,a.uiEdit):undoBytes(content,a.uiEdit,a.targetBefore);
-  if(patch!==undefined&&hash(patch)!==expected)throw Error('Approved patch bytes did not reproduce');
-  return {target,patch,moves};
+  const target=join(c.target,c.patch), content=await file(c,target), current=hash(content);
+  let next=content, rollbackPatch;
+  if(forward){
+    if(current!==a.targetBefore&&current!==a.targetAfter)throw Error('Target profile patch changed since approval');
+    if(current!==a.targetAfter)next=addBytes(content,a.uiEdit);
+    if(hash(next)!==a.targetAfter)throw Error('Approved patch bytes did not reproduce');
+  }else if(journal.rollbackPatch){
+    rollbackPatch=journal.rollbackPatch;
+    if(current!==rollbackPatch.after){
+      if(current!==rollbackPatch.before)throw Error('Target profile patch changed during rollback');
+      next=revertRows(c,content,a);
+      if(hash(next)!==rollbackPatch.after)throw Error('Approved UI rollback differs from the prepared journal');
+    }
+  }else{
+    // A prepared forward transaction may not have reached the UI write. For
+    // an activated transaction a missing row is a change, not proof of undo.
+    if(journal.phase!=='prepared'||current!==a.targetBefore)next=revertRows(c,content,a);
+    rollbackPatch={before:current,after:hash(next)};
+  }
+  return {target,patch:current===hash(next)?undefined:next,moves,rollbackPatch};
 }
 async function applyMoves(c,plan){
   if(plan.patch!==undefined){
@@ -270,7 +326,7 @@ export async function applyProfileState(config,id){
     const pending=await planMoves(c,a,original,true);
     if(journal.phase==='activated'){
       if(original!==p.backup||pending.moves.length||pending.patch!==undefined)throw Error('Activated profile state differs from its approval');
-      await proveStock(c,c.source);return {...journal,...p,alreadyApplied:true};
+      return {...journal,...p,alreadyApplied:true};
     }
     await applyMoves(c,pending);
     if(original===c.source)await move(c,c.source,p.backup);
@@ -296,14 +352,14 @@ export async function rollbackProfileState(config,id){
     if(!saved||!['prepared','activated','rollback-prepared','rolled-back'].includes(saved.phase))throw Error('Profile state journal required');
     const a=approval(c,saved,id), p=locations(c,saved), original=(await missing(p.backup))?p.backup:c.source;
     await proveOriginal(c,a,original);
-    const pending=await planMoves(c,a,original,false);
+    const pending=await planMoves(c,a,original,false,saved);
     if(saved.phase==='rolled-back'){
       if(original!==c.source||pending.moves.length||pending.patch!==undefined)throw Error('Rolled-back profile differs from approval');
       return {...saved,...p,alreadyApplied:true};
     }
     const source=await missing(c.source);
     if(original===p.backup&&source&&await missing(p.stockStash))throw Error('Stock profile archive collision');
-    let journal={...saved,phase:'rollback-prepared'};await save(c,journal);
+    let journal={...saved,phase:'rollback-prepared',rollbackPatch:pending.rollbackPatch};await save(c,journal);
     await applyMoves(c,pending);
     if(original===p.backup){
       if(source)await move(c,c.source,p.stockStash);
