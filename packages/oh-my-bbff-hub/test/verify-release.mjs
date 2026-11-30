@@ -6,8 +6,9 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 const pkg=fileURLToPath(new URL('../',import.meta.url));
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-service/',import.meta.url));
-const root=mkdtempSync(join(realpathSync(artifact),'release-')), temp=join(root,'tmp'), home=join(root,'home-never-created'), install=join(root,'prefix');
+const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/pairing/',import.meta.url));
+mkdirSync(artifact,{recursive:true});
+const root=mkdtempSync(join(realpathSync(artifact),'release-verify-')), temp=join(root,'tmp'), home=join(root,'home-never-created'), install=join(root,'prefix');
 for(const d of [temp,install])mkdirSync(d);
 const env={...process.env,DSH_HOME:home,TEMP:temp,TMP:temp,TMPDIR:temp,npm_config_cache:join(root,'npm-cache'),npm_config_store_dir:join(root,'store')};
 for(const name of Object.keys(env))if(/API_KEY|AUTH_TOKEN|ACCESS_TOKEN/i.test(name))delete env[name];
@@ -33,10 +34,14 @@ for(let offset=0;offset+512<=bytes.length;){
   offset+=512+Math.ceil(size/512)*512;
 }
 function list(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(x=>x.isDirectory()?list(join(dir,x.name)):[join(dir,x.name)]);}
-const exp=['package.json',...trustedManifest.files.flatMap(rule=>rule.endsWith('/')?list(join(pkg,rule)).map(p=>relative(pkg,p).split(sep).join('/')):[rule])].sort();
+const excluded=new Set(trustedManifest.files.filter(rule=>rule.startsWith('!')).map(rule=>rule.slice(1)));
+const exp=['package.json',...trustedManifest.files.filter(rule=>!rule.startsWith('!')).flatMap(rule=>rule.endsWith('/')?list(join(pkg,rule)).map(p=>relative(pkg,p).split(sep).join('/')):[rule]).filter(name=>!excluded.has(name))].sort();
 assert.deepEqual([...seen.keys()].sort(),exp);
-for(const name of ['bin/oh-my-bbff-hub.mjs','lib/no-console-window.cjs','lib/windows-identity.ps1','scripts/service.ps1','scripts/service.sh','scripts/run-hidden.vbs','web/index.html','THIRD_PARTY_NOTICES.md','LICENSE'])assert.ok(seen.has(name),name);
-assert.equal(trustedManifest.dependencies,undefined);assert.equal(trustedManifest.dsh,undefined);
+for(const name of ['bin/oh-my-bbff-hub.mjs','lib/no-console-window.cjs','lib/windows-identity.ps1','scripts/service.ps1','scripts/service.sh','scripts/run-hidden.vbs','web/index.html','web/gate-pair.html','web/device-pair.html','THIRD_PARTY_NOTICES.md','LICENSE'])assert.ok(seen.has(name),name);
+assert.match(readFileSync(join(pkg,'web/gate-pair.html'),'utf8'),/\{\{PAIR_URL\}\}/);
+assert.match(readFileSync(join(pkg,'web/device-pair.html'),'utf8'),/\{\{PAIR_ACTION\}\}/);
+assert.match(readFileSync(join(pkg,'web/device-pair.html'),'utf8'),/\{\{ERROR\}\}/);
+assert.equal(trustedManifest.dependencies,undefined);assert.equal(trustedManifest.dsh?.bundle?.patch,'./cordis.patch.yml');
 call(process.execPath,[npm,'install','--prefix',install,'--ignore-scripts','--offline','--no-audit','--no-fund','--no-package-lock',tgz]);
 const installed=join(install,'node_modules','oh-my-bbff-hub');
 const js=[...seen.keys()].filter(f=>/\.(?:cjs|mjs|js)$/.test(f));
