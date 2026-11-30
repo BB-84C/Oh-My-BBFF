@@ -45,9 +45,19 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 - `hubPort`: loopback onboarding port. Defaults to `3079`.
 - `gatePort`: loopback browser gate. Defaults to `3080`, the stock DSH Web port, so existing bookmarks still work after setup. Use `"auto"` to allocate a free port, or set a different fixed port.
 - `heapMiB`: optional Node heap limit. Omit to use Node defaults.
+- `setupTimeoutSeconds`: how long setup waits for DSH to be ready, from 5 to 1800 seconds (default `90`). A verified DSH that is still booting stays running after this deadline. Check `dsh bbff-hub status` or `dsh bbff-hub open`.
 - `overlayFiles`: ordered DSH `--patch` files applied after the profile. The Hub does not edit them.
 
-The Hub reads the service settings captured by setup, not changes made later to the input file. Uninstall and run setup again to change the configuration.
+The Hub reads the service settings captured by setup, not changes made later to the input file. A verified uninstall releases the old ports and profile binding. You can then change the configuration and run setup again.
+
+The scheduled service uses the current Windows user's Task Scheduler logon environment. It does not copy variables set only in the shell that ran setup. In particular, the old mobile launcher supplied `DSH_MOBILE_INSTANCE`, `DSH_MOBILE_TOKEN`, `DSH_MOBILE_GATEWAY_PORT`, and, when available, `DSH_MOBILE_PICKER_UI`. Hub does not generate these values or perform a special `DEEPSEEK_API_KEY` registry lookup. Manage required provider and MCP credentials through your normal DSH credential configuration or your Windows user environment. The managed process starts in `$DSH_HOME/hub/runtime/<profile>` rather than inheriting the shell's working directory. The DSH workspace selected in the UI is separate from this process working directory.
+
+## Recovery when status or uninstall refuses
+
+1. Do not start DSH another way until `dsh bbff-hub status` confirms `installed:false`. Look at `lastStartupError`, or read `$DSH_HOME/hub/logs/hub.log` if status itself failed.
+2. Inspect `$DSH_HOME/profiles/bbff-hub/hub-registration.json` for the exact per-home `taskName`. The task name starts `Oh-My-BBFF-Hub-`. Before any manual recovery, compare the task's action and registration against the saved home. Disable only that verified task so it cannot restart the Hub. Never stop processes by name.
+3. Compare `instances.<profile>.process` in `$DSH_HOME/hub/state.json` and `id` in `$DSH_HOME/hub/run/windows-service.json` with current Windows process metadata. `Get-CimInstance Win32_Process -Filter 'ProcessId=<saved PID>'` shows creation time, command line, and executable for that exact PID. If a process exists but the birth or another identity field does not match, do not signal it. If the Hub cannot verify a live child or descendant, inspect the reported PID before proceeding.
+4. Prefer retrying `dsh bbff-hub uninstall`. Only after confirming the task is absent, both saved processes are gone, and all Hub and child ports are free, archive stale Hub runtime receipts if they still block setup: `hub/state.json`, `hub/run/windows-service.json`, and `profiles/bbff-hub/hub-registration.json`. Leave `hub.config.json`, overlays, DSH profiles, and sessions untouched.
 
 ## Optional remote access
 

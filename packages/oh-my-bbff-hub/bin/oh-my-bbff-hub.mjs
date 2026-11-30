@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {serveHub,createOpenUrl,readSettings} from '../lib/hub.mjs';
 import {redactLog} from '../lib/launch.mjs';
 import {resolveDshHome} from '../lib/hub-paths.js';
-import {controlService} from '../lib/service.mjs';
+import {controlService,recordServiceError} from '../lib/service.mjs';
 import {readFile} from 'node:fs/promises';
 import {tailscalePlan} from '../lib/remote/transports.mjs';
 import {managedCommand,readManagement,managementPath} from '../lib/managed.mjs';
@@ -24,7 +24,11 @@ export async function main(argv=process.argv.slice(2),{carrier=false}={}){
     else if(command==='remote'&&args.length<=1)parsed={action:args[0]};
     else if(command==='pair'||args.length)throw Error('Invalid command arguments');
     const output=await managedCommand(command,parsed);
-    if(command==='setup'){console.log(`Hub is ready and managing DSH profile ${output.profile}. Open the complete one-time sign-in link (expires in 60 seconds):\n${output.url}`);}
+    if(command==='setup'){
+      if(output.starting)console.log(`Hub is running; DSH profile ${output.profile} is still starting. Run dsh bbff-hub status or dsh bbff-hub open.\n${output.warning}`);
+      else console.log(`Hub is ready and managing DSH profile ${output.profile}.`);
+      console.log(`Open the complete one-time sign-in link (expires in 60 seconds):\n${output.url}`);
+    }
     else console.log(typeof output==='string'?output:JSON.stringify(output,null,2));
     return;
   }
@@ -56,4 +60,9 @@ export async function main(argv=process.argv.slice(2),{carrier=false}={}){
   process.once('SIGINT',()=>void hub.close());process.once('SIGTERM',()=>void hub.close());
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main().catch(e=>{console.error(redactLog(e.message));process.exitCode=1;});
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main().catch(async e=>{
+  if(process.argv[2]==='serve'&&process.argv.includes('--service-id')){
+    try{await recordServiceError(resolveDshHome(),e);}catch{}
+  }
+  console.error(redactLog(e.message));process.exitCode=1;
+});

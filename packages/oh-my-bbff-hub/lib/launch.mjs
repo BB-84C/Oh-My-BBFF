@@ -60,17 +60,32 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
   const childEnv={...env,DSH_HOME:paths.home};
-  async function unverified(list,except){
-    for(const x of list.processes){
-      if(x.ownerId&&x.ownerId!==list.ownerId)continue;
-      if(except?.(x))continue;
-      if(!await peer?.(x))return true;
+  async function unverified(list,owned){
+    const parents=new Map((list.parents??[]).map(x=>[x.pid,x]));
+    function descendant(candidate){
+      if(!owned||!candidate.creationKey)return false;
+      let id=candidate.pid,born=candidate.creationKey;
+      const visited=new Set();
+      while(!visited.has(id)){
+        visited.add(id);const p=parents.get(id);
+        if(!p?.creationKey||p.creationKey!==born)return false;
+        if(p.parentPid===owned.pid)return born>=owned.creationKey;
+        id=p.parentPid;const parent=parents.get(id);
+        if(!parent?.creationKey||parent.creationKey>born)return false;
+        born=parent.creationKey;
+      }
+      return false;
     }
-    return false;
+    const unknown=[];
+    for(const x of list.processes){
+      if(x.ownerId&&x.ownerId!==list.ownerId||sameIdentity(owned,x)||descendant(x)||await peer?.(x))continue;
+      unknown.push(x);
+    }
+    return unknown;
   }
   const occupied=async()=>{
     const list=await adapter.inventory();
-    if(await unverified(list))throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
+    if((await unverified(list)).length)throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
     return list;
   };
   async function receipt(row){
@@ -111,16 +126,23 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const spec=await receipt(row);lastLog=spec.generation;
       const list=await adapter.inventory();
       if(!list.sessionId)return conflict('Not in an interactive login session');
+      const report=async identity=>({state:'owned',identity,competingPids:(await unverified(list,identity)).map(x=>x.pid)});
       if(row.process){const observed=await adapter.inspect(row.process.pid);
-        if(observed){return sameIdentity(row.process,observed)&&observed.ownerId===list.ownerId&&observed.sessionId===list.sessionId&&matchesSpec(observed,spec)?{state:'owned',identity:observed}:conflict('Saved PID now belongs to a different process or login session');}}
+        if(observed){
+          if(!/^\d+$/.test(observed.creationKey??''))return conflict('Saved process birth could not be verified');
+          if(observed.creationKey===row.process.creationKey){
+            if(sameIdentity(row.process,observed)&&observed.ownerId===list.ownerId&&observed.sessionId===list.sessionId&&matchesSpec(observed,spec))return report(observed);
+            return conflict('Saved process has the same birth but its identity or login session changed');
+          }
+        }}
       const ours=list.processes.filter(x=>matchesSpec(x,spec));
-      if(ours.length===1&&!row.process&&ours[0].ownerId===list.ownerId&&ours[0].sessionId===list.sessionId){
+      if(ours.length===1&&!row.process&&ours[0].ownerId===list.ownerId&&ours[0].sessionId===list.sessionId&&/^\d+$/.test(ours[0].creationKey??'')){
         const createdMs=Number((BigInt(ours[0].creationKey)-621355968000000000n)/10000n);
-        if(createdMs>=Date.parse(row.launch.preparedAtUtc)-1000)return {state:'owned',identity:ours[0]};
+        if(createdMs>=Date.parse(row.launch.preparedAtUtc)-1000)return report(ours[0]);
       }
-      // For Stop, prove that this generation is gone; a different DSH is never
-      // signalled, and still blocks any later Start in preflight.
-      if(ours.length||row.desired==='running'&&await unverified(list))return conflict('Unverified DSH remains; no replacement started');
+      // A proven exited generation is cleared. Preflight still rejects foreign
+      // writers before any replacement can be started.
+      if(ours.length)return conflict('Unverified process still matches the saved launch');
       return {state:'gone'};
     },
     terminate:expected=>adapter.terminate(expected),

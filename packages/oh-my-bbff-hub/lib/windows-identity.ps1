@@ -4,7 +4,7 @@ $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $own=$identity.User.Value
 function Row($p){
   $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid
-  [ordered]@{pid=[int]$p.ProcessId; creationKey=$p.CreationDate.ToUniversalTime().Ticks.ToString(); executable=$p.ExecutablePath; commandLine=$p.CommandLine; sessionId=[int]$p.SessionId; ownerId=$owner.Sid; rss=[double]$p.WorkingSetSize}
+  [ordered]@{pid=[int]$p.ProcessId; creationKey=$p.CreationDate.ToUniversalTime().Ticks.ToString(); executable=$p.ExecutablePath; commandLine=$p.CommandLine; sessionId=[int]$p.SessionId; ownerId=$owner.Sid; parentPid=[int]$p.ParentProcessId; rss=[double]$p.WorkingSetSize}
 }
 function ProcessRow([int]$n){Get-CimInstance Win32_Process -Filter "ProcessId=$n"}
 function Packed { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Payload)) }
@@ -26,17 +26,21 @@ if($Action -eq 'private') {
 }
 if($Action -eq 'listener'){
   if($ProcessId -lt 1 -or $ProcessId -gt 65535){throw 'Invalid port'}
-  $rows=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $ProcessId)
-  if($rows.Count -gt 1){throw 'Ambiguous loopback port ownership'}
-  if($rows.Count -eq 1){[int]$rows[0].OwningProcess}else{'null'}
+  $rows=@(Get-NetTCPConnection -ErrorAction Stop | Where-Object {$_.State -eq 'Listen' -and $_.LocalPort -eq $ProcessId -and $_.LocalAddress -in @('127.0.0.1','0.0.0.0','::1','::')} | Select-Object -ExpandProperty OwningProcess -Unique)
+  if($rows.Count -gt 1){throw 'Ambiguous port ownership'}
+  if($rows.Count -eq 1){[int]$rows[0]}else{'null'}
   return
 }
 if($ProcessId -lt 1){throw 'Invalid PID'}
 if($Action -eq 'inventory'){
   $caller=ProcessRow $ProcessId
   if(!$caller -or $caller.SessionId -eq 0){throw 'An interactive session is required'}
-  $items=@(Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='dsh.exe'" | Where-Object {$_.ProcessId -ne $ProcessId -and $_.CommandLine -notmatch '^[^\r\n]*?\s+"?[^"\r\n]*[\\/]dsh-subprocess-local[\\/][^"\r\n]*[\\/]runner\b' -and (($_.Name -ieq 'dsh.exe' -and $_.CommandLine -match '--port|\bweb\b') -or $_.CommandLine -match '([\\/]bin\.js["\s]|@deepseek-ai[\\/]dsh)') } | ForEach-Object {try{Row $_}catch{[ordered]@{pid=[int]$_.ProcessId;sessionId=[int]$_.SessionId}}})
-  [ordered]@{ownerId=$own;sessionId=[int]$caller.SessionId;processes=$items}|ConvertTo-Json -Depth 5 -Compress;return
+  $snapshot=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,SessionId,CommandLine,ExecutablePath,WorkingSetSize)
+  $nodes=@($snapshot|Where-Object {$_.ProcessId -ne $ProcessId -and $_.Name -in @('node.exe','dsh.exe')})
+  $uninspected=@($nodes|Where-Object {!$_.CommandLine -and $_.SessionId -ne 0}|ForEach-Object {[int]$_.ProcessId})
+  $items=@($nodes | Where-Object {$_.CommandLine -and $_.CommandLine -notmatch '^[^\r\n]*?\s+"?[^"\r\n]*[\\/]dsh-subprocess-local[\\/][^"\r\n]*[\\/]runner\b' -and (($_.Name -ieq 'dsh.exe' -and $_.CommandLine -match '--port|\bweb\b') -or $_.CommandLine -match '([\\/]bin\.js(["\s]|$)|@deepseek-ai[\\/]dsh)') } | ForEach-Object {try{Row $_}catch{[ordered]@{pid=[int]$_.ProcessId;sessionId=[int]$_.SessionId}}})
+  $parents=@($snapshot|Where-Object {$_.CreationDate}|ForEach-Object {@{pid=[int]$_.ProcessId;parentPid=[int]$_.ParentProcessId;creationKey=$_.CreationDate.ToUniversalTime().Ticks.ToString()}})
+  [ordered]@{ownerId=$own;sessionId=[int]$caller.SessionId;processes=$items;parents=$parents;uninspectablePids=$uninspected}|ConvertTo-Json -Depth 5 -Compress;return
 }
 $p=ProcessRow $ProcessId
 if(!$p){'null';return}
@@ -67,9 +71,31 @@ public static class BbffHubProcessHandle {
       if (!GetProcessTimes(h,out t,out e,out k,out u)) return false;
       // WMI timestamps have microsecond precision. Compare the same microsecond.
       if ((t+504911232000000000L)/10 != expectedDotNetTicks/10) return false;
-      return TerminateProcess(h,1) && WaitForSingleObject(h,3500)==0;
+      return TerminateProcess(h,1) && WaitForSingleObject(h,20000)==0;
     }
   }
 }
 '@
-if([BbffHubProcessHandle]::Stop($ProcessId,[long]::Parse($current.creationKey))){'true'}else{'false'}
+# Capture exact descendant identities while the attested root still owns its PID.
+$tree=@(Get-CimInstance Win32_Process -Filter "SessionId=$($current.sessionId)")
+$frontier=[Collections.Generic.Queue[object]]::new();$frontier.Enqueue($current)
+$children=[Collections.Generic.List[object]]::new()
+$seen=[Collections.Generic.HashSet[int]]::new();[void]$seen.Add($ProcessId)
+while($frontier.Count){
+  $parent=$frontier.Dequeue()
+  foreach($raw in $tree){
+    if($raw.ParentProcessId -ne $parent.pid -or !$raw.CreationDate -or $raw.CreationDate.ToUniversalTime().Ticks -lt [long]$parent.creationKey -or !$seen.Add([int]$raw.ProcessId)){continue}
+    try{$child=Row $raw}catch{if(ProcessRow $raw.ProcessId){throw 'Could not attest descendant before stop'};continue}
+    if($child.ownerId -ne $own -or $child.sessionId -ne $current.sessionId){continue}
+    $children.Add($child);$frontier.Enqueue($child)
+  }
+}
+if(![BbffHubProcessHandle]::Stop($ProcessId,[long]::Parse($current.creationKey))){'false';return}
+foreach($child in $children){
+  $fresh=ProcessRow $child.pid
+  if(!$fresh -or $fresh.CreationDate.ToUniversalTime().Ticks.ToString() -cne $child.creationKey){continue}
+  try{$fresh=Row $fresh}catch{if(ProcessRow $child.pid){throw 'Could not re-attest descendant during stop'};continue}
+  foreach($field in @('pid','creationKey','executable','commandLine','sessionId','ownerId')){if($fresh[$field] -cne $child[$field]){throw 'Descendant PID identity changed'}}
+  if(![BbffHubProcessHandle]::Stop($child.pid,[long]::Parse($child.creationKey)) -and (ProcessRow $child.pid)){throw 'Could not stop an attested descendant'}
+}
+' true '.Trim()

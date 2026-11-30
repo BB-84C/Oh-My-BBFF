@@ -3,13 +3,13 @@ import {zeroRetry} from './state.mjs';
 
 export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=Date.now,memoryLimit=0,startupMs=45_000,stableMs=60_000}={}) {
   const row=()=>store.snapshot().instances[profile];
-  let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false;
+  let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false, verificationFailures=0, competingPids=[], competitorSamples=0;
   const iso=n=>new Date(n).toISOString();
   const update=fn=>store.update(fn,profile);
-  const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;};
+  const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;verificationFailures=0;competingPids=[];competitorSamples=0;};
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const conflict=message=>{status='CONFLICT';lastError=message;};
-  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??r.lastFailure,operation:pending??r.operation};}
+  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation};}
   async function fail(msg){
     await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
     resetObservations();status=row().retry.latched?'FAILED':'BACKOFF';lastError=msg;
@@ -30,7 +30,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     }
   });
   async function reconcile(r){
-    try{return await ops.reconcile(r);}catch(e){return {state:'conflict',reason:e.message};}
+    try{return await ops.reconcile(r);}catch(e){return {state:'unknown',reason:e.message};}
   }
   async function stopGeneration(kind){
     const r=row();
@@ -38,7 +38,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     status='STOPPING';lastError=null;
     if(r.launch){
       const result=await reconcile(r);
-      if(result.state==='conflict'){conflict(result.reason??'Cannot verify DSH ownership');return false;}
+      if(!['gone','owned'].includes(result.state)){conflict(result.reason??'Cannot verify DSH ownership');return false;}
       if(result.state==='owned'){
         try{await ops.terminate(result.identity);if((await reconcile(row())).state!=='gone')throw Error('STOP_UNVERIFIED: DSH identity has not disappeared');}
         catch(e){conflict(e.message);return false;}
@@ -52,7 +52,13 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     if(r.operation && status!=='CONFLICT'){await stopGeneration(r.operation.kind);return;}
     if(r.operation)return; // failed stop: manual retry only
     const found=await reconcile(r);
+    if(found.state==='unknown'){
+      if(++verificationFailures>=3||status!=='READY')conflict(found.reason??'Cannot verify DSH ownership');
+      return;
+    }
+    verificationFailures=0;
     if(found.state==='conflict'){conflict(found.reason??'Cannot verify DSH ownership');return;}
+    if(found.competingPids?.length){if(++competitorSamples>=2)competingPids=found.competingPids;}else{competitorSamples=0;competingPids=[];}
     if(found.state==='gone'){if(r.desired==='running')await fail('DSH generation exited before or during service');else{await update(clear);status='STOPPED';}return;}
     if(!r.process){await update(x=>{x.process=found.identity;});r=row();}
     if(r.desired==='stopped'){await stopGeneration('stop');return;}

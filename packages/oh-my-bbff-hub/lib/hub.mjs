@@ -87,15 +87,14 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(servePlan)addRoutes(servePlan.hub,{...servePlan.web,scheme:'https',origin:`https://${servePlan.web.authority}`});
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
     ops=createLaunchOps({paths,hubPort:port,adapter,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
-    const watched={...ops,async terminate(identity){gate?.dropOld(null);return ops.terminate(identity);}};
-    supervisor=makeSupervisor({store,ops:watched,profile,memoryLimit:options.memoryLimit});
+    supervisor=makeSupervisor({store,ops,profile,memoryLimit:options.memoryLimit});
     if(serviceId){
       const id=await adapter.inspect(process.pid);
       if(!id||id.pid!==process.pid||!id.creationKey||!id.sessionId||!id.ownerId||!id.commandLine||!id.executable)throw Error('Cannot attest Hub service process');
       await writeFileAtomic(serviceReceipt(paths),JSON.stringify({serviceId,port,id})+'\n');
     }
     if(registered)tunnels=startRelayRoutes(relay,registered,{hub:port,web:gatePort},(p,on)=>relayState.set(p,on));
-    const tick=()=>supervisor.tick().then(()=>gate?.dropOld(ready()?.launch.generation)).catch(onError);
+    const tick=()=>supervisor.tick().then(()=>gate?.dropOld(store.snapshot().instances[profile].launch?.generation??null)).catch(onError);
     timer=setInterval(tick,5000);timer.unref();void tick();
     return {port,paths,supervisor,close,servePlan,relayRoutes:registered,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}
