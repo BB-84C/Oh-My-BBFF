@@ -11,6 +11,7 @@ import { createMemorySessionBudget } from './lib/session-budget.js'
 import { createSessionReadCache } from './lib/session-reads.js'
 import { dreamingPaths } from './lib/dreaming/state.js'
 import { createResidentRuntime } from './lib/resident-runtime.js'
+import { ResidentWriterHeldError } from './lib/dreaming/resident.js'
 
 export const name = PACKAGE_NAME + '-worker'
 export const inject = ['webServer', 'tools', 'sessionPersistence']
@@ -42,7 +43,9 @@ export function apply(ctx, config = {}) {
     try {
       if (req.method === 'GET') {
         const schedule = await resident.scheduleView(), state = resident.kernel.readState().state, value = settings()
-        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, health:{ code:state.stateUnavailable?'state-unavailable':schedule.error?'schedule-unavailable':null } })
+        const heldAt = resident.writerHeldAt()
+        const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : { code:schedule.error ? 'schedule-unavailable' : null }
+        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, health })
       }
       if (req.method !== 'POST') return respond(405, { ok:false, code:'method-not-allowed' })
       const chunks=[];let total=0
@@ -53,8 +56,13 @@ export function apply(ctx, config = {}) {
       if (body.confirm !== true) return respond(400, { ok:false, code:'confirmation-required' })
       if (body.action === 'wake') {
         if (Object.keys(body).some(key => !['action','confirm'].includes(key))) return respond(400,{ok:false,code:'invalid-request'})
-        const result = await resident.wake()
-        return respond(result.ran ? 202 : 409, {ok:result.ran,code:result.reason})
+        try {
+          const result = await resident.wake()
+          return respond(result.ran ? 202 : 409, {ok:result.ran,code:result.reason})
+        } catch (error) {
+          if (error instanceof ResidentWriterHeldError) return respond(409, {ok:false,code:'writer-held'})
+          throw error
+        }
       }
       if (body.action === 'configure') {
         // The worker is the only operator path which can apply Resident schedule/model settings.

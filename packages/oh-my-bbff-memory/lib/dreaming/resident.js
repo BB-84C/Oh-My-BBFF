@@ -15,6 +15,9 @@ import { byteLength, truncateUtf8 } from '../text.js'
 import { readAgentService, traceAgentService } from '../scoped-services.js'
 import { contextPressureFacts, nativeToolSource, projectionKey, promptSectionConvention, sessionEventFacts, sessionHeaderFacts } from '../dsh-adapter.js'
 export const RESIDENT_PRESET = 'oh-my-bbff-memory-dreaming'
+export class ResidentWriterHeldError extends Error {
+  constructor(cause) { super('Resident session writer is already held.', { cause });this.name = 'ResidentWriterHeldError' }
+}
 export const SOURCE_KIND = DEFAULT_DATA.contract.sourceKind
 const defaultVariables = { intervalHours: DEFAULT_DATA.fields.wakeIntervalHours.default }
 export const WAKE_CONTRACT = renderPrompt(PROMPT_DEFAULTS.wakeContract, defaultVariables)
@@ -209,9 +212,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       }
     }))
   }
+  let writerHeldAt = null
   async function ensureSession() {
     if (sessionPromise) return sessionPromise
-    const pending = openSession();sessionPromise = pending
+    const pending = openSession().then(result => { writerHeldAt = null;return result });sessionPromise = pending
     try { return await pending } finally { if (sessionPromise === pending) sessionPromise = null }
   }
   async function ensurePreset() {
@@ -250,7 +254,18 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     const closing = handle;let existing = rotationPending ? null : liveAgent(), temporary = null
     if (!existing && !rotationPending && state.residentSessionId) {
       // Resume only to recover the owner's durable route and saved preset, never a shared default.
-      temporary = await agents.resume({ resumeSessionId: state.residentSessionId, agentOptions: {}, setup: async (agentCtx, agent) => { const saved = presets.presetForSession(agent.session);if (!saved) throw new Error('Historical Resident has no verifiable saved preset.');await presets.mount(agentCtx, saved) } })
+      try {
+        temporary = await agents.resume({ resumeSessionId: state.residentSessionId, agentOptions: {}, setup: async (agentCtx, agent) => { const saved = presets.presetForSession(agent.session);if (!saved) throw new Error('Historical Resident has no verifiable saved preset.');await presets.mount(agentCtx, saved) } })
+      } catch (error) {
+        // Factory resume bypasses the Web controller's normalization. Only the
+        // native ownership error on this exact cold-resume path becomes a health outcome.
+        if (worker && error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
+          writerHeldAt = now()
+          throw new ResidentWriterHeldError(error)
+        }
+        writerHeldAt = null
+        throw error
+      }
       if (disposed) { await temporary.dispose();alive() }
       existing = temporary.agent
     }
@@ -620,7 +635,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       startPromise = running
       try { return await running } finally { if (startPromise === running) startPromise = null }
     },
-    configure, adoptSchedule, tick, wake, residentStatus, toolView, modelView, rotate, rotationView, rotationFacts, sessionPressure, scheduleView: () => schedule.view(), decide: () => kernel.decide().decision, lastResult: () => lastResult,
+    configure, adoptSchedule, tick, wake, residentStatus, toolView, modelView, rotate, rotationView, rotationFacts, sessionPressure, scheduleView: () => schedule.view(), decide: () => kernel.decide().decision, lastResult: () => lastResult, writerHeldAt: () => writerHeldAt,
     exposureFor({ sessionId, cwd } = {}) {
       const id = residentId(), normalize = value => { const path = typeof value === 'string' ? value.replace(/\\/g, '/').replace(/\/+$/, '') : '';return process.platform === 'win32' ? path.toLowerCase() : path }
       if (disposed || !id || sessionId !== id || !normalize(cwd) || normalize(cwd) !== normalize(paths.residentWorkspace)) return null

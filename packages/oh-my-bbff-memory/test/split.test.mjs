@@ -57,8 +57,8 @@ if (process.argv[2] === 'writer') {
     const req = Readable.from([raw ? body : JSON.stringify(body)]);req.url=route.path;req.method='POST';Object.assign(req,properties)
     const res={setHeader(){},end(body){this.data=JSON.parse(body)}};await route.handler(req,res);return res
   }
-  async function get(route, query) {
-    const req = Readable.from([]);req.url=route.path+query;req.method='GET'
+  async function get(route, query, properties = {}) {
+    const req = Readable.from([]);req.url=route.path+query;req.method='GET';Object.assign(req,properties)
     const res={setHeader(){},end(body){this.data=JSON.parse(body)}};await route.handler(req,res);return res
   }
   test('interactive entry cannot start a Resident for an existing persisted task; legacy remains opt-out compatible', async t => {
@@ -130,6 +130,48 @@ if (process.argv[2] === 'writer') {
       assert.equal((await post(route.value,command,fromLoopback)).statusCode,409)
       await assert.rejects(listeners['schedule/resolve-agent']('ordinary',()=>assert.fail('native fallback called')),/foreign session/)
       assert.deepEqual(roles,[])
+    } finally { await dispose() }
+  })
+  test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {
+    const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
+    process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
+    t.after(()=>{ for(const [key,value] of [['DSH_HOME',previousHome],['BBFF_DREAMING_CONTROL_TOKEN',oldToken]]) { if(value===undefined) delete process.env[key];else process.env[key]=value } })
+    const native=createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))
+    const { SessionAlreadyOwnedError }=await import(pathToFileURL(native.resolve('@deepseek-ai/dsh-session-persistence')).href)
+    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), listeners={}, route={}, resumed=[]
+    const id='fixture-resident', task={id:'fixture-task',status:'paused',scheduledAt:null}, stored=JSON.stringify({residentSessionId:id,scheduleTaskId:task.id})
+    mkdirSync(paths.dreamingRoot,{recursive:true});writeFileSync(paths.statePath,stored)
+    let spawned=0, mode='held'
+    const schedule={view:async()=>task,create:async()=>assert.fail('must not create another schedule'),edit:async()=>assert.fail('must not edit the schedule'),async run(){
+      if(mode==='acknowledge') return task
+      await listeners['schedule/resolve-agent'](id,()=>assert.fail('must not use native fallback'))
+    }}
+    const agents={get:()=>undefined,list:()=>[],create(){spawned++;throw new Error('must not create replacement')},async resume({resumeSessionId}){
+      resumed.push(resumeSessionId)
+      if(mode==='held') throw new SessionAlreadyOwnedError('private native diagnostic, ' + home)
+      throw new Error('private unrelated failure')
+    }}
+    const services={schedule,agents,sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){route.value=row;return()=>{}}},agentPresets:{register(){return()=>{}},mount(){},presetForSession(){}}}
+    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){listeners[key]=fn;return()=>{delete listeners[key]}}}
+    const dispose=entry.apply(ctx,{dreamAutoWake:false})
+    try {
+      const request={action:'wake',confirm:true}, local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+      const since=Date.now(), blocked=await post(route.value,request,local)
+      assert.equal(blocked.statusCode,409)
+      assert.deepEqual(blocked.data,{ok:false,code:'writer-held'})
+      const status=await get(route.value,'',local)
+      assert.equal(status.data.residentSessionId,id);assert.equal(status.data.health.code,'writer-held')
+      assert.ok(Number.isSafeInteger(status.data.health.at) && status.data.health.at >= since && status.data.health.at <= Date.now())
+      assert.equal(JSON.stringify(status.data).includes(home),false)
+      assert.equal(JSON.stringify(status.data).includes('private native diagnostic'),false)
+      mode='unrelated'
+      const failed=await post(route.value,request,local)
+      assert.equal(failed.statusCode,503);assert.deepEqual(failed.data,{ok:false,code:'worker-operation-failed'})
+      mode='acknowledge'
+      const admitted=await post(route.value,request,local)
+      assert.equal(admitted.statusCode,202);assert.deepEqual(admitted.data,{ok:true,code:'native-schedule-run'})
+      assert.ok(resumed.length >= 2 && resumed.every(value=>value===id));assert.equal(spawned,0)
+      assert.equal(readFileSync(paths.statePath,'utf8'),stored)
     } finally { await dispose() }
   })
   test('native JSONL façades allow shared corpus reads but reject foreign write open before the real backend', async t => {
