@@ -11,7 +11,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,tailscale,published,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -67,21 +67,33 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
         send(res,202,{status:'draining'});void drain().catch(onError);return;
       }
-      if(method==='POST'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/open'){
-        const launch=await openInstance?.();if(!launch)return send(res,409,{code:'NOT_READY'});
+      const extended=multi(), viewer={local,deviceId:device?.id??null,authority:route.authority,session};
+      if(extended&&method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,...await extended.instances(viewer)});
+      if(extended){
+        const answer=await extended.call({method,path,u,viewer,body:async()=>{
+          if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
+          try{const x=await readBody(req);return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
+        }});
+        if(answer)return send(res,...answer);
+      }
+      const open=method==='POST'&&path.match(/^\/api\/v1\/instances\/([\w.-]{1,64})\/open$/);
+      if(open&&(extended||open[1]===profile())){
+        const target=open[1], launch=extended?await extended.open(viewer,target):await openInstance?.();
+        if(!launch?.generation)return send(res,launch?.code==='NOT_FOUND'?404:409,{code:launch?.code??'NOT_READY'});
         const id=randomUUID(), expire=Date.now()+15000;
         for(const [key,t] of tickets)if(t.expire<=Date.now())tickets.delete(key);
         if(tickets.size>=64)return send(res,429,{code:'TOO_MANY_LINKS'});
-        tickets.set(id,{binding:binding(session),expire,generation:launch.generation});
+        tickets.set(id,{binding:binding(session),expire,generation:launch.generation,target,authority:route.authority});
         return send(res,201,{url:`/api/v1/launch/${id}`});
       }
       if(method==='GET'&&path.startsWith('/api/v1/launch/')){
         const id=path.slice('/api/v1/launch/'.length), t=tickets.get(id);
-        if(!t||t.expire<=Date.now()||t.binding!==binding(session))return send(res,401,{code:'INVALID_LAUNCH'});
+        if(!t||t.expire<=Date.now()||t.authority!==route.authority||t.binding!==binding(session))return send(res,401,{code:'INVALID_LAUNCH'});
         tickets.delete(id);
-        const launch=await openInstance?.(t.generation,route.authority,req.headers.cookie);
-        return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
+        const launch=extended?await extended.open(viewer,t.target,t.generation,req.headers.cookie):await openInstance?.(t.generation,route.authority,req.headers.cookie);
+        return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:launch?.code??'NOT_READY'});
       }
+      if(extended)return send(res,404,{code:'NOT_FOUND'});
       if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[ctl.view()]});
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);

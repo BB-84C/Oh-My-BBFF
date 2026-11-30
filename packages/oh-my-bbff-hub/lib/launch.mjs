@@ -26,7 +26,7 @@ export function buildArgv({shim,entry,overlay,overlayFiles=[],port,heapMiB,autho
   if(heapMiB!==undefined&&(!Number.isInteger(heapMiB)||heapMiB<128))throw Error('Invalid DSH heap limit');
   if(!isHubProfile(profile))throw Error('Invalid DSH profile');
   for(const auth of authorities)if(!/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(auth))throw Error('Invalid trusted authority');
-  return ['--require',shim,...(heapMiB?[`--max-old-space-size=${heapMiB}`]:[]),entry,'--profile',profile,'--patch',overlay,...overlayFiles.flatMap(p=>['--patch',p]),'--host','127.0.0.1','--port',String(port),'--no-open',...(authorities.length?['--trusted-host',...authorities]:[])];
+  return ['--require',shim,...(heapMiB?[`--max-old-space-size=${heapMiB}`]:[]),entry,'--profile',profile,...(overlay?['--patch',overlay]:[]),...overlayFiles.flatMap(p=>['--patch',p]),'--host','127.0.0.1','--port',String(port),'--no-open',...(authorities.length?['--trusted-host',...authorities]:[])];
 }
 function argvOf(line){return [...(line??'').matchAll(/"([^"]*)"|([^\s"]+)/g)].map(x=>x[1]??x[2]);}
 export function matchesSpec(record,spec){
@@ -49,13 +49,13 @@ async function freePort(exclude){
     await new Promise((res,rej)=>s.close(e=>e?rej(e):res()));if(!exclude.includes(n))return n;
   }throw Error('No backend port available');
 }
-async function entryPath(input){
+export async function entryPath(input){
   if(input){const p=resolve(input);return realpath(/\.m?js$/i.test(p)?p:join(dirname(p),'node_modules','@deepseek-ai','dsh','lib','bin.js'));}
   const {stdout}=await exec('where.exe',['dsh'],{windowsHide:true,timeout:4000});
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[]}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false}){
   let resolved, lastLog=null, cachedToken=null, canaryCookie=null;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
@@ -103,12 +103,18 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
       return own;
     },
+    async attestPeer(row,candidate){
+      // A matching PID is not enough: verify the saved birth, owner/session,
+      // actual executable/argv, and immutable launch receipt for this profile.
+      if(!row?.launch||!sameIdentity(row.process,candidate))return false;
+      try{return matchesSpec(candidate,await receipt(row))&&await adapter.listener(row.backendPort)===candidate.pid;}catch{return false;}
+    },
     async prepare(generation,row){
-      const port=await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
+      const port=stablePort&&row.backendPort!==null?row.backendPort:await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
+      if(stablePort&&await adapter.listener(port)!==null)throw Error('Assigned backend port is not available');
       const files=paths.generation(generation);
-      const overlay='[]\n';
-      const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:files.overlay,port,heapMiB,authorities,profile,overlayFiles})};
-      await writeFile(files.overlay,overlay,{mode:0o600,flag:'wx'});
+      const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:stock?null:files.overlay,port,heapMiB,authorities,profile,overlayFiles})};
+      if(!stock)await writeFile(files.overlay,'[]\n',{mode:0o600,flag:'wx'});
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;canaryCookie=null;
       return {...spec,digest:digest(spec)};
