@@ -113,7 +113,7 @@ export function createAdmin(ctx, { home, seeds = SEED_ROLES, configStore }) {
     const applyRequestedModels = async () => {
       const staged = await store.stage({op:'patch-role',id,role:{models:tiers}},metadata(args,'save-role'))
       try { return await store.commit(staged.id) }
-      catch (error) { try { store.discard(staged.id) } catch {} throw error }
+      catch (error) { try { await store.discard(staged.id) } catch {} throw error }
     }
     let committed
     try { committed = await applyRequestedModels() }

@@ -1,29 +1,30 @@
-// One-time, non-destructive crew -> team state migration.
-// Existing destinations always win. Keep legacy files intact for rollback; only
-// copy the three documented data files, never scan/copy arbitrary user content.
-import { constants, copyFileSync, existsSync, mkdirSync } from 'node:fs'
+// Locked compatibility seed for installations predating the Crew -> Team rename.
+// Copy only the documented files, preserve the original bytes, and never write an
+// existing destination. Each seed takes exactly the eventual writer's lock.
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { configLockTarget } from './config-store.js'
+import { withFileLockSync } from './storage-atomic.js'
 
 export function migrateLegacyData(home, logger) {
   const source = join(home, 'oh-my-bbff-crew')
   const destination = join(home, 'oh-my-bbff-team')
-  const copied = []
-  const errors = []
+  const copied = [], errors = []
   for (const name of ['bindings.json', 'session-modes.json', 'roles.json']) {
-    const from = join(source, name)
-    const to = join(destination, name)
+    const from = join(source, name), to = join(destination, name)
     if (!existsSync(from) || existsSync(to)) continue
     try {
       mkdirSync(destination, { recursive: true })
-      copyFileSync(from, to, constants.COPYFILE_EXCL)
-      copied.push(name)
-    } catch (error) {
-      if (error && error.code === 'EEXIST') continue
-      errors.push(`${name}: ${String(error && error.message || error)}`)
-    }
+      withFileLockSync(name === 'roles.json' ? configLockTarget(destination) : to, () => {
+        if (existsSync(to)) return
+        const bytes = readFileSync(from), temporary = to + '.' + randomUUID() + '.tmp'
+        try { writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 }); renameSync(temporary, to) }
+        finally { try { unlinkSync(temporary) } catch (error) { if (error.code !== 'ENOENT') throw error } }
+        copied.push(name)
+      })
+    } catch (error) { errors.push(`${name}: ${String(error?.message || error)}`) }
   }
-  if (errors.length) {
-    try { logger?.warn?.(`oh-my-bbff-team migration: ${errors.join('; ')}`) } catch {}
-  }
+  if (errors.length) try { logger?.warn?.(`oh-my-bbff-team migration: ${errors.join('; ')}`) } catch {}
   return { copied, errors }
 }

@@ -1,100 +1,56 @@
-// Oh-My-BBFF Team — durable role bindings.
-//
-// A binding ties one session id to a role and an LLM route:
-//   { sessionId, role, kind: 'oneshot'|'member', route, ownerId, leadId?, name?, createdAt }
-//
-// Bindings are written BEFORE the child exists: bbff_team_dispatch and bbff_team_hire both
-// reserve the native child id, so the `agent/created` hook applies the role and route before
-// the child's first step. The store is persisted so cold resume keeps role + route.
-
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-
+// Durable role bindings. Dispatch/hire writes the reserved id before native
+// child activation so the role and route attach before the child's first step.
 import { DEFAULT_TEAM_SETTINGS } from './team-settings.js'
+import { createSharedJson, jsonObject } from './shared-store.js'
 
-export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTINGS.bindingLimit, isProtected = () => false } = {}) {
-  let loaded = false
-  let loadError = null
-  let bindings = {}
-  let activeFormations = {}
-  let retention = { evicted: 0, blocked: 0, lastEvicted: [] }
-  const pendingAdmissions = new Set()
+export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTINGS.bindingLimit } = {}) {
+  const empty = () => ({ version: 1, bindings: {}, activeFormations: {}, retention: { evicted: 0, blocked: 0, lastEvicted: [] } })
+  const store = createSharedJson(path, { empty, label: 'Role binding storage', decode(value) {
+    if (!jsonObject(value?.bindings) || (value.version !== undefined && value.version !== 1) || (value.activeFormations !== undefined && !jsonObject(value.activeFormations))) throw new Error('Invalid role binding document')
+    for (const [id, binding] of Object.entries(value.bindings)) if (!jsonObject(binding) || binding.sessionId !== id || typeof binding.role !== 'string') throw new Error('Invalid role binding record: ' + id)
+    return { ...empty(), ...value }
+  } })
   const limitOf = () => { const value = getLimit(); return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_TEAM_SETTINGS.bindingLimit }
-
-  function load() {
-    if (loaded) return
-    loaded = true
-    try {
-      if (path && existsSync(path)) {
-        const parsed = JSON.parse(readFileSync(path, 'utf8'))
-        if (!parsed || typeof parsed !== 'object' || !parsed.bindings || typeof parsed.bindings !== 'object' || Array.isArray(parsed.bindings)) throw new Error('Role binding storage has no valid bindings object')
-        for (const [id, value] of Object.entries(parsed.bindings)) if (!value || typeof value !== 'object' || Array.isArray(value) || value.sessionId !== id || typeof value.role !== 'string') throw new Error('Invalid role binding record: ' + id)
-        bindings = parsed.bindings
-        if (parsed?.activeFormations && typeof parsed.activeFormations === 'object' && !Array.isArray(parsed.activeFormations)) activeFormations = parsed.activeFormations
-        if (parsed?.retention && typeof parsed.retention === 'object') retention = { ...retention, ...parsed.retention }
-      }
-    } catch (error) {
-      bindings = {}
-      loadError = String(error?.message || error)
-      retention.lastError = loadError
-    }
-  }
-  function assertReadable() { load(); if (loadError) throw new Error('Role binding storage is unreadable; repair it before changing managed roles: ' + loadError) }
-
-  function persist(strict = false, admitted = new Set()) {
-    assertReadable()
-    const limit = limitOf()
-    const ids = Object.keys(bindings)
-    if (ids.length > limit) {
-      const candidates = ids.filter(id => {
-        if (admitted.has(id) || pendingAdmissions.has(id) || bindings[id]?.kind === 'member') return false
-        try { return !isProtected(id, bindings[id]) } catch { return false }
-      }).sort((a, b) => (bindings[a].createdAt || 0) - (bindings[b].createdAt || 0))
-      const removed = candidates.slice(0, ids.length - limit)
-      const lastEvicted = removed.map(id => ({ sessionId: id, role: bindings[id]?.role || null }))
-      for (const id of removed) delete bindings[id]
-      retention = { ...retention, limit, evicted: (Number(retention.evicted) || 0) + removed.length, blocked: Math.max(0, Object.keys(bindings).length - limit), lastEvicted: removed.length ? lastEvicted : retention.lastEvicted, lastEvictedAt: removed.length ? new Date().toISOString() : retention.lastEvictedAt, at: new Date().toISOString() }
-    } else retention.blocked = 0
-    if (!path) return
-    try {
-      mkdirSync(dirname(path), { recursive: true })
-      const tmp = `${path}.tmp`
-      writeFileSync(tmp, JSON.stringify({ version: 1, bindings, activeFormations, retention }, null, 2), 'utf8')
-      renameSync(tmp, path)
-    } catch (error) { retention.lastError = String(error?.message || error); if (strict) throw error }
-  }
+  const overTarget = value => Math.max(0, Object.keys(value.bindings).length - limitOf())
+  const field = (map, id) => Object.hasOwn(map, id) ? map[id] : null
+  const peek = fn => { try { return fn(store.read()) } catch { return null } }
 
   return {
-    assertReadable,
-    protect(sessionId) { pendingAdmissions.add(sessionId); return () => pendingAdmissions.delete(sessionId) },
-    diagnostics() { load(); return { ...retention, failedLoad: !!loadError, complete: !loadError, loadError, limit: limitOf(), count: loadError ? null : Object.keys(bindings).length, overTarget: loadError ? null : Math.max(0, Object.keys(bindings).length - limitOf()), settingPath: 'settings.bindingLimit' } },
+    assertReadable() { store.read() },
+    diagnostics() {
+      try {
+        const value = store.read(), excess = overTarget(value)
+        // A local registry cannot certify that a cold row is unowned elsewhere.
+        // Keep durable bindings, including one-shot admission reservations.
+        return { ...empty().retention, ...value.retention, blocked: excess, overTarget: excess, complete: true, failedLoad: false, loadError: null, limit: limitOf(), count: Object.keys(value.bindings).length, settingPath: 'settings.bindingLimit' }
+      } catch (error) { return { complete: false, failedLoad: true, loadError: error.message, limit: limitOf(), count: null, overTarget: null, settingPath: 'settings.bindingLimit' } }
+    },
     applyFormation(leadId, formationId, updates) {
-      assertReadable()
-      const before = bindings, previousActive = activeFormations
-      bindings = { ...bindings }
-      activeFormations = { ...activeFormations, [leadId]: formationId }
-      for (const { sessionId, ...binding } of updates) bindings[sessionId] = { ...binding, sessionId, createdAt: binding.createdAt || before[sessionId]?.createdAt || Date.now() }
-      try { persist(true) } catch (error) { bindings = before; activeFormations = previousActive; throw error }
+      return store.transaction(async (value, write) => {
+        value.activeFormations = { ...value.activeFormations, [leadId]: formationId }
+        for (const { sessionId, ...binding } of updates) {
+          const before = field(value.bindings, sessionId)
+          value.bindings = { ...value.bindings, [sessionId]: { ...binding, sessionId, createdAt: binding.createdAt || before?.createdAt || Date.now() } }
+        }
+        await write()
+      })
     },
-    getActiveFormation(leadId) { load(); return activeFormations[leadId] || null },
-    setActiveFormation(leadId, id) { assertReadable(); activeFormations[leadId] = id; persist() },
-    get(sessionId) {
-      load()
-      return bindings[sessionId] || null
-    },
+    getActiveFormation(leadId) { return peek(value => field(value.activeFormations, leadId)) },
+    get(sessionId) { return peek(value => field(value.bindings, sessionId)) },
     set(sessionId, binding) {
-      assertReadable()
-      bindings[sessionId] = { ...binding, sessionId, createdAt: binding.createdAt || Date.now() }
-      persist(false, new Set([sessionId]))
-      return bindings[sessionId]
+      return store.transaction(async (value, write) => {
+        const record = { ...binding, sessionId, createdAt: binding.createdAt || Date.now() }
+        value.bindings = { ...value.bindings, [sessionId]: record }
+        await write()
+        return record
+      })
     },
-    delete(sessionId) {
-      assertReadable()
-      if (bindings[sessionId]) { delete bindings[sessionId]; persist() }
+    delete(sessionId, check = () => {}) {
+      return store.transaction(async (value, write) => {
+        check(field(value.bindings, sessionId))
+        if (Object.hasOwn(value.bindings, sessionId)) { delete value.bindings[sessionId]; await write() }
+      })
     },
-    all() {
-      load()
-      return Object.values(bindings)
-    },
+    all() { return peek(value => Object.values(value.bindings)) || [] },
   }
 }

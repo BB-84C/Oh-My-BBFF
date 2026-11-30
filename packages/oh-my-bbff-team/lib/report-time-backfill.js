@@ -81,14 +81,14 @@ export function createReportTimeBackfill({reports,sessionRoot,logger,sessionRoot
         if(overBudget){issues.push({id,...overBudget});reportRows.push({id,decision:'skipped',reason:overBudget.code,sessionFile:file,sizeBytes:overBudget.sizeBytes,ageMs:overBudget.ageMs});const params=sessionReadSkipParams({sessionId:id,stats:{sizeBytes:overBudget.sizeBytes},ageMs:overBudget.ageMs,limits:{maxSizeMb:overBudget.maxSizeMb,maxAgeDays:overBudget.maxAgeDays}});logger?.warn?.('Team report time backfill skipped '+id+' ('+params.sizeMb+' MB, '+params.ageDays+' days): '+overBudget.code);continue}
         const matched=matchEvent(file,text)
         if(matched.match){
-          updates.push({id,timestamp:new Date(matched.match.time).toISOString(),source:{timeSource:'member-session-event',eventSeq:matched.match.seq,eventTime:new Date(matched.match.time).toISOString(),sessionFile:file,matchedChars:text.length,originalTextChars:matched.match.originalTextChars,backfilledAt:new Date().toISOString()},report:{truncated:matched.match.originalTextChars>text.length,totalChars:matched.match.originalTextChars}})
+          updates.push({id,expected:row,timestamp:new Date(matched.match.time).toISOString(),source:{timeSource:'member-session-event',eventSeq:matched.match.seq,eventTime:new Date(matched.match.time).toISOString(),sessionFile:file,matchedChars:text.length,originalTextChars:matched.match.originalTextChars,backfilledAt:new Date().toISOString()},report:{truncated:matched.match.originalTextChars>text.length,totalChars:matched.match.originalTextChars}})
           reportRows.push({id,decision:'event-time',seq:matched.match.seq,time:new Date(matched.match.time).toISOString(),originalTextChars:matched.match.originalTextChars,sessionFile:file})
           continue
         }
         const captured=row.source?.capturedAt
         if(typeof captured==='string'&&ISO.test(captured)&&Number.isFinite(Date.parse(captured))){
           const why=matched.error?('session log unreadable: '+matched.error):`no unique assistant event matched (${matched.matches?.length??0} candidate events in ${matched.events??0})`
-          updates.push({id,timestamp:captured,source:{timeSource:'capture-time',timeSourceReason:why,backfilledAt:new Date().toISOString()}})
+          updates.push({id,expected:row,timestamp:captured,source:{timeSource:'capture-time',timeSourceReason:why,backfilledAt:new Date().toISOString()}})
           reportRows.push({id,decision:'capture-time',time:captured,reason:why,sessionFile:file})
           continue
         }
@@ -97,7 +97,7 @@ export function createReportTimeBackfill({reports,sessionRoot,logger,sessionRoot
       }
       if(!updates.length){status={status:'ready',reason:'No report row could be corrected with a real time',marker:MARKER,rows:reportRows,skipped:issues,backup:null,remainingNullTimes:remainingNull().length,remainingNullIds:remainingNull()};if(issues.length)logger?.error?.('Team report time backfill incomplete: '+JSON.stringify(issues));return}
       if(typeof logger?.info==='function')logger.info('Team report time backfill plan: '+JSON.stringify({marker:MARKER,corrections:updates.map(update=>({id:update.id,timestamp:update.timestamp,timeSource:update.source.timeSource,eventSeq:update.source.eventSeq??null})),unresolved:issues}))
-      const result=reports.applyTimeBackfill(MARKER,updates)
+      const result=await reports.applyTimeBackfill(MARKER,updates)
       status={status:'ready',reason:'Real report times were restored from member session events (or the documented capture time)',marker:MARKER,rows:reportRows,skipped:issues,backup:result.backup||null,beforeSha256:result.beforeSha256||null,afterSha256:result.afterSha256||null,atomicWrites:result.atomicWrites??0,recordBytesPreserved:result.recordBytesPreserved===true,noop:result.noop===true,remainingNullTimes:remainingNull().length,remainingNullIds:remainingNull()}
       logger?.info?.('Team report time backfill done: '+JSON.stringify({marker:MARKER,updated:result.updated,skipped:result.skipped,backupSha256:result.backup?.sha256??null,afterSha256:result.afterSha256??null}))
     }catch(error){status={status:'unavailable',reason:String(error?.message||error),marker:MARKER,rows:status.rows,skipped:status.skipped};logger?.error?.('Team report time backfill failed (not retried automatically): '+status.reason)}

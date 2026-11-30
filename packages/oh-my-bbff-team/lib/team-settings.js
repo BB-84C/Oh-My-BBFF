@@ -1,5 +1,6 @@
 // One Team-owned settings schema, defaults and read normalization. Never writes profile or user data.
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { fileIdentity } from './shared-store.js'
 import { join } from 'node:path'
 import { validateDoctrineTemplates } from './doctrine-templates.js'
 import { validateTeamDisplayLabels, teamSettingDescriptors } from './settings-metadata.js'
@@ -82,8 +83,8 @@ export function teamSettingsState({home}) {
 const settingsMemo = new Map()
 export function readTeamSettings({home}) {
   const path=join(home,'oh-my-bbff-team','settings.json')
-  let identity='missing'
-  try { const stat=statSync(path,{bigint:true}); identity=String(stat.ino)+':'+String(stat.size)+':'+String(stat.mtimeNs) } catch (error) { if(error?.code!=='ENOENT') identity='error:'+String(error?.code||error) }
+  let identity
+  try { identity=fileIdentity(path) } catch { return teamSettingsState({home}).settings }
   const cached=settingsMemo.get(path)
   if(cached?.identity!==identity){ settingsMemo.set(path,{identity,settings:teamSettingsState({home}).settings}); if(settingsMemo.size>8)settingsMemo.delete(settingsMemo.keys().next().value) }
   return JSON.parse(JSON.stringify(settingsMemo.get(path).settings))

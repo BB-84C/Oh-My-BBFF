@@ -1,6 +1,6 @@
 // Team operations use exact live caller authority; observations never cold-resume.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createSharedJson, jsonObject } from './shared-store.js'
 import { randomUUID } from 'node:crypto'
 import { classify, assertPosition, positionRemedy, TREE_ROOT_POSITIONS } from './classify.js'
 import { routeText } from './catalog.js'
@@ -41,25 +41,30 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
   // The Team ledger (lib/ledger.js) and its live feed: every repeated read below answers from it.
   const ledger = nativeTree.ledger
   const feed = createLedgerFeed({ ledger, get, getSettings: getTeamSettings, tree: nativeTree })
-  let state = { version: 1, pending: {}, results: {} }
-  if (pendingFile && existsSync(pendingFile)) {
-    try {
-      const saved = JSON.parse(readFileSync(pendingFile, 'utf8'))
-      if (!saved || typeof saved.pending !== 'object' || !saved.pending || typeof saved.results !== 'object' || !saved.results) throw new Error('invalid state shape')
-      state = { version: 1, pending: saved.pending, results: saved.results }
-    } catch (error) { throw new Error('pending compaction state is invalid: ' + String(error?.message || error)) }
-  }
+  const compactions = createSharedJson(pendingFile, {
+    label: 'Pending compaction storage', empty: () => ({ version: 1, pending: {}, results: {} }),
+    decode(value) {
+      if (value?.version !== 1 || !jsonObject(value.pending) || !jsonObject(value.results)) throw new Error('Invalid compaction state')
+      return value
+    },
+  })
   const jobs = new Map()
   const lifecycle = new AbortController()
-  const persist = () => {
-    const results = Object.entries(state.results).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, 256)
-    state.results = Object.fromEntries(results)
-    if (!pendingFile) return
-    mkdirSync(dirname(pendingFile), { recursive: true })
-    const temporary = pendingFile + '.' + randomUUID() + '.tmp'
-    writeFileSync(temporary, JSON.stringify(state, null, 2), 'utf8')
-    renameSync(temporary, pendingFile)
-  }
+  const addPending = request => compactions.transaction(async (state, write) => {
+    if (Object.hasOwn(state.pending, request.sessionId)) return
+    state.pending = { ...state.pending, [request.sessionId]: { ...request, requestId: randomUUID() } }
+    await write()
+  })
+  // Identity check also supports v1 records that predate requestId. Never remove a
+  // new request or attach an old failure to it after an awaited native compact.
+  const sameRequest = (a, b) => a?.requestId || b?.requestId ? a?.requestId === b?.requestId
+    : a?.requestedAt === b?.requestedAt && a?.requestedBy === b?.requestedBy
+  const finishCompact = (id, request, result) => compactions.transaction(async (state, write) => {
+    state.results = { ...state.results, [id]: { ...result, at: Date.now() } }
+    if (sameRequest(state.pending[id], request)) delete state.pending[id]
+    // One result per member. Do not evict another process's results via a global age cap.
+    await write()
+  })
   const liveAgent = (id) => get('agents')?.get?.(String(id))
   // One shared, memoized stat per cold session (tree.statSession); never a log read.
   const statOf = (id, signal) => typeof nativeTree.statSession === 'function' ? nativeTree.statSession(String(id), signal) : get('sessionPersistence')?.stat?.(String(id), signal ? { signal } : {})
@@ -223,17 +228,22 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
       // Running agents first (core or outsourced), then by most recent activity.
       members: [...core, ...shown].sort(byRecency).map(row),
     }
-  }  const unwatchReports = typeof ctx.on === 'function' ? ctx.on('session/event', (session, event) => {
+  }
+  const reportWrites = new Set()
+  const unwatchReports = typeof ctx.on === 'function' ? ctx.on('session/event', (session, event) => {
     feed.observe(session, event)
     activity.observe(session, event)
     const facts=assistantMessageFacts(event,{view:'event'})
     if(!facts.value?.text)return
     const agent=liveAgent(session.id)
     if(!agent || !isMemberSession(session))return
-    reports.record(session.header,event.seq,facts.value.text,normalizeTeamSettings(getTeamSettings()).reportExcerptChars)
-
-    const persistence=get('sessionPersistence')
-    if(persistence?.stat)Promise.resolve(persistence.stat(String(session.id),{signal:lifecycle.signal})).then(snapshot=>{if(snapshot)reports.revision(session.id,event.seq,snapshot.revision,persistence.identity)}).catch(()=>{})
+    const persistence=get('sessionPersistence'), header=session.header
+    const task=reports.record(header,event.seq,facts.value.text,normalizeTeamSettings(getTeamSettings()).reportExcerptChars).then(async()=>{
+      if(!persistence?.stat||lifecycle.signal.aborted)return
+      const snapshot=await persistence.stat(String(session.id),{signal:lifecycle.signal})
+      if(snapshot)await reports.revision(session.id,event.seq,snapshot.revision,persistence.identity,header)
+    }).catch(error=>{if(!lifecycle.signal.aborted)ctx.logger?.warn?.('Team report checkpoint write failed',error)}).finally(()=>reportWrites.delete(task))
+    reportWrites.add(task)
   }) : null
   const pressureReads = new WeakMap()
   function liveObservation(agent, fresh = false) {
@@ -330,6 +340,7 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     const waitMs=currentSettings.rosterWaitMs
     for(const member of members)observeMember(member.id)
     const refreshWait={hadFlight:false,budgetMs:waitMs,elapsedMs:0,queued:nativeTree.diagnostics().background.queued,hydrating:null,settingPath:'settings.rosterWaitMs',reason:'Roster reads only the Team ledger; sessions it never recorded are synced once in a serial background queue'}
+    const compactionState = compactions.read()
     const rows = await Promise.all(members.map(async (member) => {
       const binding = bindings.get(String(member.id))
       const role = binding ? catalog.byId.get(binding.role) : null
@@ -352,8 +363,8 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
         busy: liveStatus(member.id) === 'running', live: !!agent,
         enforcement: getEnforcementStatus ? getEnforcementStatus(String(member.id),agent) : {state:binding?'missing':'unbound',reason:binding?'Team policy observer is unavailable':'No BBFF role is bound; native subagent policy applies'},
         compactAvailable, ...(compactDiagnostic ? { compactDiagnostic } : {}),
-        compactPending: state.pending[String(member.id)] || null,
-        lastCompaction: state.results[String(member.id)] || null,
+        compactPending: compactionState.pending[String(member.id)] || null,
+        lastCompaction: compactionState.results[String(member.id)] || null,
         assist: binding?.assist || null, ...observed,
       }
     }))
@@ -392,13 +403,13 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     return { accepted: true, target: String(found.name), sessionId: String(found.id), kind: found.role === 'lead' ? 'lead' : bindings.get(String(found.id))?.kind === 'member' ? 'teammate' : 'outsourced', messageId }
   }
 
-  function scheduleCompact(caller, name) {
+  async function scheduleCompact(caller, name) {
     assertLead(caller)
     const member = membersOf(caller).find(entry => entry.role !== 'lead' && String(entry.name) === String(name))
     if (!member || !idle(member, liveAgent(member.id))) throw new Error(`teammate "${name}" is no longer idle; compaction not scheduled`)
     const id = String(member.id)
-    if (!state.pending[id]) state.pending[id] = { sessionId: id, name: String(name), requestedBy: String(caller.id), requestedAt: Date.now(), before: liveAgent(id) ? liveObservation(liveAgent(id)).context : contextUsage(null, 'unavailable') }
-    persist()
+    const target = liveAgent(id)
+    await addPending({ sessionId: id, name: String(name), requestedBy: String(caller.id), requestedAt: Date.now(), before: target ? liveObservation(target).context : contextUsage(null, 'unavailable') })
     const loaded = liveAgent(id)
     if (loaded) onCreated(loaded)
     return { memberId: id, scheduled: true }
@@ -414,14 +425,12 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     if (!agent) {
       const observed = observeMember(member.id) // ledger facts; never a log read
       const id = String(member.id)
-      if (!state.pending[id]) state.pending[id] = { sessionId: id, name: String(name), requestedBy: String(caller.id), requestedAt: Date.now(), before: observed.context }
-      persist()
+      await addPending({ sessionId: id, name: String(name), requestedBy: String(caller.id), requestedAt: Date.now(), before: observed.context })
       return { name: String(name), memberId: id, scheduled: true, compacted: false, before: observed.context, message: 'Compaction scheduled; will compact before its next turn. The member was not cold-resumed.' }
     }
+    const id = String(member.id), pending = compactions.read().pending[id]
     const result = await performCompact(agent, name, signal)
-    state.results[String(member.id)] = { ...result, at: Date.now() }
-    delete state.pending[String(member.id)]
-    persist()
+    await finishCompact(id, pending, result)
     return result
   }
   async function performCompact(agent, name, signal) {
@@ -458,7 +467,10 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
   function onCreated(agent, signal) {
     feed.created(agent)
     const id = String(agent.id)
-    if (!state.pending[id] || jobs.has(id) || typeof agent.whenIdle !== 'function') return
+    if (jobs.has(id) || typeof agent.whenIdle !== 'function') return
+    try { if (!compactions.read().pending[id]) return }
+    catch (error) { ctx.logger?.warn?.('Team pending compaction storage unavailable', error); return }
+    let request
     const controller = new AbortController()
     const operationSignal = AbortSignal.any([lifecycle.signal, controller.signal, ...(signal ? [signal] : [])])
     const job = { agent, controller, promise: null }
@@ -471,7 +483,7 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
         Promise.resolve(agent.whenIdle()).then(resolve, reject).finally(() => operationSignal.removeEventListener('abort', cancelled))
       })
       operationSignal.throwIfAborted()
-      const request = state.pending[id]
+      request = compactions.read().pending[id]
       if (!request) return
       if (sessionHeaderFacts(agent.session?.header).value.parentId !== request.requestedBy) throw new Error('deferred compaction owner no longer matches the manager-owned parent')
       if (classify(agent, get, getTeamSettings()).position === 'foreign') throw new Error('deferred compaction postponed: this session is yielded')
@@ -479,14 +491,15 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
       // that running turn. Keep the pending flag with a visible diagnostic.
       if (liveAgent(id) !== agent || agent.status === 'running') throw new Error('deferred compaction missed the pre-turn idle window; request retained')
       const result = await performCompact(agent, request.name, operationSignal)
-      state.results[id] = { ...result, deferred: true, requestedAt: request.requestedAt, at: Date.now() }
-      delete state.pending[id]
-      persist()
-    })().catch((error) => {
-      if (state.pending[id]) {
-        state.pending[id] = { ...state.pending[id], lastError: String(error?.message || error), lastAttemptAt: Date.now() }
-        try { persist() } catch (storageError) { try { ctx.logger?.warn?.('Team pending compaction persistence failed', storageError) } catch {} }
-      }
+      await finishCompact(id, request, { ...result, deferred: true, requestedAt: request.requestedAt })
+    })().catch(async error => {
+      if (request) try {
+        await compactions.transaction(async (state, write) => {
+          if (!sameRequest(state.pending[id], request)) return
+          state.pending[id] = { ...state.pending[id], lastError: String(error?.message || error), lastAttemptAt: Date.now() }
+          await write()
+        })
+      } catch (storageError) { try { ctx.logger?.warn?.('Team pending compaction persistence failed', storageError) } catch {} }
       try { ctx.logger?.warn?.('Team deferred compaction retained for next wake: ' + String(error?.message || error)) } catch {}
     }).finally(() => { if (jobs.get(id) === job) jobs.delete(id) })
     // Deliberately return undefined to agent/created's awaited serial dispatcher.
@@ -592,7 +605,7 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     if(typeof unwatchReports==='function')unwatchReports()
     feed.dispose()
     if (ownsTree) { nativeTree.dispose(); ledger.close() }
-    await Promise.allSettled([reportImport.flight])
+    await Promise.allSettled([reportImport.flight, reportTimeBackfill.flight, ...reportWrites])
     bindingDiagnostics.clear()
     for (const job of jobs.values()) job.controller.abort(lifecycle.signal.reason)
     await Promise.allSettled([...jobs.values()].map((job) => job.promise))

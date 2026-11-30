@@ -2,13 +2,17 @@
 // validate + preflight, optimistic concurrency, immutable before snapshots, atomic
 // file replacement, shared provenance log. Workspace overlays are always read-only.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { buildCatalog, SEED_ROLES, RETIRED_ROLE_IDS, catalogPaths, readOverlayFile, migrateRoleText } from './catalog.js'
 import { DEFAULT_TEAM_SETTINGS, normalizeTeamSettings, readDshMemberCap, validateTeamSettingsPatch } from './team-settings.js'
 import { DEFAULT_DOCTRINE_TEMPLATES } from './doctrine-templates.js'
 import { routeOptions } from './models.js'
 import { MEMBER_NAME_RE as MEMBER_NAME } from './member-names.js'
+import { withTeamLock } from './shared-store.js'
+import { writeFileAtomic } from './storage-atomic.js'
+
+export const configLockTarget = dir => join(dir, 'config')
 
 const FILES = ['roles.json', 'settings.json', 'formations.json']
 const ID = /^[0-9a-f-]{36}$/
@@ -123,9 +127,9 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
   let historyWarnings = []
   const capOf = (text) => { try { return JSON.parse(text)?.memberCap ?? null } catch { return null } }
   const diffValue = (text) => { if(text===null)return {};try{return JSON.parse(text)}catch{return {_invalidJson:true}} }
-  const serial = (fn) => { const result = queue.then(fn); queue = result.catch(() => {}); return result }
+  const serial = fn => { const result = queue.then(() => withTeamLock(configLockTarget(dir), fn)); queue = result.catch(() => {}); return result }
 
-  function raw(file) { const path = join(dir,file); return existsSync(path) ? readFileSync(path,'utf8') : null }
+  function raw(file) { try { return readFileSync(join(dir, file), 'utf8') } catch (error) { if (error.code === 'ENOENT') return null; throw error } }
   function document(file, text = raw(file)) {
     if (text === null) return file === 'roles.json' ? {version:3,roles:[],remove:[]} : file === 'formations.json' ? emptyFormations() : {...DEFAULT_TEAM_SETTINGS}
     const value = JSON.parse(text)
@@ -133,11 +137,7 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     if (file === 'formations.json') return normalizeFormations(value)
     return value
   }
-  function atomic(path,text) {
-    const temporary = path + '.' + randomUUID() + '.tmp'
-    writeFileSync(temporary,text,'utf8')
-    try { renameSync(temporary,path) } catch(error) { try { unlinkSync(temporary) } catch {} ; throw error }
-  }
+  const atomic = writeFileAtomic
   function metaOf(meta = {}) {
     const source = meta.source || 'tool'
     if (!['tool','settings-ui'].includes(source)) throw new Error('source must be settings-ui|tool')
@@ -417,7 +417,7 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     const after=Object.fromEntries(FILES.map(file=>[file,touched.has(file)?(candidate[file]===null?null:encode(candidate[file])):before[file]]))
     const summary=summarize(before,after)
     const value={version:1,id:randomUUID(),createdAt:Date.now(),meta:provenance,cwd:meta.cwd||'',before,after,summary,warnings}
-    mkdirSync(stageDir,{recursive:true});atomic(stagePath(value.id),encode(value))
+    mkdirSync(stageDir,{recursive:true});await atomic(stagePath(value.id),encode(value))
     return publicStage(value)
   }
   function history(){
@@ -436,46 +436,51 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     }
     return entries.reverse()
   }
+  // Stage hashes are checked under the same lock as validation, history and rollback.
   async function commit(id) {
-    return serial(async()=>{
-      const staged=readStage(id)
-      for(const file of FILES)if(digest(raw(file))!==digest(staged.before[file]))throw new Error('configuration changed since stage; stage again before committing')
-      const candidate=Object.fromEntries(FILES.map(file=>{
-        if(staged.after[file]===null)return [file,null]
-        try{return [file,document(file,staged.after[file])]}catch(error){if(file==='formations.json'&&staged.after[file]===staged.before[file])return [file,null];throw error}
-      }))
-      if(staged.summary.length===0){try{unlinkSync(stagePath(id))}catch{};return {id,at:null,summary:[],entry:null,changed:false}}
-      const warnings = []
-      await validate(candidate,staged.cwd,undefined,{checkCap:capOf(staged.before['settings.json'])!==capOf(staged.after['settings.json']),beforeRoles:diffValue(staged.before['roles.json']),preflightWarnings:warnings})
-      for(const file of FILES)if(digest(raw(file))!==digest(staged.before[file]))throw new Error('configuration changed during preflight; stage again before committing')
-      mkdirSync(historyDir,{recursive:true})
-      const at=new Date().toISOString(),stamp=at.replace(/[:.]/g,'-')+'-'+id
-      const files=[]
-      for(const item of staged.summary){
-        const snapshot=stamp+'-'+item.file
-        atomic(join(historyDir,snapshot),staged.before[item.file]===null?'null\n':staged.before[item.file])
-        files.push({file:item.file,snapshot,beforeExists:staged.before[item.file]!==null,afterDigest:digest(staged.after[item.file])})
+    const staged=readStage(id)
+    for(const file of FILES)if(digest(raw(file))!==digest(staged.before[file]))throw new Error('configuration changed since stage; stage again before committing')
+    const candidate=Object.fromEntries(FILES.map(file=>{
+      if(staged.after[file]===null)return [file,null]
+      try{return [file,document(file,staged.after[file])]}catch(error){if(file==='formations.json'&&staged.after[file]===staged.before[file])return [file,null];throw error}
+    }))
+    if(staged.summary.length===0){try{unlinkSync(stagePath(id))}catch{};return {id,at:null,summary:[],entry:null,changed:false}}
+    const warnings = []
+    await validate(candidate,staged.cwd,undefined,{checkCap:capOf(staged.before['settings.json'])!==capOf(staged.after['settings.json']),beforeRoles:diffValue(staged.before['roles.json']),preflightWarnings:warnings})
+    // Also refuse changes made outside the protocol while validation was awaiting.
+    for(const file of FILES)if(digest(raw(file))!==digest(staged.before[file]))throw new Error('configuration changed during preflight; stage again before committing')
+    mkdirSync(historyDir,{recursive:true})
+    const at=new Date().toISOString(),stamp=at.replace(/[:.]/g,'-')+'-'+id
+    const files=[]
+    for(const item of staged.summary){
+      const snapshot=stamp+'-'+item.file
+      await atomic(join(historyDir,snapshot),staged.before[item.file]===null?'null\n':staged.before[item.file])
+      files.push({file:item.file,snapshot,beforeExists:staged.before[item.file]!==null,afterDigest:digest(staged.after[item.file])})
+    }
+    const applied=[]
+    const put = async (file, text) => {
+      const target=join(dir,file)
+      if(text!==null)await atomic(target,text)
+      else try{unlinkSync(target)}catch(error){if(error.code!=='ENOENT')throw error}
+    }
+    try{
+      for(const item of files){
+        await put(item.file,staged.after[item.file])
+        applied.push(item.file)
       }
-      const applied=[]
-      try{
-        for(const item of files){
-          const target=join(dir,item.file),next=staged.after[item.file]
-          if(next===null){if(existsSync(target))unlinkSync(target)}else atomic(target,next)
-          applied.push(item.file)
-        }
-        const entry={id,at,...staged.meta,summary:staged.summary,files,...(warnings.length?{warnings}:{})}
-        const entries=history().reverse()
-        atomic(changelog,entries.map(item=>JSON.stringify(item)).concat(JSON.stringify(entry)).join('\n')+'\n')
-        // The changelog is the commit boundary. A failed stage cleanup must not
-        // roll back live files after the durable entry already says committed.
-        try{unlinkSync(stagePath(id))}catch{}
-        try{onCommit(entry)}catch{}
-        return {id,at,summary:staged.summary,entry,warnings}
-      }catch(error){
-        for(const file of applied){const target=join(dir,file);if(staged.before[file]===null){if(existsSync(target))unlinkSync(target)}else atomic(target,staged.before[file])}
-        throw error
-      }
-    })
+      const entry={id,at,...staged.meta,summary:staged.summary,files,...(warnings.length?{warnings}:{})}
+      const entries=history().reverse()
+      await atomic(changelog,entries.map(item=>JSON.stringify(item)).concat(JSON.stringify(entry)).join('\n')+'\n')
+      // A failed stage cleanup must not roll back an already committed change.
+      try{unlinkSync(stagePath(id))}catch{}
+      try{onCommit(entry)}catch{}
+      return {id,at,summary:staged.summary,entry,warnings}
+    }catch(error){
+      const rollbackErrors=[]
+      for(const file of applied.reverse())try{await put(file,staged.before[file])}catch(reason){rollbackErrors.push(reason)}
+      if(rollbackErrors.length)throw new AggregateError([error,...rollbackErrors],'Team config commit and rollback failed; inspect the before snapshots')
+      throw error
+    }
   }
   function discard(id){const path=stagePath(id);const existed=existsSync(path);if(existed)unlinkSync(path);return {id,discarded:existed}}
   async function revert(entryId,meta={}) {
@@ -495,7 +500,7 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     const manifest=readStage(staged.id)
     for(const [file,text] of Object.entries(originals))manifest.after[file]=text
     manifest.summary=summarize(manifest.before,manifest.after)
-    atomic(stagePath(staged.id),encode(manifest))
+    await atomic(stagePath(staged.id),encode(manifest))
     return commit(staged.id)
   }
   function read({cwd}={}) {
@@ -511,5 +516,11 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     try{entries=history()}catch(error){errors.push(error.message)}
     return {roles,settings:normalizeTeamSettings(settings),defaults:{roles:catalog.defaults,settings:clone(DEFAULT_TEAM_SETTINGS)},formations,catalog:{roles:catalog.roles,errors:catalog.errors,sources:catalog.sources,migrations:catalog.migrations,retired:catalog.retired,removed:[...new Set([...(roles.remove||[]),...catalog.removed])].filter(id=>!RETIRED_ROLE_IDS.includes(id))},history:entries,historyWarnings:historyWarnings.slice(),raw:rawFiles}
   }
-  return {stage,commit,discard,history,revert,read,paths:{dir,historyDir,stageDir,changelog},validate}
+  return {
+    stage: (change, meta) => serial(() => stage(change, meta)),
+    commit: id => serial(() => commit(id)),
+    discard: id => serial(() => discard(id)),
+    revert: (id, meta) => serial(() => revert(id, meta)),
+    history, read, paths: {dir,historyDir,stageDir,changelog}, validate,
+  }
 }

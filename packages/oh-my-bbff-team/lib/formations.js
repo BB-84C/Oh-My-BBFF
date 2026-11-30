@@ -151,14 +151,13 @@ export function createFormationManager(ctx, { path = null, bindings, getCatalog,
     const updates = result.assignments.map(row => {
       return { sessionId: row.memberId, role: row.role, kind: 'member', ...prepared.get(row.memberId).binding, ownerId: String(caller.id), name: row.name, seat: row.seat, function: row.function, formation: result.id, ...(row.assist ? { assist: row.assist } : {}) }
     })
-    if (bindings.applyFormation) bindings.applyFormation(String(caller.id), result.id, updates)
-    else { for (const update of updates) bindings.set(update.sessionId, update); bindings.setActiveFormation?.(String(caller.id), result.id) }
+    await bindings.applyFormation(String(caller.id), result.id, updates)
     const compactions = [], warnings = []
     for (const row of result.assignments) {
       const live = get('agents')?.get?.(row.memberId)
       try { if (live) enforcer.reinstall(live) } catch (error) { warnings.push(`${row.name}: role reapply: ${String(error?.message || error)}`) }
       if (row.compact) {
-        try { compactions.push({ name: row.name, ...ops.scheduleCompact(caller, row.name) }) }
+        try { compactions.push({ name: row.name, ...await ops.scheduleCompact(caller, row.name) }) }
         catch (error) { compactions.push({ name: row.name, scheduled: false, error: String(error?.message || error) }) }
       }
     }

@@ -138,9 +138,8 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
     // The binding exists under the reserved id before the child is created, so agent/created
     // attaches the role policy and route before the child's first step.
     const childId = randomUUID()
-    const lift = bindings.protect?.(childId) || (() => {})
+    await bindings.set(childId, binding)
     try {
-      bindings.set(childId, binding)
       const activation = await subagents.startActivation({
         provider: providerName,
         childId,
@@ -156,9 +155,9 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
       })
       return { activation, childId: String(activation.childId || childId), name: String(activation.name || childId) }
     } catch (error) {
-      try { bindings.delete(childId) } catch {}
+      try { await bindings.delete(childId) } catch (cleanupError) { logger?.warn?.('Team child binding cleanup failed', cleanupError) }
       throw error
-    } finally { lift() }
+    }
   }
 
   const teamDispatch = defineTool({
@@ -331,8 +330,9 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
       const liveNow = () => (registry && typeof registry.get === 'function' ? registry.get(memberId) : undefined)
       if (String(args.role) === 'none') {
         const live = liveNow()
-        if (bindings.get(memberId)?.assist) throw new Error('a helper retains its owner; assign it another role instead of removing its binding')
-        bindings.delete(memberId)
+        await bindings.delete(memberId, previous => {
+          if (previous?.assist) throw new Error('a helper retains its owner; assign it another role instead of removing its binding')
+        })
         if (live) enforcer.reinstall(live)
         return { name: member.name, role: 'none', route: 'unchanged', live: !!live }
       }
@@ -348,7 +348,7 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
       // The member may have unloaded or cold-resumed while the route preflight awaited: read the
       // live Agent again right before the binding write, so a resumed instance gets the new policy.
       const live = liveNow()
-      bindings.set(memberId, { role: role.id, kind: 'member', ...bindingRouteFields(role, route), ownerId: caller.id, leadId: caller.id, name: member.name, seat: previous?.seat || member.name, function: args.function?.trim() || previous?.function || String(member.description || ''), ...(previous?.formation && samePreviousModel && (args.function === undefined || args.function.trim() === previous.function) ? { formation: previous.formation } : {}), ...(previous?.assist ? { assist: previous.assist } : {}) })
+      await bindings.set(memberId, { role: role.id, kind: 'member', ...bindingRouteFields(role, route), ownerId: caller.id, leadId: caller.id, name: member.name, seat: previous?.seat || member.name, function: args.function?.trim() || previous?.function || String(member.description || ''), ...(previous?.formation && samePreviousModel && (args.function === undefined || args.function.trim() === previous.function) ? { formation: previous.formation } : {}), ...(previous?.assist ? { assist: previous.assist } : {}) })
       let held = null
       if (live) {
         enforcer.reinstall(live)

@@ -4,12 +4,13 @@
 // only when a session was never seen or changed outside this process, from one background decode
 // per persistence revision (tree.js syncSession).
 //
-// Storage: built-in node:sqlite (DatabaseSync), WAL, short busy timeout. A missing, corrupt or
-// unknown-version file is rebuilt (it is derived data). Writes are queued and committed in one
+// Storage: built-in node:sqlite (DatabaseSync), WAL, short busy timeout. Only an empty database
+// is initialized. Corrupt or incompatible databases require offline maintenance, never unlink.
+// Writes are queued and committed in one
 // transaction per LEDGER_POLICY.flushMs, never on the event path; a busy database keeps the queue
 // and retries. Reads merge the committed rows with the not yet flushed queue.
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 export const LEDGER_POLICY = Object.freeze({ schemaVersion: 2, applicationId: 0x42424654, flushMs: 250, busyTimeoutMs: 50, minRing: 50, maxRing: 500 })
@@ -43,39 +44,59 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
   const pending = new Map()      // id -> patch (undefined = untouched, null = clear)
   const ringPending = new Map()  // id -> { reset, entries }
   const stats = { flushes: 0, busy: 0, errors: 0, rebuilds: 0, lastRebuild: null, lastError: null, written: 0 }
+  let retryOpenAt = 0
+  const sqliteBusy = error => [5, 6].includes(Number(error?.errcode) & 0xff) || /database (?:is )?(?:busy|locked)/i.test(error?.message || '')
+  function failed(error) {
+    const busy = sqliteBusy(error)
+    if (busy) stats.busy += 1; else stats.errors += 1
+    stats.lastError = String(error?.message || error)
+    return busy
+  }
   const ring = () => Math.min(LEDGER_POLICY.maxRing, Math.max(LEDGER_POLICY.minRing, ringSize))
 
-  function configure() {
-    db.exec(`PRAGMA busy_timeout = ${LEDGER_POLICY.busyTimeoutMs}`)
-    if (file) { db.exec('PRAGMA journal_mode = WAL'); db.exec('PRAGMA synchronous = NORMAL') }
-  }
-  function init() {
-    db.exec(SCHEMA)
-    db.exec(`PRAGMA application_id = ${LEDGER_POLICY.applicationId}`)
-    db.exec(`PRAGMA user_version = ${LEDGER_POLICY.schemaVersion}`)
+  function emptyFile() {
+    const { application, version, objects } = db.prepare(`SELECT
+      (SELECT application_id FROM pragma_application_id) AS application,
+      (SELECT user_version FROM pragma_user_version) AS version,
+      (SELECT count(*) FROM sqlite_master) AS objects`).get()
+    if (application === LEDGER_POLICY.applicationId && version === LEDGER_POLICY.schemaVersion) return false
+    if (application === 0 && version === 0 && objects === 0) return true
+    throw new Error(`unknown ledger identity or schema (application ${application}, version ${version})`)
   }
   function verify() {
-    const application = Number(db.prepare('PRAGMA application_id').get().application_id)
-    const version = Number(db.prepare('PRAGMA user_version').get().user_version)
-    const tables = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get().n)
-    if (application === 0 && version === 0 && tables === 0) return init()
-    if (application !== LEDGER_POLICY.applicationId || version !== LEDGER_POLICY.schemaVersion) throw new Error(`unknown ledger identity or schema (application ${application}, version ${version})`)
+    // Only initialization takes the write reservation. Recheck after admission:
+    // another opener may have completed initialization while we were waiting.
+    if (emptyFile()) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (emptyFile()) db.exec(`${SCHEMA}\nPRAGMA application_id = ${LEDGER_POLICY.applicationId}; PRAGMA user_version = ${LEDGER_POLICY.schemaVersion}`)
+        db.exec('COMMIT')
+      } catch (error) { try { db.exec('ROLLBACK') } catch {}; throw error }
+    }
+    db.prepare(`SELECT id, ${Object.values(FIELDS).map(([column]) => column).join(', ')} FROM agents LIMIT 0`)
+    db.prepare('SELECT session_id, seq, time, entry FROM events LIMIT 0')
     const check = Object.values(db.prepare('PRAGMA quick_check').get())[0]
     if (check !== 'ok') throw new Error('ledger quick_check failed: ' + check)
   }
-  function rebuild(reason) {
+  function unavailable(error) {
+    retryOpenAt = failed(error) ? Date.now() + LEDGER_POLICY.flushMs : Infinity
+    upserts.clear()
     try { db?.close() } catch {}
-    for (const path of [file, file + '-wal', file + '-shm']) rmSync(path, { force: true })
-    db = new DatabaseSync(file); configure(); init()
-    stats.rebuilds += 1; stats.lastRebuild = { reason, at: Date.now() }
+    db = null
+    if (retryOpenAt === Infinity) { pending.clear(); ringPending.clear() }
   }
   function open() {
-    if (!file) { db = new DatabaseSync(':memory:'); configure(); init(); return }
-    mkdirSync(dirname(file), { recursive: true })
-    try { db = new DatabaseSync(file); configure(); verify() } catch (error) { rebuild(String(error?.message || error)) }
+    try {
+      if (file) mkdirSync(dirname(file), { recursive: true })
+      db = new DatabaseSync(file || ':memory:')
+      db.exec(`PRAGMA busy_timeout = ${LEDGER_POLICY.busyTimeoutMs}`)
+      verify() // Never initialize or change journal mode on an incompatible file.
+      if (file) { db.exec('PRAGMA journal_mode = WAL'); db.exec('PRAGMA synchronous = NORMAL') }
+      stats.lastError = null
+    } catch (error) { unavailable(error) }
   }
   // Opened on first use: a loaded but unused Team holds no database handle.
-  const ready = () => { if (!db && !closed) open(); return !!db }
+  const ready = () => { if (!db && !closed && Date.now() >= retryOpenAt) open(); return !!db }
 
   function schedule() {
     if (closed || timer) return
@@ -84,7 +105,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
   }
   /** Queue a field patch for one agent. Never touches the database. */
   function note(id, patch) {
-    if (closed || !id) return
+    if (closed || retryOpenAt === Infinity || !id) return
     const key = String(id), current = pending.get(key) || {}
     for (const [field, value] of Object.entries(patch)) if (value !== undefined && Object.hasOwn(FIELDS, field)) current[field] = value
     pending.set(key, current)
@@ -92,7 +113,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
   }
   /** Queue ring entries ({seq, time, ...}); `reset` replaces the stored ring (backfill). */
   function noteEvents(id, entries, { reset = false } = {}) {
-    if (closed || !id) return
+    if (closed || retryOpenAt === Infinity || !id) return
     const key = String(id), current = ringPending.get(key) || { reset: false, entries: [] }
     if (reset) { current.reset = true; current.entries = [] }
     current.entries.push(...entries.filter(entry => Number.isSafeInteger(entry?.seq)))
@@ -114,7 +135,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
   /** Commit the queue in one transaction. A busy or failed write keeps the queue for the next try. */
   function flush() {
     if (!pending.size && !ringPending.size) return true
-    if (!ready()) return false
+    if (!ready()) { if (retryOpenAt !== Infinity) schedule(); return false }
     if (timer) { clearTimeout(timer); timer = null }
     try {
       db.exec('BEGIN IMMEDIATE')
@@ -132,18 +153,22 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
       } catch (error) { try { db.exec('ROLLBACK') } catch {} throw error }
       stats.written += pending.size; stats.flushes += 1
       pending.clear(); ringPending.clear()
+      stats.lastError = null
       return true
     } catch (error) {
-      const message = String(error?.message || error)
-      if (/busy|locked/i.test(message)) stats.busy += 1; else { stats.errors += 1; stats.lastError = message }
-      if (!closed) schedule()
+      unavailable(error)
+      if (retryOpenAt !== Infinity) schedule()
       return false
     }
   }
-  const select = sql => { try { return db.prepare(sql) } catch { return null } }
+  function query(sql, method, ...args) {
+    try { return db.prepare(sql)[method](...args) }
+    catch (error) { unavailable(error); return undefined }
+  }
   function agent(id) {
     if (!ready()) return null
-    const key = String(id), base = rowToAgent(select('SELECT * FROM agents WHERE id = ?')?.get(key)), patch = pending.get(key)
+    const key = String(id), base = rowToAgent(query('SELECT * FROM agents WHERE id = ?', 'get', key)), patch = pending.get(key)
+    if (!db) return null
     if (!base && !patch) return null
     const merged = { ...(base || { id: key }) }
     for (const [field, value] of Object.entries(patch || {})) { if (value === null) delete merged[field]; else merged[field] = value }
@@ -153,7 +178,8 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
   function children(parentId) {
     if (!ready()) return []
     const key = String(parentId), rows = new Map()
-    for (const row of select('SELECT * FROM agents WHERE parent_id = ?')?.all(key) || []) rows.set(row.id, rowToAgent(row))
+    for (const row of query('SELECT * FROM agents WHERE parent_id = ?', 'all', key) || []) rows.set(row.id, rowToAgent(row))
+    if (!db) return []
     for (const [id, patch] of pending) {
       if (patch.parentId === key || rows.has(id)) rows.set(id, { ...(rows.get(id) || { id }), ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== null)) })
     }
@@ -163,7 +189,8 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
   function events(id) {
     if (!ready()) return []
     const key = String(id), queued = ringPending.get(key), out = new Map()
-    if (!queued?.reset) for (const row of select('SELECT entry FROM events WHERE session_id = ? ORDER BY seq')?.all(key) || []) { try { const entry = JSON.parse(row.entry); out.set(entry.seq, entry) } catch {} }
+    if (!queued?.reset) for (const row of query('SELECT entry FROM events WHERE session_id = ? ORDER BY seq', 'all', key) || []) { try { const entry = JSON.parse(row.entry); out.set(entry.seq, entry) } catch {} }
+    if (!db) return []
     for (const entry of queued?.entries || []) out.set(entry.seq, entry)
     return [...out.values()].sort((a, b) => a.seq - b.seq).slice(-ring())
   }
@@ -171,6 +198,7 @@ export function createLedger({ file = null, ringSize = LEDGER_POLICY.minRing } =
     if (closed) return
     if (timer) { clearTimeout(timer); timer = null }
     flush()
+    if (timer) { clearTimeout(timer); timer = null }
     closed = true
     pending.clear(); ringPending.clear()
     try { db?.close() } catch {}

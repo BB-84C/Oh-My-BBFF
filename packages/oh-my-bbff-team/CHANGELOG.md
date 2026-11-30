@@ -1,5 +1,11 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.6 — shared storage across profiles
+
+- Concurrent Team profiles keep their changes to shared configuration, bindings, session modes, deferred compactions and reports. Stale config stages still require review again before committing. Decision inboxes remain profile-local.
+- Binding and mode retention targets now report growth without evicting records that may still be in use by another profile. Report import and time repair are serialized with live report writes.
+- Team never replaces an open SQLite ledger. Busy ledgers are retried. A corrupt or incompatible ledger is left in place for offline maintenance.
+
 ## 1.0.5 — decision inbox card and read reconnects
 
 - The Lead gets the decision inbox: three tools to collect decisions without blocking its turn (post a question with its reference material, query the current answers, clear resolved items), with answers injected back, an idle Lead woken, and a pending-count reminder in the runtime context.

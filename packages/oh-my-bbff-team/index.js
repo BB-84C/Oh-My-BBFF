@@ -17,6 +17,7 @@
 import { homedir } from 'node:os'
 import { join, resolve, isAbsolute } from 'node:path'
 import { statSync, readFileSync } from 'node:fs'
+import { fileIdentity } from './lib/shared-store.js'
 import { loadCatalog, catalogPaths, routeText, ROLE_KINDS, DELEGATION_MODES, REUSE_MODES, LEADER_BRIEF_FIELDS } from './lib/catalog.js'
 import { createBindingStore } from './lib/bindings.js'
 import { createTree } from './lib/tree.js'
@@ -69,12 +70,12 @@ export function apply(ctx, config = {}) {
   // Copy legacy crew state before any lazy store is first read. Existing team
   // files win, and the source remains intact for a safe rollback.
   migrateLegacyData(home, logger)
-  const bindings = createBindingStore(join(dataDir, 'bindings.json'), { getLimit: () => readTeamSettings({ home }).bindingLimit, isProtected: id => !!get('agents')?.get?.(String(id)) })
+  const bindings = createBindingStore(join(dataDir, 'bindings.json'), { getLimit: () => readTeamSettings({ home }).bindingLimit })
 
-  // Catalog cache per workspace, invalidated by overlay mtime or a short TTL.
+  // File replacement by any profile invalidates the workspace's catalog immediately.
   const catalogs = new Map()
   function stamp(path) {
-    try { return path ? statSync(path).mtimeMs : 0 } catch { return 0 }
+    try { return fileIdentity(path) } catch { return null }
   }
   function getCatalog(agent) {
     const header = agent ? sessionHeaderFacts(agent.session?.header).value : undefined
@@ -95,7 +96,7 @@ export function apply(ctx, config = {}) {
   // Binding compatibility is read-only. Preserve route identities and legacy
   // selectors on startup; only explicit assign/hire/formation actions persist.
 
-  const sessionModes = createSessionModes(join(dataDir, 'session-modes.json'), { getLimit: () => readTeamSettings({ home }).sessionModeLimit, isProtected: id => !!get('agents')?.get?.(String(id)) })
+  const sessionModes = createSessionModes(join(dataDir, 'session-modes.json'), { getLimit: () => readTeamSettings({ home }).sessionModeLimit })
   const getTeamSettings = () => readTeamSettings({ home })
   // Team metadata ledger (derived, rebuildable SQLite): every repeated read answers from it.
   const ledger = createLedger({ file: join(dataDir, 'ledger.sqlite'), ringSize: getTeamSettings().activityMaxLimit })
@@ -340,22 +341,32 @@ export function apply(ctx, config = {}) {
         // Team leader / Orchestrator are the native per-root Agent Teams selection: switch it first and
         // store BBFF's mode only after the native call succeeded. auto and off leave the native selection alone.
         const nativeEnabled = requested === 'leader' ? true : requested === 'orchestrator' ? false : null
-        let native = { changed: false, enabled: null }
-        if (nativeEnabled !== null) {
-          const teams = get('agentTeams'), current = sessionModes.get(rootId)
-          if (!teams || typeof teams.setEnabled !== 'function' || typeof teams.isEnabled !== 'function') return json(res, 503, { ok: false, rootId, mode: current, error: 'The native Agent Teams service is unavailable, so ' + requested + ' cannot be selected; the session mode was not changed.' })
-          const rootAgent = registry && typeof registry.get === 'function' ? registry.get(rootId) : undefined
-          if (!rootAgent) return json(res, 409, { ok: false, rootId, mode: current, error: 'The root conversation is not loaded; open it to switch to ' + requested + ' (the native Agent Teams selection needs the live root). The session mode was not changed.' })
-          const before = teams.isEnabled(rootAgent) === true
-          try { await teams.setEnabled(rootAgent, nativeEnabled) }
-          catch (error) {
-            let after = null
-            try { after = teams.isEnabled(rootAgent) === true } catch {}
-            return json(res, 502, { ok: false, rootId, mode: current, native: { requested: nativeEnabled, enabled: after }, error: 'Switching native Agent Teams failed: ' + String(error?.message || error) + '. The session mode was not changed.' })
-          }
-          native = { changed: before !== nativeEnabled, enabled: teams.isEnabled(rootAgent) === true }
+        let native = { changed: false, enabled: null }, nativeFailure
+        let mode
+        try {
+          mode = await sessionModes.set(rootId, requested, async current => {
+            if (nativeEnabled === null) return
+            const fail = (status, error, details = {}) => {
+              nativeFailure = { status, body: { ok: false, rootId, mode: current, error, ...details } }
+              throw new Error(error)
+            }
+            const teams = get('agentTeams')
+            if (!teams || typeof teams.setEnabled !== 'function' || typeof teams.isEnabled !== 'function') fail(503, 'The native Agent Teams service is unavailable, so ' + requested + ' cannot be selected; the session mode was not changed.')
+            const rootAgent = registry?.get?.(rootId)
+            if (!rootAgent) fail(409, 'The root conversation is not loaded; open it to switch to ' + requested + ' (the native Agent Teams selection needs the live root). The session mode was not changed.')
+            const before = teams.isEnabled(rootAgent) === true
+            try { await teams.setEnabled(rootAgent, nativeEnabled) }
+            catch (error) {
+              let after = null
+              try { after = teams.isEnabled(rootAgent) === true } catch {}
+              fail(502, 'Switching native Agent Teams failed: ' + String(error?.message || error) + '. The session mode was not changed.', { native: { requested: nativeEnabled, enabled: after } })
+            }
+            native = { changed: before !== nativeEnabled, enabled: teams.isEnabled(rootAgent) === true }
+          })
+        } catch (error) {
+          if (nativeFailure) return json(res, nativeFailure.status, nativeFailure.body)
+          return json(res, 503, { ok: false, rootId, mode: sessionModes.get(rootId), native, error: String(error?.message || error) })
         }
-        const mode = sessionModes.set(rootId, requested)
         decisionInbox.sync(registry?.get?.(rootId))
         return json(res, 200, { ok: true, rootId, mode, native })
       }
@@ -430,7 +441,7 @@ export function apply(ctx, config = {}) {
           const meta={source:'settings-ui',sessionId,cwd,reason:body.reason||action,userInstruction:body.userInstruction||body.user_instruction||''}
           if(action==='config-stage')return json(res,200,{ok:true,staged:await configStore.stage(body.change,{...meta,expected:body.expected})})
           if(action==='config-commit')return json(res,200,{ok:true,...await configStore.commit(body.id)})
-          if(action==='config-discard')return json(res,200,{ok:true,...configStore.discard(body.id)})
+          if(action==='config-discard')return json(res,200,{ok:true,...await configStore.discard(body.id)})
           return json(res,200,{ok:true,...await configStore.revert(body.id,meta)})
         } catch(error) { return json(res,400,{ok:false,error:String(error?.message||error)}) }
       }
