@@ -648,6 +648,9 @@ async function startRepairAssistant(){
   try{
     const sent=await call('cutover/repair/start',{confirm:true});
     if(!sent.ok)throw Error(refusal(sent.body,'Could not start the repair assistant.'));
+    if(cutoverOwn()&&cutover.data?.repair===repair&&['STARTING','READY','FAILED'].includes(sent.body?.status)){
+      cutover.data={...cutover.data,repair:{...repair,status:sent.body.status,error:sent.body.error??null}};
+    }
     repairUi.note='Starting the repair assistant…';
   }catch(e){tab.close();repairUi.tab=null;repairUi.note=e.message;}
   finally{repairUi.launching=false;paintCutover();void readCutover(true);}
@@ -655,6 +658,7 @@ async function startRepairAssistant(){
 function paintRepair(repair){
   const shown=repair?.needed===true;
   $('cutoverRepair').hidden=!shown;
+  $('cutoverRepairChecklist').hidden=!shown;
   if(!shown)return;
   const button=$('cutoverRepairGo'), manual=$('cutoverManual');
   manual.hidden=repair.manualUrl!=='/api/v1/cutover/manual';

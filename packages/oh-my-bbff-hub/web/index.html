@@ -97,10 +97,6 @@
                   <a id="cutoverManual" class="cutover-manual" hidden>Recovery manual</a>
                 </div>
                 <p id="cutoverRepairNote" class="cutover-stop-line" role="status" hidden></p>
-                <div class="cutover-progress"><h4>Repair checklist</h4>
-                  <p id="cutoverCheckNote" class="cutover-stop-line" role="status"></p>
-                  <ul id="cutoverChecks" class="cutover-checks"></ul>
-                </div>
               </section>
               <div id="cutoverActions" class="cutover-actions" hidden>
                 <button id="cutoverReview" class="button button-primary" type="button" hidden>Review confirmation</button>
@@ -111,6 +107,10 @@
               </div>
               <details id="cutoverDetails" class="cutover-details" hidden>
                 <summary>Details</summary>
+                <div id="cutoverRepairChecklist" class="cutover-progress" hidden><h4>Repair checklist</h4>
+                  <p id="cutoverCheckNote" class="cutover-stop-line" role="status"></p>
+                  <ul id="cutoverChecks" class="cutover-checks"></ul>
+                </div>
                 <p id="cutoverDiagnostic" class="cutover-stop-line" hidden></p>
               <div id="cutoverRecovery" class="cutover-callout" data-tone="warning" hidden>
                 <h4 id="cutoverStoppedAt"></h4>

@@ -1912,7 +1912,9 @@ a.button {
 .cutover-details > summary { width: fit-content; cursor: pointer; min-height: 36px; padding: 6px 0; color: var(--dsw-alias-label-secondary); font-size: .85rem; }
 .cutover-details > :not(summary) { margin-top: 10px; }
 .cutover .button.cutover-undo { flex: 0 0 auto; background: transparent; border-color: transparent; color: var(--dsw-alias-label-secondary); text-decoration: underline; text-underline-offset: 3px; padding-inline: 0; }
-#cutoverServe .cutover-group + .cutover-group, #cutoverServe .cutover-group p + .cutover-group { margin-top: 8px; }
+.cutover-manual { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 4px; color: var(--dsw-alias-label-secondary); text-underline-offset: 3px; }
+.cutover-manual:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 3px; }
+.cutover-checks { display: grid; gap: 5px; margin-top: 8px; padding: 0; font-size: .875rem; }
 .cutover #cutoverStatus { padding: 0; border: 0; background: none; }
 .cutover-tag, .cutover-step-state {
   width: fit-content;
