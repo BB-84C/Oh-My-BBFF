@@ -12,7 +12,11 @@ const send=(res,status,body='',headers={})=>{res.writeHead(status,{...noStore,'C
 const redirect=(res,path,headers={})=>send(res,303,'',{Location:path,...headers});
 const cookieKey=s=>createHash('sha256').update(s).digest('hex');
 const safeMethod=m=>['GET','HEAD','OPTIONS'].includes(m);
+const sessionPattern=/^(?:session-|ses[-_])[\w-]{1,124}$/;
+export function safeSession(value){return typeof value==='string'&&sessionPattern.test(value)?value:'';}
+function rootPath(session,tried){const q=new URLSearchParams();if(session)q.set('bbff_session',session);if(tried)q.set(marker,tried);return '/'+(q.size?'?'+q.toString():'');}
 function allowed(req, endpoint, upgrade=false){
+  if(!endpoint)return false;
   const origin=`${endpoint.scheme}://${endpoint.authority}`;
   if(!['http','https'].includes(endpoint.scheme)||req.headers.host!==endpoint.authority)return false;
   if(req.headers.origin!==undefined&&req.headers.origin!==origin)return false;
@@ -45,9 +49,32 @@ export async function listenPublic(server,requested,excluded=[]){
   }
   throw Error('No nonreserved public port available');
 }
+export function makePairHandler(devices){
+  const budgets=new Map();
+  async function pair(req,res,route,u){
+    const session=safeSession(u.searchParams.get('bbff_session'));
+    const form=session?html.replace('action="/_bbff/pair"',`action="/_bbff/pair?bbff_session=${session}"`):html;
+    // A no-referrer navigation policy turns the Origin of a native HTML form POST into null.
+    // This form contains no URL secret; allow only its same-origin referrer and keep strict Origin admission.
+    if(req.method==='GET')return send(res,200,form,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
+    if(req.method!=='POST')return send(res,405,'Method not allowed.');
+    const now=Date.now(), addr=req.socket.remoteAddress??'';
+    for(const [k,b] of budgets)if(b.reset<=now)budgets.delete(k);
+    // Global limit also bounds clients behind unknown/spoofable forwarding hops.
+    for(const k of ['',addr].filter((x,i,a)=>a.indexOf(x)===i)){
+      const b=budgets.get(k)??{n:0,reset:now+60000};if(++b.n>12)return send(res,429,'Too many attempts.');budgets.set(k,b);
+    }
+    if(!/^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,'Invalid form.');
+    const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>1024){send(res,413,'Invalid form.');return;}chunks.push(c);}
+    const code=new URLSearchParams(Buffer.concat(chunks).toString('utf8')).getAll('code');
+    const grant=code.length===1?await devices.pair(code[0]):null;
+    return grant?redirect(res,rootPath(session),{'Set-Cookie':devices.cookie(grant.sid,route.scheme==='https')}):send(res,401,'Invalid or expired pairing code.');
+  }
+  return pair;
+}
 export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
   const tickets=new Map(), sockets=new Set(), tracked=new Map(), revoked=new Set();
-  const budgets=new Map();
+  const pair=makePairHandler(devices);
   const release=devices.onRevoke(id=>{revoked.add(id);for(const s of tracked.get(id)??[])s.destroy();tracked.delete(id);});
   function track(req,device,generation){
     if(req.socket.destroyed||revoked.has(device.id))return false;
@@ -61,31 +88,14 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
   function ticket(req,device,up,route){
     const now=Date.now();for(const [id,t] of tickets)if(t.expires<=now)tickets.delete(id);
     if(tickets.size>=64)return null;
-    const id=randomUUID();tickets.set(id,{device:device.id,cookie:cookieKey(req.headers.cookie),generation:up.generation,authority:route.authority,expires:now+15000});return id;
-  }
-  async function pair(req,res,route){
-    // A no-referrer navigation policy turns the Origin of a native HTML form POST into null.
-    // This form contains no URL secret; allow only its same-origin referrer and keep strict Origin admission.
-    if(req.method==='GET')return send(res,200,html,{'Content-Type':'text/html; charset=utf-8','Referrer-Policy':'same-origin'});
-    if(req.method!=='POST')return send(res,405,'Method not allowed.');
-    const now=Date.now(), addr=req.socket.remoteAddress??'';
-    for(const [k,b] of budgets)if(b.reset<=now)budgets.delete(k);
-    // Global limit also bounds clients behind unknown/spoofable forwarding hops.
-    for(const k of ['',addr].filter((x,i,a)=>a.indexOf(x)===i)){
-      const b=budgets.get(k)??{n:0,reset:now+60000};if(++b.n>12)return send(res,429,'Too many attempts.');budgets.set(k,b);
-    }
-    if(!/^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,'Invalid form.');
-    const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>1024){send(res,413,'Invalid form.');return;}chunks.push(c);}
-    const code=new URLSearchParams(Buffer.concat(chunks).toString('utf8')).getAll('code');
-    const grant=code.length===1?await devices.pair(code[0]):null;
-    return grant?redirect(res,'/',{'Set-Cookie':devices.cookie(grant.sid,route.scheme==='https')}):send(res,401,'Invalid or expired pairing code.');
+    const id=randomUUID();tickets.set(id,{device:device.id,cookie:cookieKey(req.headers.cookie),generation:up.generation,authority:route.authority,expires:now+15000,session:safeSession(pathOf(req).searchParams.get('bbff_session'))});return id;
   }
   const server=http.createServer({requestTimeout:30000,headersTimeout:10000,maxHeaderSize:16384},(req,res)=>void (async()=>{
-    const route=endpoint(), u=pathOf(req);if(!u)return send(res,400,'Invalid request target.');
+    const route=endpoint(req), u=pathOf(req);if(!u)return send(res,400,'Invalid request target.');
     if(!allowed(req,route))return send(res,403,'Invalid Host or Origin.');
-    if(u.pathname===pairPath)return pair(req,res,route);
+    if(u.pathname===pairPath)return pair(req,res,route,u);
     const device=await devices.authenticate(req.headers.cookie);
-    if(!device)return navigation(req,u)&&!u.searchParams.has(marker)?redirect(res,pairPath):send(res,401,'Pair this device first.');
+    if(!device)return navigation(req,u)&&!u.searchParams.has(marker)?redirect(res,pairPath+(safeSession(u.searchParams.get('bbff_session'))?'?bbff_session='+safeSession(u.searchParams.get('bbff_session')):'')):send(res,401,'Pair this device first.');
     if(!track(req,device))return res.destroy();
     const up=await target();
     if(req.socket.destroyed||revoked.has(device.id))return;
@@ -97,7 +107,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       const cookie=await exchange(up,route.authority);
       if(!cookie)return send(res,401,'DSH sign-in failed. Open DSH again from the Hub.');
       if(req.socket.destroyed||revoked.has(device.id))return;
-      return redirect(res,`/?${marker}=${id}`,{'Set-Cookie':route.scheme==='https'&&!/;\s*Secure(?:;|$)/i.test(cookie)?cookie+'; Secure':cookie});
+      return redirect(res,rootPath(t.session,id),{'Set-Cookie':route.scheme==='https'&&!/;\s*Secure(?:;|$)/i.test(cookie)?cookie+'; Secure':cookie});
     }
     if(u.pathname.startsWith('/_bbff/'))return send(res,404,'Not found.');
     if(u.pathname==='/'&&u.searchParams.has('token'))return send(res,400,'Open DSH from the Hub.');
@@ -120,7 +130,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
   })().catch(e=>{onError(e);if(!res.headersSent)send(res,500,'Hub request failed.');else res.destroy();}));
   server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
   server.on('upgrade',(req,socket,head)=>void (async()=>{
-    const route=endpoint(), u=pathOf(req);const reject=(code,text)=>socket.end(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    const route=endpoint(req), u=pathOf(req);const reject=(code,text)=>socket.end(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     socket.on('error',()=>{});
     if(!u||u.pathname.startsWith('/_bbff/')||!allowed(req,route,true)||req.headers.upgrade?.toLowerCase()!=='websocket')return reject(403,'Forbidden');
     const device=await devices.authenticate(req.headers.cookie);if(!device)return reject(401,'Unauthorized');

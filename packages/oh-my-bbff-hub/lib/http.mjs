@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
+import {makePairHandler} from './remote/gate.mjs';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
 const send=(res,status,message,headers={})=>{res.writeHead(status,{...baseHeaders,'Content-Type':'application/json; charset=utf-8',...headers});res.end(message===undefined?undefined:JSON.stringify(message));};
@@ -8,17 +9,24 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devices,remote,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devices,remote,published,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
+  let remotePair;
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
-    const authority=`127.0.0.1:${port()}`, origin=`http://${authority}`;
-    const method=req.method;
-    if(req.headers.host!==authority||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(['POST','DELETE'].includes(method)&&req.headers.origin!==origin))return send(res,403,{code:'ORIGIN'});
+    const local=req.headers.host===`127.0.0.1:${port()}`;
+    const route=local?{authority:req.headers.host,scheme:'http'}:published?.(req.headers.host);
+    const origin=route&&`${route.scheme}://${route.authority}`, method=req.method;
+    if(!route||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(!['GET','HEAD','OPTIONS'].includes(method)&&(req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')))return send(res,403,{code:'ORIGIN'});
     if(!req.url?.startsWith('/')||req.url.startsWith('//'))return send(res,400,{code:'BAD_REQUEST'});
     const u=new URL(req.url,origin), path=u.pathname;
     try{
+      const store=devices?.(), routes=remote?.();
+      if(!local&&path==='/_bbff/pair'&&store)return await (remotePair??=makePairHandler(store))(req,res,route,u);
+      const device=!local&&store?await store.authenticate(req.headers.cookie):null;
+      if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:'/_bbff/pair'});
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
+        if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         const tokens=u.searchParams.getAll('token'), cookie=tokens.length===1?await auth()?.redeem(tokens[0]):null;
         return cookie?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Run oh-my-bbff-hub open for a fresh link.'});
       }
@@ -27,8 +35,8 @@ export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devic
         res.writeHead(200,{...baseHeaders,'Content-Type':type});res.end(bytes);return;
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
-      if(!auth()?.authenticated(req.headers.cookie))return send(res,401,{code:'LOGIN_REQUIRED'});
-      const store=devices?.(), routes=remote?.();
+      if(local?!auth()?.authenticated(req.headers.cookie):!device)return send(res,401,{code:'LOGIN_REQUIRED'});
+      if(!local&&(device.access!=='operator'||path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'OPERATOR_REQUIRED'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
       if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,routes);
       if(store&&method==='POST'&&path==='/api/v1/devices/pairings'){
@@ -56,8 +64,8 @@ export function makeHttpServer({port,ctl,auth,openInstance,drain,serviceId,devic
         const id=path.slice('/api/v1/launch/'.length), t=tickets.get(id);
         if(!t||t.expire<=Date.now()||t.binding!==binding(req.headers.cookie))return send(res,401,{code:'INVALID_LAUNCH'});
         tickets.delete(id);
-        const launch=await openInstance?.(t.generation);
-        return launch?.cookie?send(res,303,undefined,{Location:launch.location,'Set-Cookie':launch.cookie}):send(res,409,{code:'NOT_READY'});
+        const launch=await openInstance?.(t.generation,route.authority);
+        return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
       }
       if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{revision:revision(),instances:[ctl.view()]});
       if(method==='GET'&&path==='/api/v1/instances/web/logs'){
