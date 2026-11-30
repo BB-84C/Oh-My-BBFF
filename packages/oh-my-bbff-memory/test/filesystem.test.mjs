@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import fs from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join, parse, resolve, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +13,7 @@ import { createMemoryInjection } from '../lib/injection.js'
 import { createSessionReadCache } from '../lib/session-reads.js'
 import { normalizeSettings } from '../lib/settings.js'
 import { readUtf8Bounded } from '../lib/io.js'
+import { candidateInventory } from '../lib/dreaming/candidates.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const base = resolve(process.env.BBFF_TEST_ARTIFACTS || join(repo, '.dsh', 'artifacts', 'memory-fs-fix'))
@@ -55,6 +57,45 @@ function mockFs(t, key, replacement) {
   t.after(() => { fs[key] = original; syncBuiltinESMExports() })
 }
 const original = Buffer.from('# 示例\r\nBefore 🌙\n')
+
+test('legacy JSON mutation lock reports the recorded PID and preserves every byte', async t => {
+  const f = fixture(t), path = join(f.paths.dreamingRoot, 'mutation.lock'), tool = toolSurface(f)
+  fs.mkdirSync(f.paths.dreamingRoot, { recursive: true })
+  const record = JSON.stringify({ token: 'legacy-fixture-token', pid: 123456, at: 2000 }) + '\n'
+  fs.writeFileSync(path, record)
+  const args = { scope: 'workspace', file: 'locked.md', content: 'blocked' }, preview = await tool('memory_write', args)
+  await assert.rejects(tool('memory_write', { ...args, apply: true, previewToken: preview.previewToken }), error => {
+    assert.equal(error.code, 'memory-legacy-mutation-lock')
+    assert.ok(error.message.includes(path))
+    assert.match(error.message, /PID 123456/)
+    assert.match(error.message, /stop every DSH process.*confirm.*has exited.*delete only/i)
+    return true
+  })
+  assert.equal(fs.readFileSync(path, 'utf8'), record)
+  assert.equal(fs.existsSync(f.local('locked.md')), false)
+  assert.equal(fs.existsSync(f.paths.changelogPath), false)
+})
+
+test('candidate inventory cannot see a proposal before atomic publication', async t => {
+  const f = fixture(t), tool = toolSurface(f), rename = fsPromises.rename
+  let observed = false
+  fsPromises.rename = async (from, to) => {
+    if (to.startsWith(f.paths.candidateRoot + (process.platform === 'win32' ? '\\' : '/'))) {
+      observed = true
+      assert.ok(from.endsWith('.tmp') && to.endsWith('.md'))
+      assert.equal(fs.existsSync(to), false)
+      assert.equal(candidateInventory({ paths: f.paths }).total, 0)
+      assert.match(fs.readFileSync(from, 'utf8'), /synthetic proposal/)
+    }
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  try {
+    const proposal = await tool('memory_candidate', { scope: 'workspace', text: 'synthetic proposal' })
+    assert.equal(observed, true, 'candidate should publish via sibling rename')
+    assert.equal(candidateInventory({ paths: f.paths }).items[0].path, proposal.path)
+  } finally { fsPromises.rename = rename;syncBuiltinESMExports() }
+})
 
 test('memory_delete applies across volumes and its history restores exact bytes', async t => {
   const f = fixture(t), target = f.local('original.md'), tool = toolSurface(f)

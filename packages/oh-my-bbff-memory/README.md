@@ -28,6 +28,25 @@ To install the whole family in one step, use the meta bundle instead:
 `dsh plugin --profile <profile> add oh-my-bbff`. It installs Widgets and this package together
 ([oh-my-bbff](../oh-my-bbff/README.md)).
 
+### Upgrading or rolling back Memory
+
+For both the default install and split profiles, stop all DSH processes sharing the same
+`DSH_HOME` before changing Memory versions. Do not mix Memory 1.0.5 writers and writers using
+the newer PID lock. The transaction lock path stays `memory/.dreaming/mutation.lock` under
+`DSH_HOME`, but 1.0.5 uses a JSON record and the newer writer uses a process ID followed by a
+newline.
+
+If an interrupted write leaves an incompatible lock after upgrade or rollback:
+
+1. Stop every DSH process using that `DSH_HOME` and prevent it from restarting during recovery.
+2. Read the recorded PID from the error or the lock file. On rollback to 1.0.5, the old writer
+   cannot interpret the new record. The single number in the file is the PID. Confirm that the
+   recorded PID has exited. If you cannot confirm it, leave the file alone.
+3. Delete **only** that `mutation.lock` file, then restart DSH and retry. Keep the staged changes,
+   transaction journal, and snapshots for inspection if the interrupted write needs recovery.
+
+Memory never automatically deletes an incompatible lock record.
+
 ### Split profiles (Hub integration)
 
 The default install still runs Memory and the Resident in one process. The Hub can select
@@ -44,8 +63,7 @@ so unloading it can also unload those consumers. The split provider refuses repl
 in the same Cordis root. Recover from an accidental reload by restarting the affected profile.
 
 Use these roles only after both profiles have separate native storage roots and the old Resident
-has shut down. Before upgrading the Memory writer, quiesce all old Memory writers. The lock path is
-unchanged, but a new writer uses a PID record and deliberately refuses the old JSON lock format. Move its exact native task to the worker profile while paused and preserve its
+has shut down. Move its exact native task to the worker profile while paused and preserve its
 session, model selection, and review checkpoint. Do not run the composite and split profiles
 against the same home. Markdown, change history and archives stay shared, along with locked
 settings and toggles. Interactive sessions can propose candidates, but the worker alone records

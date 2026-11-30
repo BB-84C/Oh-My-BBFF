@@ -93,6 +93,24 @@ if (process.argv[2] === 'writer') {
       assert.deepEqual(registrations.events,[]);assert.equal(registrations.resident,0);assert.equal(route.value,undefined)
     }
   })
+  test('legacy deferred injection refuses a split provider without registering anything', async t => {
+    const home=fixture(t), oldHome=process.env.DSH_HOME
+    process.env.DSH_HOME=home
+    t.after(()=>{ if(oldHome===undefined) delete process.env.DSH_HOME;else process.env.DSH_HOME=oldHome })
+    const registrations={tools:[],events:[],inject:[],resident:0},route={}
+    let delivered, disposed=false
+    const ctx=stub({root:home,registrations,route})
+    const cleanup=legacy.apply({...ctx,inject(names,callback){assert.deepEqual(names,['sessionPersistence']);delivered=callback;return {dispose(){disposed=true}}}})
+    try {
+      assert.equal(typeof delivered,'function')
+      const split=stub({root:home,registrations,route,persistence:{memoryProfileRole:'interactive'}})
+      assert.throws(()=>delivered(split),/cannot activate in a split profile/)
+      assert.deepEqual(registrations,{tools:[],events:[],inject:[],resident:0})
+      assert.equal(route.value,undefined)
+      assert.equal(existsSync(dreamingPaths({home}).statePath),false)
+    } finally { await cleanup() }
+    assert.equal(disposed,true)
+  })
   test('worker restricts schedule resolution and private control while registering no ordinary tools', async t => {
     const home=fixture(t), oldHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'

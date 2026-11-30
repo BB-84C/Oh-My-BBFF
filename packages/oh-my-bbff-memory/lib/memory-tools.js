@@ -15,6 +15,7 @@ import { dreamingPaths } from './dreaming/state.js'
 import { resolveMemoryTarget, resolveMemoryWriteTarget, readMemoryFile, stageChange, commitStage, sha1 } from './dreaming/changes.js'
 import { readUtf8Bounded } from './io.js'
 import { withMutationLock } from './mutation-lock.js'
+import { writeFileAtomic } from './storage-atomic.js'
 import { simpleDiff } from './diff.js'
 export { simpleDiff } from './diff.js'
 
@@ -163,7 +164,7 @@ export function registerMemoryTools(ctx, options) {
     const sessionFolder = createHash('sha256').update(id).digest('hex'), directory = join(paths.candidateRoot, sessionFolder), path = join(directory, new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID() + '.md')
     const metadata = { scope: selectedScope, session: id, rootSessionId: root.rootSessionId, workspaceDir: root.resolved ? root.cwd : null, originResolved: root.resolved === true, createdAt: new Date().toISOString(), status: 'proposed' }
     const content = '---\n' + Object.entries(metadata).map(([field, entry]) => field + ': ' + JSON.stringify(entry)).join('\n') + '\n---\n\n' + text + '\n'
-    mkdirSync(directory, { recursive: true });writeFileSync(path, content, 'utf8')
+    mkdirSync(directory, { recursive: true });await writeFileAtomic(path, content)
     return { path, scope: selectedScope, bytes: Buffer.byteLength(content, 'utf8'), proposed: true, accepted: false, workspaceDir: metadata.workspaceDir, originResolved: metadata.originResolved }
   })
   const disposers = []

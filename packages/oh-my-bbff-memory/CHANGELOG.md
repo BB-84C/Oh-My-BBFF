@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## Unreleased
+
+- **Recover incompatible Memory lock records explicitly.** An old JSON mutation lock now reports its path and recorded PID without retrying or removing it. The upgrade and rollback instructions cover both lock formats.
+- **Publish candidate proposals atomically.** Inventory only sees completed proposals, not their temporary files.
+
 ## 1.0.5 — cross-volume archive and observation lease
 
 - **Archive across volumes.** Archiving a memory file now survives a move between different volumes: when the rename fails with EXDEV it falls back to a copy that is verified before the original is removed, so a memory store on another drive no longer fails to archive.
@@ -224,7 +229,7 @@ All per-Agent service mutations use the actual operational getter and `agent.ctx
 
 ## Transactions, history and proposals
 
-Every operation is validated before the first target mutation: exact configured path, stage ownership, before/after hash, limits and lease. Workspace-qualified identities avoid same-basename collisions. Cooperative writers use an immediate-refusal mutation lock; foreign locks are not broken by age.
+Every operation is validated before the first target mutation: exact configured path, stage ownership, before/after hash, limits and lease. Workspace-qualified identities avoid same-basename collisions. Cooperative writers wait for the shared PID mutation lock with bounded backoff. The lock can recover verified dead PID holders, but it does not break locks by age or remove incompatible records.
 
 Cross-file filesystem atomicity is **not** claimed. Complete snapshots and a recovery journal support guarded best-effort rollback; an external edit is never overwritten by rollback. Failed/partial operations preserve stage/checkpoint and recovery evidence. Completed changelog groups are fenced by commit markers.
 
