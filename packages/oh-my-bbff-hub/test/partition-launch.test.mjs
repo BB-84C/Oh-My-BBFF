@@ -11,7 +11,7 @@ const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const text=v=>JSON.stringify(v)+'\n';
 const bundles=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'];
-async function fixture(){
+async function fixture({profileStateId}={}){
   await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'partition-unit-')),paths=partitionPaths(home),cwd=join(home,'dreaming');
   const archive=join(home,'memory.tgz'),bytes=Buffer.from('pinned tarball fixture');await writeFile(archive,bytes);
   const patchSha256={};
@@ -26,7 +26,7 @@ async function fixture(){
   await writeFile(join(paths.legacy,'workspace.json'),text({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:['dream']},tables:{workspaces:{dream:{path:cwd,sessionIds:['session-resident']}}}}));
   await writeFile(join(paths.legacy,'schedule.json'),text({unit:{name:'schedule',version:2},global:null,tables:{tasks:{'resident-task':{status:'active',record:{id:'resident-task',scheduledAt:'2026-12-01T12:00:00.000Z'},target:{kind:'session',sessionId:'session-resident'}}}}}));
   const ownership={dreamingCwd:cwd,residentTaskId:'resident-task',residentSessionId:'session-resident',residentPresetId:'oh-my-bbff-memory-dreaming',workProfiles:['base','left','right'],defaultProfile:'base',workspaceRules:[],sessionCwds:{'session-resident':cwd}};
-  const memory={tarball:archive,sha256:sha(bytes),patchSha256}, cfg={home,ownership,memory,inspectOffline:()=>[]};
+  const memory={tarball:archive,sha256:sha(bytes),patchSha256}, cfg={home,ownership,memory,inspectOffline:()=>[],...(profileStateId?{profileStateId}:{})};
   const plan=await planMigration(cfg);await applyMigration(cfg,plan.id);
   return {...cfg,paths,activationId:plan.id};
 }
@@ -77,6 +77,18 @@ test('arming requires offline disabled/enabled native readbacks for every partit
   await writeFile(receipt,text({version:1,id:f.activationId,phase:'prepared',taskId:initial.residentTaskId}));
   await assert.rejects(api.openPartitionV2(f),{code:'PARTITION_RECOVERY_REQUIRED'});
   assert.equal((await api.openPartitionV2({...f,recovery:true})).commissioningRecovery,true);
+});
+test('combined activation waits for the exact approved profile transfer; restored stale stock tasks stay fenced',async()=>{
+  const id='a'.repeat(64),f=await fixture({profileStateId:id});
+  await assert.rejects(arm(f),{code:'PARTITION_RECOVERY_REQUIRED'});
+  const pending={version:1,phase:'prepared',approval:{id,sourceProfile:'web',targetProfile:'base'}};
+  await writeFile(f.paths.profileState,text(pending));await assert.rejects(arm(f),{code:'PARTITION_RECOVERY_REQUIRED'});
+  await writeFile(f.paths.profileState,text({...pending,phase:'activated'}));await arm(f);
+  assert.equal((await api.partitionFence(f)).phase,'armed');
+  await mkdir(f.paths.legacy);
+  await writeFile(join(f.paths.legacy,'schedule.json'),await readFile(join(f.paths.frozen,'schedule.json')));
+  await assert.rejects(api.openPartitionV2(f),/stale or unapproved native tasks/i);
+  await writeFile(f.paths.profileState,text({...pending,phase:'rollback-prepared'}));assert.equal((await api.partitionFence(f)).phase,'pending');
 });
 test('a named profile argv assigns an explicit nonreserved loopback port',()=>{
   const settings={profile:api.WORKER,shim:'shim',entry:'bin',overlay:'overlay',port:48177};

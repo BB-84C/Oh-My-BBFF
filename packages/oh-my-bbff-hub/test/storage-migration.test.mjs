@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat} from 'node:fs/promises';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/migration/',import.meta.url));
 const load=async name=>import(name).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(name,import.meta.url).href)return {};throw e;});
@@ -89,6 +89,19 @@ test('crash after the last same-volume rename recovers without exposing a legacy
   const rollback={...cfg,direction:'restore',activationId:p.id},restore=await svc.planMigration(rollback);
   assert.equal((await svc.applyMigration(rollback,restore.id)).phase,'rolled-back');
   assert.deepEqual(await readFile(join(f.legacy,'schedule.json')),s.files['schedule.json']);
+});
+test('rollback escrows proven stock header bootstrap but refuses owner decisions in stock',async()=>{
+  const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]}, p=await svc.planMigration(cfg);await svc.applyMigration(cfg,p.id);
+  const cwd=s.owners.sessionCwds['session-web'],stamp='2026-11-30T03:05:00Z', stockRow={path:cwd,title:basename(cwd),sessionIds:['session-web'],createdAt:stamp,updatedAt:stamp};
+  const stock=word({boot:stockRow},['boot']);
+  await fspec(f.legacy,{'workspace.json':word({boot:{...stockRow,title:'User-owned stock title'}},['boot']),'schedule.json':sched({})});
+  const rollback={...cfg,direction:'merge',activationId:p.id};
+  await assert.rejects(svc.planMigration(rollback),/stock escape has user workspace state/i);
+  await writeFile(join(f.legacy,'workspace.json'),stock);
+  const approved=await svc.planMigration(rollback);await svc.applyMigration(rollback,approved.id);
+  assert.deepEqual(await readFile(join(f.home,'storages.bbff-escape-before-rollback','workspace.json')),stock);
+  assert.equal(decode(await readFile(join(f.legacy,'workspace.json'))).tables.workspaces.boot,undefined);
 });
 test('refuses alias, an active process, pre-existing target, unknown domain and mutated approval',async()=>{
   const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);

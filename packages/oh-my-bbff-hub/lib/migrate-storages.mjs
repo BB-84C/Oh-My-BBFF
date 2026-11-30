@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
-import {isAbsolute,relative,resolve,join,dirname,sep} from 'node:path';
+import {isAbsolute,relative,resolve,join,dirname,basename,sep} from 'node:path';
 import {lstat,mkdir,readFile,readdir,realpath,rename,open} from 'node:fs/promises';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
-import {containsPath,pathKey,ownershipSpec,mergeStorages,splitStorages,WORKER_PROFILE,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
+import {containsPath,pathKey,ownershipSpec,readStorages,mergeStorages,splitStorages,WORKER_PROFILE,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
 export {mergeStorages,splitStorages};
 
 export const digest=content=>createHash('sha256').update(content).digest('hex');
@@ -16,7 +16,7 @@ const fspath=p=>process.platform==='win32'?resolve(p).toLowerCase():resolve(p);
 export function partitionPaths(home){
   pathKey(home);const base=resolve(home), meta=join(base,'hub','partition');
   return {home:base,meta,legacy:join(base,'storages'),frozen:join(base,'storages.bbff-frozen'),
-    journal:join(meta,'activation.json'),arming:join(meta,'arming.json'),lock:join(meta,'transaction'),escapeBackup:join(base,'storages.bbff-escape-before-rollback')};
+    journal:join(meta,'activation.json'),arming:join(meta,'arming.json'),profileState:join(meta,'profile-state.json'),lock:join(meta,'transaction'),escapeBackup:join(base,'storages.bbff-escape-before-rollback')};
 }
 /** Validate each existing component; never follow symlinks, junctions or aliases. */
 export async function vetPartitionPath(home,p,{file=false,required=false}={}){
@@ -60,8 +60,9 @@ async function normalize(config){
   }
   const memory=config.memory??null;
   if(memory!==null&&(!isAbsolute(memory.tarball)||!hex(memory.sha256)||!hex(memory.patchSha256?.interactive)||!hex(memory.patchSha256?.dreaming)))throw Error('Invalid pinned Memory artifact');
+  if(config.profileStateId!==undefined&&!hex(config.profileStateId))throw Error('Invalid approved profile-state fingerprint');
   return {...p,direction,ownership,roots,names,memory:memory&&{tarball:resolve(memory.tarball),sha256:memory.sha256,patchSha256:{interactive:memory.patchSha256.interactive,dreaming:memory.patchSha256.dreaming}},
-    activationId:config.activationId,offline:()=>requireOffline(config.inspectOffline,p.home),renameDirectory:config.renameDirectory??rename};
+    profileStateId:config.profileStateId??null,activationId:config.activationId,offline:()=>requireOffline(config.inspectOffline,p.home),renameDirectory:config.renameDirectory??rename};
 }
 export async function snapshotStorages(paths,root){
   await vetPartitionPath(paths.home,root,{required:true});
@@ -99,7 +100,7 @@ function splitFacts(c,files){
   const result=splitStorages(files,c.ownership), outputs=Object.fromEntries(Object.entries(result.partitions).map(([name,rows])=>[name,sums(rows)]));
   const {sessionCwds,...policy}=c.ownership;
   const descriptor=approve({version:2,direction:'split',home:c.home,legacy:c.legacy,frozen:c.frozen,
-    ownership:policy,sessionEvidence:fingerprint(sessionCwds),memory:c.memory,legacyHashes:sums(files),destinations:{...c.roots},outputs,
+    ownership:policy,sessionEvidence:fingerprint(sessionCwds),memory:c.memory,profileStateId:c.profileStateId,legacyHashes:sums(files),destinations:{...c.roots},outputs,
     taskOwners:result.taskOwners,residentPreviousStatus:result.residentPreviousStatus});
   return {descriptor,files:result.partitions};
 }
@@ -130,12 +131,27 @@ async function splitInput(c,journal){
   if(journal?.phase==='activated'&&!frozen)throw Error('Committed partition has no frozen native source');
   return snapshotStorages(c,frozen?c.frozen:c.legacy);
 }
-async function escapeSnapshot(c){
+function proveDerivedStockWorkspace(c,workspace,authoritative){
+  // Stock initializes its empty registry from the shared Session headers. Those
+  // rows have fresh WorkspaceIds and generated titles, not authoritative membership.
+  const {ws,g,pins,archives}=readStorages({[WORKSPACE_FILE]:workspace,
+    [SCHEDULE_FILE]:Buffer.from('{"unit":{"name":"schedule","version":2},"global":null,"tables":{"tasks":{}}}')});
+  const reject=()=>{throw Error('Stock escape has user workspace state; explicit non-overwriting rollback reconciliation is required');};
+  if(g.defaultWorkspaceId!==undefined||pins.length||archives.length)reject();
+  const accounted=new Set(authoritative.flatMap(files=>Object.values(readStorages(files).ws).flatMap(row=>row.sessionIds)));
+  const seen=new Set(), paths=new Set();
+  for(const row of Object.values(ws)){
+    const p=pathKey(row.path);
+    if(Object.keys(row).length!==5||row.title!==basename(row.path)||!Number.isFinite(Date.parse(row.createdAt))||row.updatedAt!==row.createdAt||!row.sessionIds.length||paths.has(p))reject();
+    paths.add(p);
+    for(const id of row.sessionIds){if(seen.has(id)||!accounted.has(id)||c.ownership.sessionCwds[id]!==p)reject();seen.add(id);}
+  }
+}
+async function escapeSnapshot(c,authoritative){
   if(!await stat(c.legacy))return null;
-  const files=await snapshotStorages(c,c.legacy);
-  const ws=files[WORKSPACE_FILE]===undefined?null:JSON.parse(files[WORKSPACE_FILE]);
-  const sc=files[SCHEDULE_FILE]===undefined?null:JSON.parse(files[SCHEDULE_FILE]);
-  if(ws&&(!ws?.tables?.workspaces||Object.keys(ws.tables.workspaces).length||ws.global?.pendingMutation||(ws.global?.pinnedSessionIds??[]).length||(ws.global?.archivedSessionIds??[]).length)||sc&&(!sc?.tables?.tasks||Object.keys(sc.tables.tasks).length))throw Error('Stock escape has workspace/task state; explicit non-overwriting rollback reconciliation is required');
+  const files=await snapshotStorages(c,c.legacy), sc=files[SCHEDULE_FILE]===undefined?null:JSON.parse(files[SCHEDULE_FILE]);
+  if(sc&&(sc.unit?.name!=='schedule'||![1,2].includes(sc.unit.version)||!sc?.tables?.tasks||Object.keys(sc.tables.tasks).length))throw Error('Stock escape has task state; explicit non-overwriting rollback reconciliation is required');
+  if(files[WORKSPACE_FILE])proveDerivedStockWorkspace(c,files[WORKSPACE_FILE],authoritative);
   return sums(files);
 }
 async function commissioned(c,activation){
@@ -157,7 +173,7 @@ async function rollbackFacts(c,journal){
   if(c.direction==='restore'&&!virgin)throw Error('Partition data changed; preview reverse merge rather than restoring stale bytes');
   const files=c.direction==='restore'?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
   const existing=journal.phase==='rollback-prepared'?checkedApproval(journal.rollback):null;
-  const escapeHashes=existing&&await stat(c.escapeBackup)?await rootHashes(c,c.escapeBackup):await escapeSnapshot(c);
+  const escapeHashes=existing&&await stat(c.escapeBackup)?await rootHashes(c,c.escapeBackup):await escapeSnapshot(c,[original,...Object.values(partitions)]);
   return {descriptor:approve({version:2,direction:c.direction,activationId:activation.id,home:c.home,inputs,escapeHashes,legacy:c.legacy,output:sums(files)}),files};
 }
 /** Read-only fingerprint. Launchers must keep the complete home quiesced across apply. */

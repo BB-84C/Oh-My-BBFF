@@ -30,14 +30,22 @@ export async function partitionFence({home}){
   const paths=partitionPaths(home);
   try{
     await vetPartitionPath(paths.home,paths.frozen);
-    const journal=await loadPartitionRecord(paths,paths.journal);
-    if(!journal)return {phase:await optionalFile(paths.frozen)?'pending':'clear'};
-    if(journal.phase==='rolled-back')return {phase:'rolled-back',activationId:checkedApproval(journal.approval).id};
-    const id=checkedApproval(journal.approval).id, armed=await loadPartitionRecord(paths,paths.arming);
-    return {phase:journal.phase==='activated'&&armed?.activationId===id?'armed':'pending',activationId:id};
+    const journal=await loadPartitionRecord(paths,paths.journal), profileState=await loadPartitionRecord(paths,paths.profileState);
+    if(!journal)return {phase:await optionalFile(paths.frozen)||profileState&&profileState.phase!=='rolled-back'?'pending':'clear'};
+    const approved=checkedApproval(journal.approval), id=approved.id;
+    if(journal.phase==='rolled-back')return {phase:approved.profileStateId&&!(profileState?.phase==='rolled-back'&&profileState.approval?.id===approved.profileStateId)?'pending':'rolled-back',activationId:id};
+    const armed=await loadPartitionRecord(paths,paths.arming);
+    if(journal.phase==='activated'&&armed){await proveProfileState(paths,approved);verifyArming(armed,{approved,digest:fingerprint(journal)});return {phase:'armed',activationId:id};}
+    return {phase:'pending',activationId:id};
   }catch{return {phase:'pending'};}
 }
+async function proveProfileState(paths,approved){
+  const state=await loadPartitionRecord(paths,paths.profileState);
+  if(!state&&approved.profileStateId===null)return;
+  if(state?.phase!=='activated'||state.version!==1||state.approval?.id!==approved.profileStateId||state.approval?.sourceProfile!=='web'||state.approval?.targetProfile!==approved.ownership.defaultProfile)throw error('PARTITION_RECOVERY_REQUIRED','Profile state transfer is missing or not committed for this activation');
+}
 async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false}={}){
+  if(armSchedules)await proveProfileState(paths,approved);
   const {home}=paths,{memory,ownership}=approved;
   if(!memory||!isAbsolute(memory.tarball)||!hex.test(memory.sha256)||!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Complete partition activation proof and pinned Memory tarball required');
   const archive=await lstat(memory.tarball);
@@ -67,7 +75,16 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
     residentSessionId:ownership.residentSessionId,residentTaskId:ownership.residentTaskId,residentPreviousStatus:approved.residentPreviousStatus,
     activationDigest,activationId:approved.id,approval:approved.id};
 }
-async function inspectInitial({paths,approved},proof){
+async function verifyEscape({paths,approved},{initial=false}={}){
+  const file=join(paths.legacy,SCHEDULE_FILE);await vetPartitionPath(paths.home,file,{file:true});
+  if(!await optionalFile(file))return;
+  const doc=JSON.parse(await regular(file,{limit:32*1024*1024})), tasks=doc?.tables?.tasks;
+  if(doc?.unit?.name!=='schedule'||![1,2].includes(doc.unit.version)||!tasks||typeof tasks!=='object'||Array.isArray(tasks))throw error('PARTITION_RECOVERY_REQUIRED','Stock escape native Schedule store is unreadable or unverified');
+  const ids=Object.keys(tasks);
+  if(initial&&ids.length||ids.some(id=>Object.hasOwn(approved.taskOwners,id)))throw error('PARTITION_RECOVERY_REQUIRED','The stock default root contains stale or unapproved native tasks');
+}
+async function inspectInitial(opened,proof){
+  const {paths,approved}=opened;await verifyEscape(opened,{initial:true});
   const seen=new Set();
   for(const p of proof.profiles){
     const tree=await snapshotStorages(paths,p.storageRoot), expected=approved.outputs[p.name];
@@ -104,6 +121,7 @@ export async function armPartition({home,activationId,inspectOffline,inspectComp
   return withFileLock(paths.lock,async()=>{
     await requireOffline(inspectOffline,paths.home);
     const opened=await activation(home,activationId), pending=await loadPartitionRecord(paths,paths.arming);
+    await proveProfileState(paths,opened.approved);
     if(pending){verifyArming(pending,opened);return pending;}
     const proof=await inspectPinned(opened);await inspectInitial(opened,proof);
     const compositions=Object.create(null);
@@ -124,6 +142,7 @@ export async function armPartition({home,activationId,inspectOffline,inspectComp
 export async function openPartitionV2({home,activationId,recovery=false}){
   const opened=await activation(home,activationId), {paths}=opened;
   verifyArming(await loadPartitionRecord(paths,paths.arming),opened);
+  await verifyEscape(opened);
   const receipt=await loadPartitionRecord(paths,join(paths.home,'memory','.dreaming','worker-commissioning.json'));
   const commissioningRecovery=receipt?.id===activationId&&(receipt.phase!=='armed'||receipt.version!==1||receipt.taskId!==opened.approved.ownership.residentTaskId);
   if(commissioningRecovery&&!recovery)throw error('PARTITION_RECOVERY_REQUIRED','An interrupted Resident commissioning requires explicit recovery');
@@ -204,7 +223,7 @@ export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fet
     let response;
     try{response=await fetchImpl(endpoint+CONTROL_PATH,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(body?20000:5000),headers:{Authorization:'Bearer '+secret,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});}
     catch{throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');}
-    const data=await boundedJson(response);
+    let data;try{data=await boundedJson(response);}catch{throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');}
     if(!response.ok||data?.ok!==true){
       const code=data?.code;
       if(code==='writer-held')throw error('DREAMING_WRITER_HELD');
@@ -221,7 +240,8 @@ export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fet
     const nextDueAt=state==='active'&&Number.isFinite(schedule.nextDueAt)?schedule.nextDueAt:null;
     const codes=['writer-held','state-unavailable','schedule-unavailable','commissioning-required','commissioning-recovery-required'];
     const health=codes.includes(data.health?.code)?{code:data.health.code}:null;
-    const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)};
+    const recovery=proof.commissioningRecovery===true&&health?.code==='commissioning-recovery-required'&&!commissioning.armed;
+    const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)||recovery&&['paused','active'].includes(state)};
     const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled]);
     return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps},autoWake:data.autoWake};
   }
