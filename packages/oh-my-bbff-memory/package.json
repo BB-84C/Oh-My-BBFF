@@ -1,6 +1,7 @@
 {
   "name": "oh-my-bbff-memory",
-  "version": "1.0.6",
+  "version": "1.0.7",
+  "oh-my-bbff": { "sharedHome": 1 },
   "engines": { "dsh": ">=0.2.2-rc.2" },
   "type": "module",
   "description": "Oh-My-BBFF Memory — Markdown memory for DeepSeek Harness: full-resident or routed injection, memory tools, session toggles, and an in-process Dreaming Resident.",

@@ -3,8 +3,8 @@
   "generatedBy": "scripts/generate-skill.mjs",
   "template": "lib/prompt-defaults.json#skill",
   "current": {
-    "version": "1.0.6",
-    "packagePath": "this-package/oh-my-bbff-memory@1.0.6",
+    "version": "1.0.7",
+    "packagePath": "this-package/oh-my-bbff-memory@1.0.7",
     "member": "package/skills/update-memory/SKILL.md",
     "sha256": "f9d28fed522b00820831844c70f2a0e5290328fd9a018725a16a9cc3d45db4dd",
     "bytes": 4462,
@@ -281,6 +281,14 @@
     {
       "version": "1.0.6",
       "packagePath": "this-package/oh-my-bbff-memory@1.0.6",
+      "member": "package/skills/update-memory/SKILL.md",
+      "sha256": "f9d28fed522b00820831844c70f2a0e5290328fd9a018725a16a9cc3d45db4dd",
+      "bytes": 4462,
+      "origin": "current-pack-generated-from-prompt-defaults"
+    },
+    {
+      "version": "1.0.7",
+      "packagePath": "this-package/oh-my-bbff-memory@1.0.7",
       "member": "package/skills/update-memory/SKILL.md",
       "sha256": "f9d28fed522b00820831844c70f2a0e5290328fd9a018725a16a9cc3d45db4dd",
       "bytes": 4462,

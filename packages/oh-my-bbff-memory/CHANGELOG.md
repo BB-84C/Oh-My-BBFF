@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.7 — hardened shared-home locks
+
+- Publish complete PID lock records atomically, release only the acquired lock identity, and keep crash recovery bounded. Cooperating writers must run the compatible package on a local filesystem that supports hard links.
+- Declare shared-home compatibility so Hub can validate the actual installed package before starting peers.
+
 ## 1.0.6 — independent Dreaming profile
 
 - **Separate interactive Memory from Dreaming.** The Hub can run ordinary Memory in working profiles and the existing Resident in a dedicated worker without loading it twice. Standalone installs still use the default combined entry.
