@@ -56,7 +56,7 @@ async function entryPath(input){
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],partition,peer,controlToken,excludePorts=()=>[]}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],partition,peer,controlToken,excludePorts=()=>[],localCutover=false}){
   let resolved, lastLog=null, cachedToken=null, canaryCookie=null;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
@@ -94,13 +94,14 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async prepare(generation,row){
       const port=await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
       const files=paths.generation(generation);
-      const overlay=partition?overlayFor(partition):'[]\n';
+      const overlay=partition?overlayFor(partition):localCutover?'- id: mobile-gateway\n  disabled: true\n- id: mobile-session-hydrate\n  disabled: true\n':'[]\n';
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:files.overlay,port,heapMiB,authorities,profile}),...(partition?{profile,storageRoot:partition.storageRoot,activationDigest:partition.activationDigest,overlayDigest:digest(overlay)}:{})};
       await writeFile(files.overlay,overlay,{mode:0o600,flag:'wx'});
-      if(partition){
+      if(partition||localCutover){
         const args=spec.args.slice(0,spec.args.indexOf('--host'));
         const dump=await exec(resolved.exe,[...args,'--dump-config'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:12000,maxBuffer:2**20});
-        assertComposition(dump.stdout,profile);
+        if(partition)assertComposition(dump.stdout,profile);
+        if(localCutover&&!['mobile-gateway','mobile-session-hydrate'].every(id=>new RegExp('^- id: '+id+'\\r?\\n(?:(?!^- id:)[^\\n]*\\n)*?^  disabled: true\\s*$', 'm').test(dump.stdout)))throw Error('Legacy mobile gateway disable overlay was not effective');
       }
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;canaryCookie=null;

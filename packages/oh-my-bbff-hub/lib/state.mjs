@@ -13,11 +13,12 @@ export function validateState(s) {
   const workerName='bbff-dreaming';
   const bad=()=>{throw Error('Invalid Hub state (schema, identity, revision or port); preserved without changes');};
   if(s?.schemaVersion!==1||!integer(s.revision)||!uuid(s.homeId)||!isPort(s.hubPort)||!s.instances?.web||Object.keys(s.instances).some(k=>k!==PROFILE&&k!==workerName))bad();
+  if(s.cutoverGate!==undefined&&(s.cutoverGate!==true||s.instances[workerName]))bad();
   const occupied=new Set();
   for(const [name,r] of Object.entries(s.instances)){
   if(!r||!['stopped','running'].includes(r.desired)||!stamp(r.lastTransitionUtc)||!(r.lastFailure===null||nonempty(r.lastFailure))||!r.retry||!integer(r.retry.consecutiveFailures)||typeof r.retry.latched!=='boolean'||!(r.retry.nextAttemptAtUtc===null||stamp(r.retry.nextAttemptAtUtc)))bad();
   const portValid=n=>n===null||(isPort(n)&&n!==s.hubPort&&!BACKEND_RESERVED_PORTS.includes(n));
-  if(!portValid(r.backendPort)||!portValid(r.publicPort)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
+  if(!portValid(r.backendPort)||!portValid(r.publicPort)&&!(s.cutoverGate&&name===PROFILE&&r.publicPort===3080)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
   if(name===workerName&&r.publicPort!==null)bad();
   for(const port of [r.backendPort,r.publicPort])if(port!==null){if(occupied.has(port))bad();occupied.add(port);}
   if(r.launch!==null&&(!uuid(r.launch?.generation)||!stamp(r.launch?.preparedAtUtc)||!/^[0-9a-f]{64}$/.test(r.launch?.specDigest??'')||r.backendPort===null))bad();
@@ -31,14 +32,14 @@ async function ensureDir(path,recursive=false){
   const info=await lstat(path);
   if(!info.isDirectory()||info.isSymbolicLink())throw Error(`Unsafe Hub directory: ${path}`);
 }
-export async function openState(paths,port,{ now=Date.now, preparePrivate, partitioned=false }={}) {
+export async function openState(paths,port,{ now=Date.now, preparePrivate, partitioned=false, cutoverGate=false }={}) {
   if(!isPort(port))throw Error('Invalid Hub port');
   await ensureDir(paths.home,true);
   await ensureDir(paths.root);
   await preparePrivate?.(paths.root);
   for(const dir of paths.directories.slice(1))await ensureDir(dir);
   const empty=()=>({desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:zeroRetry(),lastFailure:null,lastTransitionUtc:new Date(now()).toISOString()});
-  const initial=()=>({schemaVersion:1,revision:0,homeId:randomUUID(),hubPort:port,instances:{web:empty(),...(partitioned?{'bbff-dreaming':empty()}: {})}});
+  const initial=()=>({schemaVersion:1,...(cutoverGate?{cutoverGate:true}:{}),revision:0,homeId:randomUUID(),hubPort:port,instances:{web:empty(),...(partitioned?{'bbff-dreaming':empty()}: {})}});
   const read=async()=>{
     try{const info=await lstat(paths.state);if(!info.isFile()||info.isSymbolicLink())throw Error('Unsafe Hub state file');}
     catch(e){if(e.code==='ENOENT')return null;throw e;}
@@ -51,6 +52,7 @@ export async function openState(paths,port,{ now=Date.now, preparePrivate, parti
   let current=await withFileLock(paths.state,async()=>{
     const old=await read();
     if(old){
+      if(!!old.cutoverGate!==cutoverGate)throw Error('Cutover mode disagrees with the existing Hub state');
       if(!partitioned&&old.instances['bbff-dreaming'])throw Error('This Hub has commissioned partitions and must reopen with the activation proof');
       if(partitioned&&!old.instances['bbff-dreaming']){
         if(old.instances.web.launch||old.instances.web.desired!=='stopped')throw Error('Stop the legacy generation before commissioning partitions');

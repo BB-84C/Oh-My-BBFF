@@ -39,8 +39,8 @@ function headersOf(headers,{upgrade=false,request=false,cookieName}={}){
   if(upgrade){out.connection='Upgrade';out.upgrade='websocket';}
   return out;
 }
-export async function listenPublic(server,requested,excluded=[]){
-  const denied=new Set([...BACKEND_RESERVED_PORTS,...excluded]);
+export async function listenPublic(server,requested,excluded=[],{cutover=false}={}){
+  const denied=new Set([...BACKEND_RESERVED_PORTS.filter(p=>!(cutover&&requested===3080&&p===3080)),...excluded]);
   if(requested!=='auto'&&(!Number.isInteger(requested)||requested<1||requested>65535||denied.has(requested)))throw Error('Public port is invalid or reserved');
   for(let i=0;i<10;i++){
     const started=once(server,'listening');server.listen({host:loopback,port:requested==='auto'?0:requested,exclusive:true});await started;

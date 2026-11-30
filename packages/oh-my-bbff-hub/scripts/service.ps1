@@ -1,12 +1,13 @@
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory,Position=0)][ValidateSet('install','start','stop','status','uninstall')][string]$Action,
+  [Parameter(Mandatory,Position=0)][ValidateSet('install','start','disable','stop','status','uninstall')][string]$Action,
   [ValidatePattern('^(Oh-My-BBFF-Hub|BBFF-Hub-Spike-[A-Za-z0-9-]{1,50})$')][string]$TaskName='Oh-My-BBFF-Hub',
   [ValidateRange(1,65535)][int]$Port=3079,
   [Alias('Home')][string]$DshHome,
   [string]$Node=(Get-Command node.exe -ErrorAction Stop).Source,
   [string]$Cli=(Join-Path $PSScriptRoot '..\bin\oh-my-bbff-hub.mjs'),
-  [string]$DshEntry
+  [string]$DshEntry,
+  [string]$CutoverConfig
 )
 $ErrorActionPreference='Stop'
 function Item($path){ $i=Get-Item -LiteralPath $path; if($i.PSIsContainer){throw 'Expected a file'}; $i.FullName }
@@ -15,6 +16,7 @@ function X($s){[Security.SecurityElement]::Escape([string]$s)}
 if($Port -in @(3080,3081) -or ($TaskName.StartsWith('BBFF-Hub-Spike-') -and $Port -eq 3079)){throw 'Refusing reserved port'}
 $Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot 'run-hidden.vbs'); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
 if($DshEntry){$DshEntry=Item $DshEntry}
+if($CutoverConfig){if(!$DshEntry){throw 'DSH entry required in cutover mode'};$CutoverConfig=Item $CutoverConfig}
 $oldHome=$env:DSH_HOME
 try{
   if($DshHome){$env:DSH_HOME=$DshHome}
@@ -24,11 +26,12 @@ try{
   if(![IO.Path]::IsPathRooted($homePath) -or [IO.Path]::GetPathRoot($homePath).TrimEnd('\') -eq $homePath.TrimEnd('\')){throw 'Invalid service home'}
   $env:DSH_HOME=$homePath
   $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $hash=[Security.Cryptography.SHA256]::Create(); try{$bytes=$hash.ComputeHash([Text.Encoding]::UTF8.GetBytes("$sid|$TaskName|$homePath|$Port|$Node|$Cli|$DshEntry"))}finally{$hash.Dispose()}
+  $hash=[Security.Cryptography.SHA256]::Create(); try{$bytes=$hash.ComputeHash([Text.Encoding]::UTF8.GetBytes("$sid|$TaskName|$homePath|$Port|$Node|$Cli|$DshEntry$(if($CutoverConfig){'|'+$CutoverConfig})"))}finally{$hash.Dispose()}
   $id=([BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()).Substring(0,32)
   $description="Oh-My-BBFF Hub registration $id"
   $arguments='//B //Nologo '+(Q $vbs)+' '+(Q $homePath)+' '+(Q $Node)+' '+(Q $Cli)+' '+$Port+' '+$id
   if($DshEntry){$arguments+=' '+(Q $DshEntry)}
+  if($CutoverConfig){$arguments+=' '+(Q $CutoverConfig)}
   $cwd=Split-Path -Parent $Cli
   function Lookup { Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue }
   function Owned {
@@ -44,10 +47,13 @@ try{
     if($LASTEXITCODE -ne 0){throw "Hub service $method did not verify"}
     $s | ConvertFrom-Json
   }
-  function StopOwned {
+  function DisableOwned {
     if(!(Owned)){throw 'Hub task not installed'}
     Disable-ScheduledTask -TaskName $TaskName -TaskPath '\' | Out-Null
     if((Owned).Settings.Enabled){throw 'Could not verify task disabled; no drain sent'}
+  }
+  function StopOwned {
+    DisableOwned
     Control 'drain'
     # Scheduler wrapper can still be associated with a terminated Node action briefly.
     # /End is not used for the Hub or child lifecycle.
@@ -87,6 +93,7 @@ try{
       do {try{$runtime=Control 'status';if($runtime.running){$runtime|ConvertTo-Json -Compress;return}}catch{};Start-Sleep -Milliseconds 500}while((Get-Date) -lt $end)
       throw 'Scheduled Hub listener did not verify in time'
     }
+    'disable' { DisableOwned; @{enabled=$false}|ConvertTo-Json -Compress }
     'stop' { StopOwned | ConvertTo-Json -Compress }
     'uninstall' {
       if(Owned){$null=StopOwned; Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false}
