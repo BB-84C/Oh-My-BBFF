@@ -5,7 +5,7 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
-import {checkedApproval,digest,fingerprint,loadPartitionRecord,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
+import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
 export const WORKER=WORKER_PROFILE;
 export const CONTROL_PATH='/oh-my-bbff-memory/dreaming/control';
@@ -88,7 +88,7 @@ async function inspectInitial(opened,proof){
   const seen=new Set();
   for(const p of proof.profiles){
     const tree=await snapshotStorages(paths,p.storageRoot), expected=approved.outputs[p.name];
-    if(fingerprint(Object.fromEntries(Object.entries(tree).map(([name,value])=>[name,digest(value)])))!==fingerprint(expected))throw Error('Native storage bytes no longer match the approved partition');
+    if(!matchesStorageApproval(tree,expected))throw Error('Native storage bytes no longer match the approved partition');
     const {ts}=readStorages(tree);
     for(const id of Object.keys(ts)){
       if(seen.has(id)||approved.taskOwners[id]!==p.name)throw Error('Duplicate or misowned native schedule row');
@@ -101,7 +101,7 @@ async function inspectInitial(opened,proof){
   }
   if(seen.size!==Object.keys(approved.taskOwners).length)throw Error('Native schedule census is incomplete');
   const original=await snapshotStorages(paths,paths.frozen);
-  if(fingerprint(Object.fromEntries(Object.entries(original).map(([name,bytes])=>[name,digest(bytes)])))!==fingerprint(approved.legacyHashes))throw Error('Frozen default root changed');
+  if(!matchesStorageApproval(original,approved.legacyHashes))throw Error('Frozen default root changed');
 }
 /** Read-only commissioning proof; requires pristine storage. Never use after native delivery. */
 export async function openPartition({home,activationId}){

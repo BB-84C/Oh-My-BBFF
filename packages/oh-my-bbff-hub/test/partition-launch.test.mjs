@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {buildArgv,createLaunchOps} from '../lib/launch.mjs';
 import {applyMigration,planMigration,partitionPaths} from '../lib/migrate-storages.mjs';
 import * as api from '../lib/partition-launch.mjs';
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/migration/',import.meta.url));
+const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/rollback-review/',import.meta.url));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const text=v=>JSON.stringify(v)+'\n';
 const bundles=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'];

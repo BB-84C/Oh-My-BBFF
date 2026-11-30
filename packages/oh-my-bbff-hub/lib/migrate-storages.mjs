@@ -10,7 +10,11 @@ const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const stable=(v)=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
 export const fingerprint=v=>digest(JSON.stringify(stable(v)));
 const sums=files=>Object.fromEntries(Object.entries(files).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,content])=>[key,digest(content)]));
+const authority=files=>Object.fromEntries(Object.entries(files).filter(([name])=>name===WORKSPACE_FILE||name===SCHEDULE_FILE));
+/** The native projection cache is copied, never part of approval identity. */
+export const storageApprovalHashes=files=>sums(authority(files));
 const same=(a,b)=>fingerprint(a)===fingerprint(b);
+export const matchesStorageApproval=(files,approved)=>!!approved&&same(storageApprovalHashes(files),authority(approved));
 const stat=async p=>{try{return await lstat(p);}catch(e){if(e.code==='ENOENT')return null;throw e;}};
 const fspath=p=>process.platform==='win32'?resolve(p).toLowerCase():resolve(p);
 export function partitionPaths(home){
@@ -61,8 +65,11 @@ async function normalize(config){
   const memory=config.memory??null;
   if(memory!==null&&(!isAbsolute(memory.tarball)||!hex(memory.sha256)||!hex(memory.patchSha256?.interactive)||!hex(memory.patchSha256?.dreaming)))throw Error('Invalid pinned Memory artifact');
   if(config.profileStateId!==undefined&&!hex(config.profileStateId))throw Error('Invalid approved profile-state fingerprint');
+  if(config.beforeMutation!==undefined&&typeof config.beforeMutation!=='function')throw Error('Invalid pre-mutation callback');
+  let writing=false;
+  const willWrite=async()=>{if(!writing){await config.beforeMutation?.();writing=true;}};
   return {...p,direction,ownership,roots,names,memory:memory&&{tarball:resolve(memory.tarball),sha256:memory.sha256,patchSha256:{interactive:memory.patchSha256.interactive,dreaming:memory.patchSha256.dreaming}},
-    profileStateId:config.profileStateId??null,activationId:config.activationId,offline:()=>requireOffline(config.inspectOffline,p.home),renameDirectory:config.renameDirectory??rename};
+    profileStateId:config.profileStateId??null,activationId:config.activationId,offline:()=>requireOffline(config.inspectOffline,p.home),renameDirectory:config.renameDirectory??rename,willWrite};
 }
 export async function snapshotStorages(paths,root){
   await vetPartitionPath(paths.home,root,{required:true});
@@ -83,8 +90,9 @@ export async function snapshotStorages(paths,root){
   }
   await walk(root);return files;
 }
-const rootHashes=async(c,dir)=>sums(await snapshotStorages(c,dir));
-async function prove(c,dir,expected){if(!same(await rootHashes(c,dir),expected))throw Error('Storage tree hash changed');}
+const rootHashes=async(c,dir)=>storageApprovalHashes(await snapshotStorages(c,dir));
+async function prove(c,dir,expected){if(!same(await rootHashes(c,dir),authority(expected)))throw Error('Storage tree hash changed');}
+async function persist(c,journal){await c.offline();await c.willWrite();await save(c,c.journal,journal);}
 export function checkedApproval(value){
   if(value?.version!==2||!hex(value.id))throw Error('Invalid partition approval');
   const {id,...facts}=value;
@@ -92,15 +100,17 @@ export function checkedApproval(value){
   return value;
 }
 function approve(facts){return {...facts,id:fingerprint(facts)};}
-function activatedJournal(journal,id){
-  if(!journal||!hex(id)||journal.approval?.id!==id||!['activated','rollback-prepared','rolled-back'].includes(journal.phase))throw Error('Committed partition activation required');
-  return checkedApproval(journal.approval);
+function activatedJournal(journal,id,{allowPrepared=false}={}){
+  if(!journal||!hex(id)||journal.approval?.id!==id||!(['activated','rollback-prepared','rolled-back'].includes(journal.phase)||allowPrepared&&journal.phase==='prepared'))throw Error('Committed partition activation or exact prepared split required');
+  const approval=checkedApproval(journal.approval);
+  if(approval.direction!=='split')throw Error('Not a split activation record');
+  return approval;
 }
 function splitFacts(c,files){
-  const result=splitStorages(files,c.ownership), outputs=Object.fromEntries(Object.entries(result.partitions).map(([name,rows])=>[name,sums(rows)]));
+  const result=splitStorages(files,c.ownership), outputs=Object.fromEntries(Object.entries(result.partitions).map(([name,rows])=>[name,storageApprovalHashes(rows)]));
   const {sessionCwds,...policy}=c.ownership;
   const descriptor=approve({version:2,direction:'split',home:c.home,legacy:c.legacy,frozen:c.frozen,
-    ownership:policy,sessionEvidence:fingerprint(sessionCwds),memory:c.memory,profileStateId:c.profileStateId,legacyHashes:sums(files),destinations:{...c.roots},outputs,
+    ownership:policy,sessionEvidence:fingerprint(sessionCwds),memory:c.memory,profileStateId:c.profileStateId,legacyHashes:storageApprovalHashes(files),destinations:{...c.roots},outputs,
     taskOwners:result.taskOwners,residentPreviousStatus:result.residentPreviousStatus});
   return {descriptor,files:result.partitions};
 }
@@ -111,19 +121,19 @@ async function move(c,source,destination){
   if(await stat(destination))throw Error('Migration rename target already exists');
   const from=await lstat(source),parent=await lstat(dirname(destination));
   if(!parent.isDirectory()||from.dev!==parent.dev)throw Error('Migration requires a same-volume directory rename');
-  await c.offline();await c.renameDirectory(source,destination);
+  await c.offline();await c.willWrite();await c.renameDirectory(source,destination);
 }
 async function stage(c,path,files){
   await vetPartitionPath(c.home,path);
   // Never replace an existing stage. Partial/tampered stages remain diagnostic evidence.
-  if(await stat(path))return prove(c,path,sums(files));
+  if(await stat(path))return prove(c,path,storageApprovalHashes(files));
   await mkdir(path,{mode:0o700});
   for(const [name,content] of Object.entries(files)){
     const file=join(path,...name.split('/'));await mkdir(dirname(file),{recursive:true});
     const fd=await open(file,'wx',0o600);
     try{await fd.writeFile(content);await fd.sync();}finally{await fd.close();}
   }
-  await prove(c,path,sums(files));
+  if(!same(sums(await snapshotStorages(c,path)),sums(files)))throw Error('Fresh staging copy did not match the apply-time bytes');
 }
 async function splitInput(c,journal){
   const legacy=await stat(c.legacy), frozen=await stat(c.frozen);
@@ -152,7 +162,7 @@ async function escapeSnapshot(c,authoritative){
   const files=await snapshotStorages(c,c.legacy), sc=files[SCHEDULE_FILE]===undefined?null:JSON.parse(files[SCHEDULE_FILE]);
   if(sc&&(sc.unit?.name!=='schedule'||![1,2].includes(sc.unit.version)||!sc?.tables?.tasks||Object.keys(sc.tables.tasks).length))throw Error('Stock escape has task state; explicit non-overwriting rollback reconciliation is required');
   if(files[WORKSPACE_FILE])proveDerivedStockWorkspace(c,files[WORKSPACE_FILE],authoritative);
-  return sums(files);
+  return storageApprovalHashes(files);
 }
 async function commissioned(c,activation){
   const doc=await loadPartitionRecord(c,join(c.home,'memory','.dreaming','worker-commissioning.json'));
@@ -161,20 +171,30 @@ async function commissioned(c,activation){
   return true;
 }
 async function rollbackFacts(c,journal){
-  const activation=activatedJournal(journal,c.activationId);
+  const restoring=c.direction==='restore', activation=activatedJournal(journal,c.activationId,{allowPrepared:restoring});
+  const existing=journal.phase==='rollback-prepared'?checkedApproval(journal.rollback):null;
+  const preimage=existing?.preimage??(journal.phase==='prepared'&&!await stat(c.frozen)?'already-live':'frozen');
   const {sessionCwds,residentSessionId,previousResidentSessionIds,...policy}=c.ownership;
   const {residentSessionId:prior,previousResidentSessionIds:retired,...saved}=activation.ownership;
-  if(!same(c.roots,activation.destinations)||!same(policy,saved)||residentSessionId!==prior&&!previousResidentSessionIds.includes(prior))throw Error('Rollback ownership differs from approved partition');
-  const original=await snapshotStorages(c,c.frozen);
-  if(!same(sums(original),activation.legacyHashes))throw Error('Frozen backup does not match approval');
+  if(!same(c.roots,activation.destinations)||!same(policy,saved)||residentSessionId!==prior&&(restoring||!previousResidentSessionIds.includes(prior)))throw Error('Rollback ownership differs from approved partition');
+  if(preimage==='already-live'&&(!restoring||await stat(c.frozen)))throw Error('Prepared split has conflicting original roots');
+  const original=await snapshotStorages(c,preimage==='already-live'?c.legacy:c.frozen);
+  if(!same(storageApprovalHashes(original),authority(activation.legacyHashes)))throw Error('Original native store does not match approval');
   const partitions=Object.create(null), inputs=Object.create(null);
-  for(const [name,root] of Object.entries(c.roots)){partitions[name]=await snapshotStorages(c,root);inputs[name]=sums(partitions[name]);}
-  const armed=await commissioned(c,activation), virgin=!armed&&same(inputs,activation.outputs);
-  if(c.direction==='restore'&&!virgin)throw Error('Partition data changed; preview reverse merge rather than restoring stale bytes');
-  const files=c.direction==='restore'?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
-  const existing=journal.phase==='rollback-prepared'?checkedApproval(journal.rollback):null;
-  const escapeHashes=existing&&await stat(c.escapeBackup)?await rootHashes(c,c.escapeBackup):await escapeSnapshot(c,[original,...Object.values(partitions)]);
-  return {descriptor:approve({version:2,direction:c.direction,activationId:activation.id,home:c.home,inputs,escapeHashes,legacy:c.legacy,output:sums(files)}),files};
+  for(const [name,root] of Object.entries(c.roots)){
+    const scratch=stageRoot(root,activation.id);
+    if(journal.stages?.[name]!==scratch)throw Error('Unverified staged partition path');
+    await vetPartitionPath(c.home,scratch);
+    if(preimage==='already-live'&&!await stat(root)){inputs[name]=null;continue;}
+    if(await stat(scratch))throw Error('Ambiguous migration stage and destination');
+    partitions[name]=await snapshotStorages(c,root);inputs[name]=storageApprovalHashes(partitions[name]);
+  }
+  const armed=await commissioned(c,activation);
+  const virgin=!armed&&Object.entries(inputs).every(([name,hashes])=>hashes===null||same(hashes,authority(activation.outputs[name])));
+  if(restoring&&!virgin)throw Error('Partition data changed; preview reverse merge rather than restoring stale bytes');
+  const files=restoring?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
+  const escapeHashes=preimage==='already-live'?null:existing&&await stat(c.escapeBackup)?await rootHashes(c,c.escapeBackup):await escapeSnapshot(c,[original,...Object.values(partitions)]);
+  return {descriptor:approve({version:2,direction:c.direction,activationId:activation.id,home:c.home,preimage,inputs,escapeHashes,legacy:c.legacy,output:storageApprovalHashes(files)}),files};
 }
 /** Read-only fingerprint. Launchers must keep the complete home quiesced across apply. */
 export async function planMigration(config){
@@ -194,7 +214,7 @@ async function applySplit(c,id,journal){
     }
   }else{
     for(const name of c.names)if(await stat(c.roots[name])||await stat(stages[name]))throw Error('Migration target or unjournaled stage already exists');
-    journal={phase:'prepared',approval:descriptor,stages};await save(c,c.journal,journal);
+    journal={phase:'prepared',approval:descriptor,stages};await persist(c,journal);
   }
   for(const name of c.names){
     const out=c.roots[name],scratch=stages[name], exists=await stat(out);
@@ -212,11 +232,11 @@ async function applySplit(c,id,journal){
     await prove(c,c.frozen,descriptor.legacyHashes);
   }
   await c.offline();if(await stat(c.legacy))throw Error('Native default root unexpectedly reappeared');
-  journal={...journal,phase:'activated'};await save(c,c.journal,journal);
+  journal={...journal,phase:'activated'};await persist(c,journal);
   return {...journal,...descriptor,alreadyApplied:false};
 }
 async function applyRollback(c,id,journal){
-  const activation=activatedJournal(journal,c.activationId);
+  const activation=activatedJournal(journal,c.activationId,{allowPrepared:c.direction==='restore'});
   if(journal.phase==='rolled-back'){
     const previous=checkedApproval(journal.rollback);if(previous.id!==id||previous.direction!==c.direction)throw Error('Rollback is already finalized');
     await prove(c,c.legacy,previous.output);return {...journal,...previous,alreadyApplied:true};
@@ -225,7 +245,7 @@ async function applyRollback(c,id,journal){
   if(journal.phase==='rollback-prepared'){
     if(checkedApproval(journal.rollback).id!==id||journal.rollback.direction!==c.direction||journal.rollbackStage!==scratch)throw Error('Interrupted rollback requires its exact prior approval');
     if(await stat(c.legacy)&&!(await stat(scratch))&&(journal.rollback.escapeHashes===null||await stat(c.escapeBackup))){
-      await prove(c,c.legacy,journal.rollback.output);journal={...journal,phase:'rolled-back'};await save(c,c.journal,journal);
+      await prove(c,c.legacy,journal.rollback.output);journal={...journal,phase:'rolled-back'};await persist(c,journal);
       return {...journal,...journal.rollback,alreadyApplied:false};
     }
   }
@@ -233,7 +253,12 @@ async function applyRollback(c,id,journal){
   if(descriptor.id!==id)throw Error('Rollback approval fingerprint changed');
   if(journal.phase!=='rollback-prepared'){
     if(await stat(scratch)||await stat(c.escapeBackup))throw Error('Unjournaled rollback path already exists');
-    journal={...journal,phase:'rollback-prepared',rollback:descriptor,rollbackStage:scratch};await save(c,c.journal,journal);
+    journal={...journal,phase:'rollback-prepared',rollback:descriptor,rollbackStage:scratch};await persist(c,journal);
+  }
+  if(descriptor.preimage==='already-live'){
+    await prove(c,c.legacy,descriptor.output);
+    journal={...journal,phase:'rolled-back'};await persist(c,journal);
+    return {...journal,...descriptor,alreadyApplied:false};
   }
   await stage(c,scratch,files);
   if(descriptor.escapeHashes!==null){
@@ -242,9 +267,17 @@ async function applyRollback(c,id,journal){
   }
   if(await stat(c.legacy))throw Error('A process recreated the native default root during rollback');
   await prove(c,c.frozen,activation.legacyHashes);await move(c,scratch,c.legacy);await prove(c,c.legacy,descriptor.output);
-  await c.offline();journal={...journal,phase:'rolled-back'};await save(c,c.journal,journal);
+  journal={...journal,phase:'rolled-back'};await persist(c,journal);
   return {...journal,...descriptor,alreadyApplied:false};
 }
+const rollbackConfig=(config,mode)=>{
+  if(!['merge','compensate'].includes(mode))throw Error('Explicit storage rollback mode required');
+  return {...config,direction:mode==='compensate'?'restore':'merge'};
+};
+/** Offline read-only preview. No lock, staging, or mutation callback invocation. */
+export function planStorageRollback(config,{mode}={}){return planMigration(rollbackConfig(config,mode));}
+/** Compensate a virgin split (prepared or activated) or merge committed current state. */
+export function applyStorageRollback(config,{mode,approval}={}){return applyMigration(rollbackConfig(config,mode),approval);}
 export async function applyMigration(config,approval){
   if(!hex(approval))throw Error('Exact migration approval fingerprint is required');
   const c=await normalize(config);await c.offline();await mkdir(c.meta,{recursive:true,mode:0o700});await vetPartitionPath(c.home,c.meta,{required:true});

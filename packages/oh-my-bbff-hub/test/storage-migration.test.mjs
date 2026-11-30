@@ -6,7 +6,7 @@ import {promisify} from 'node:util';
 import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat} from 'node:fs/promises';
 import {basename,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/migration/',import.meta.url));
+const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/rollback-review/',import.meta.url));
 const load=async name=>import(name).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(name,import.meta.url).href)return {};throw e;});
 const svc=await load('../lib/migrate-storages.mjs');
 const ownership=await load('../../oh-my-bbff-sdk/storage-ownership.js');
@@ -47,6 +47,60 @@ test('maps N-way by membership, path segments, and trusted scheduling facts, cop
   const rolled=svc.mergeStorages(partitions,owners,{original:files});
   assert.deepEqual(decode(rolled['workspace.json']).global.workspaceIds,['lab','edge','dream']);
   assert.deepEqual(decode(rolled['schedule.json']).tables.tasks['lab-owner'],tasks['lab-owner']);
+});
+
+test('projection cache changes do not stale approval and apply copies the newest cache',async()=>{
+  const f=await fixture(), s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]};const before=await svc.planMigration(cfg);
+  const key='session_projcache/sessions/session-resident.json', latest=Buffer.from('{"observed":"newer"}');
+  await writeFile(join(f.legacy,key),latest);
+  assert.equal((await svc.planMigration(cfg)).id,before.id);
+  const receipt=await svc.applyMigration(cfg,before.id);assert.equal(receipt.phase,'activated');
+  for(const name of ['base','re','aip','bbff-dreaming'])assert.deepEqual(await readFile(join(f.home,'profiles',name,'storages',key)),latest);
+  assert.deepEqual(await readFile(join(f.frozen,key)),latest);
+  assert.equal(Object.hasOwn(before.legacyHashes,key),false);
+});
+
+for(const freeze of [false,true])test(`dry-run can compensate a prepared split ${freeze?'after':'before'} freeze`,async()=>{
+  const f=await fixture(), s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]};const before=await svc.planMigration(cfg);
+  await assert.rejects(svc.applyMigration({...cfg,renameDirectory:async(src,dst)=>{
+    if(!freeze&&dst===f.dreaming)throw Error('before freeze');
+    await rename(src,dst);if(freeze&&dst===f.frozen)throw Error('after freeze');
+  }},before.id),/before freeze|after freeze/);
+  const initial=await readFile(f.manifest), cfgRollback={...cfg,activationId:before.id};
+  const plan=await svc.planStorageRollback(cfgRollback,{mode:'compensate'});
+  assert.deepEqual(await readFile(f.manifest),initial);
+  assert.equal(plan.direction,'restore');assert.equal(plan.preimage,freeze?'frozen':'already-live');
+  let beforeWrites=0;
+  await svc.applyStorageRollback({...cfgRollback,beforeMutation:async()=>{
+    beforeWrites++;assert.deepEqual(await readFile(f.manifest),initial);
+  }},{mode:'compensate',approval:plan.id});
+  assert.equal(beforeWrites,1);
+  assert.deepEqual(await readFile(join(f.legacy,'schedule.json')),s.files['schedule.json']);
+  assert.equal(decode(await readFile(f.manifest)).phase,'rolled-back');
+  assert.equal((await svc.applyStorageRollback(cfgRollback,{mode:'compensate',approval:plan.id})).alreadyApplied,true);
+});
+
+test('pretraffic compensation accepts a sealed arming record but not a commissioned worker or mutated native rows',async()=>{
+  const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
+  let calls=0;const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[],beforeMutation:async()=>{
+    await assert.rejects(lstat(f.manifest),{code:'ENOENT'});calls++;
+  }};
+  const initial=await svc.planMigration(cfg);assert.equal(calls,0);
+  await svc.applyMigration(cfg,initial.id);assert.equal(calls,1);
+  const p=svc.partitionPaths(f.home);await writeFile(p.arming,codec({activationId:initial.id,version:1}));
+  const rollback={home:f.home,ownership:s.owners,inspectOffline:()=>[],activationId:initial.id};
+  const plan=await svc.planStorageRollback(rollback,{mode:'compensate'});assert.equal(plan.preimage,'frozen');
+  const schedule=join(f.dreaming,'schedule.json'), saved=await readFile(schedule);const edited=decode(saved);edited.tables.tasks['resident-task'].status='active';
+  await writeFile(schedule,codec(edited));await assert.rejects(svc.planStorageRollback(rollback,{mode:'compensate'}),/partition data changed/i);await writeFile(schedule,saved);
+  const commission=join(f.home,'memory','.dreaming','worker-commissioning.json');
+  await mkdir(join(commission,'..'),{recursive:true});
+  await writeFile(commission,codec({version:1,id:initial.id,phase:'armed',taskId:'resident-task'}));
+  await assert.rejects(svc.planStorageRollback(rollback,{mode:'compensate'}),/partition data changed/i);
+  await assert.rejects(svc.applyStorageRollback(rollback,{mode:'compensate',approval:plan.id}),/partition data changed/i);
+  await assert.rejects(lstat(f.legacy),{code:'ENOENT'});
+  assert.equal(decode(await readFile(f.manifest)).phase,'activated');
 });
 
 test('reverse merge keeps latest authoritative receipts and deduplicates rebuildable caches',async()=>{
