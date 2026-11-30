@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {buildArgv,createLaunchOps} from '../lib/launch.mjs';
 import {applyMigration,planMigration,partitionPaths} from '../lib/migrate-storages.mjs';
 import * as api from '../lib/partition-launch.mjs';
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/rollback-review/',import.meta.url));
+const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/cutover-retry/',import.meta.url));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const text=v=>JSON.stringify(v)+'\n';
 const bundles=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'];
@@ -90,6 +90,14 @@ test('combined activation waits for the exact approved profile transfer; restore
   await assert.rejects(api.openPartitionV2(f),/stale or unapproved native tasks/i);
   await writeFile(f.paths.profileState,text({...pending,phase:'rollback-prepared'}));assert.equal((await api.partitionFence(f)).phase,'pending');
 });
+test('compensated storage without a custody journal no longer holds the legacy boot fence',async()=>{
+  const f=await fixture({profileStateId:'b'.repeat(64)}), cfg={...f,direction:'restore'};
+  const reverse=await planMigration(cfg);await applyMigration(cfg,reverse.id);
+  assert.equal((await api.partitionFence(f)).phase,'rolled-back');
+  await writeFile(f.paths.profileState,text({version:1,phase:'prepared',approval:{id:'b'.repeat(64),sourceProfile:'web',targetProfile:'base'}}));
+  assert.equal((await api.partitionFence(f)).phase,'pending','real incomplete custody must continue to hold');
+});
+
 test('a named profile argv assigns an explicit nonreserved loopback port',()=>{
   const settings={profile:api.WORKER,shim:'shim',entry:'bin',overlay:'overlay',port:48177};
   const args=buildArgv(settings);assert.deepEqual(args.slice(3),['--profile',api.WORKER,'--patch','overlay','--host','127.0.0.1','--port','48177','--no-open']);

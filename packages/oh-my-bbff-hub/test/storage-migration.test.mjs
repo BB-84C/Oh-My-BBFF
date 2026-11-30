@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat,readdir} from 'node:fs/promises';
 import {basename,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/rollback-review/',import.meta.url));
+const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/cutover-retry/',import.meta.url));
 const load=async name=>import(name).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(name,import.meta.url).href)return {};throw e;});
 const svc=await load('../lib/migrate-storages.mjs');
 const ownership=await load('../../oh-my-bbff-sdk/storage-ownership.js');
@@ -144,6 +144,33 @@ test('crash after the last same-volume rename recovers without exposing a legacy
   assert.equal((await svc.applyMigration(rollback,restore.id)).phase,'rolled-back');
   assert.deepEqual(await readFile(join(f.legacy,'schedule.json')),s.files['schedule.json']);
 });
+for(const mode of ['merge','compensate'])test(`promoted no-escape ${mode} previews exact journal and finishes after a crash`,async()=>{
+  const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]};const forward=await svc.planMigration(cfg);await svc.applyMigration(cfg,forward.id);
+  const rollback={...cfg,activationId:forward.id}, plan=await svc.planStorageRollback(rollback,{mode});assert.equal(plan.escapeHashes,null);
+  await assert.rejects(svc.applyStorageRollback({...rollback,renameDirectory:async(src,dst)=>{await rename(src,dst);if(dst===f.legacy)throw Error('interrupted after restoring legacy');}},{mode,approval:plan.id}),/after restoring legacy/);
+  const before=await readFile(f.manifest);assert.equal(decode(before).phase,'rollback-prepared');
+  const promoted=await readFile(join(f.legacy,'schedule.json'));
+  assert.deepEqual(decode(promoted),decode(s.files['schedule.json']));
+  const retry=await svc.planStorageRollback(rollback,{mode});assert.equal(retry.id,plan.id);
+  assert.deepEqual(await readFile(f.manifest),before);
+  assert.equal((await svc.applyStorageRollback(rollback,{mode,approval:retry.id})).phase,'rolled-back');
+  assert.deepEqual(await readFile(join(f.legacy,'schedule.json')),promoted);
+});
+
+test('partial rollback scratch is archived and rebuilt on exact retry without overwriting evidence',async()=>{
+  const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]};const forward=await svc.planMigration(cfg);await svc.applyMigration(cfg,forward.id);
+  const rollback={...cfg,activationId:forward.id}, request={mode:'merge',approval:(await svc.planStorageRollback(rollback,{mode:'merge'})).id};
+  await assert.rejects(svc.applyStorageRollback({...rollback,renameDirectory:async()=>{throw Error('stopped before promotion');}},request),/before promotion/);
+  const journal=decode(await readFile(f.manifest)), scratch=journal.rollbackStage, partial=Buffer.from('{"interrupted":');
+  await writeFile(join(scratch,'schedule.json'),partial);
+  assert.equal((await svc.applyStorageRollback(rollback,request)).phase,'rolled-back');
+  assert.deepEqual(decode(await readFile(join(f.legacy,'schedule.json'))),decode(s.files['schedule.json']));
+  const parked=(await readdir(f.home)).filter(name=>name.startsWith(basename(scratch)+'.interrupted-'));
+  assert.equal(parked.length,1);assert.deepEqual(await readFile(join(f.home,parked[0],'schedule.json')),partial);
+});
+
 test('rollback escrows proven stock header bootstrap but refuses owner decisions in stock',async()=>{
   const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
   const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]}, p=await svc.planMigration(cfg);await svc.applyMigration(cfg,p.id);

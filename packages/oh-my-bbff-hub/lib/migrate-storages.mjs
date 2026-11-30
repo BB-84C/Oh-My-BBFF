@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {isAbsolute,relative,resolve,join,dirname,basename,sep} from 'node:path';
 import {lstat,mkdir,readFile,readdir,realpath,rename,open} from 'node:fs/promises';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
@@ -123,10 +123,16 @@ async function move(c,source,destination){
   if(!parent.isDirectory()||from.dev!==parent.dev)throw Error('Migration requires a same-volume directory rename');
   await c.offline();await c.willWrite();await c.renameDirectory(source,destination);
 }
-async function stage(c,path,files){
+async function stage(c,path,files,{recoverInterrupted=false}={}){
   await vetPartitionPath(c.home,path);
-  // Never replace an existing stage. Partial/tampered stages remain diagnostic evidence.
-  if(await stat(path))return prove(c,path,storageApprovalHashes(files));
+  if(await stat(path)){
+    const current=await rootHashes(c,path);
+    if(same(current,storageApprovalHashes(files)))return;
+    if(!recoverInterrupted)throw Error('Storage tree hash changed');
+    // This is only the exact rollback scratch rooted in a verified prepared journal.
+    // Retain incomplete bytes as evidence. Never copy-over or delete an old stage.
+    await move(c,path,`${path}.interrupted-${randomUUID()}`);
+  }
   await mkdir(path,{mode:0o700});
   for(const [name,content] of Object.entries(files)){
     const file=join(path,...name.split('/'));await mkdir(dirname(file),{recursive:true});
@@ -193,14 +199,35 @@ async function rollbackFacts(c,journal){
   const virgin=!armed&&Object.entries(inputs).every(([name,hashes])=>hashes===null||same(hashes,authority(activation.outputs[name])));
   if(restoring&&!virgin)throw Error('Partition data changed; preview reverse merge rather than restoring stale bytes');
   const files=restoring?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
-  const escapeHashes=preimage==='already-live'?null:existing&&await stat(c.escapeBackup)?await rootHashes(c,c.escapeBackup):await escapeSnapshot(c,[original,...Object.values(partitions)]);
+  let escapeHashes=null;
+  if(preimage!=='already-live'){
+    if(existing){
+      escapeHashes=existing.escapeHashes;
+      if(escapeHashes===null){
+        if(await stat(c.legacy)||await stat(c.escapeBackup))throw Error('Unexpected stock root during interrupted rollback');
+      }else await prove(c,await stat(c.escapeBackup)?c.escapeBackup:c.legacy,escapeHashes);
+    }else escapeHashes=await escapeSnapshot(c,[original,...Object.values(partitions)]);
+  }
   return {descriptor:approve({version:2,direction:c.direction,activationId:activation.id,home:c.home,preimage,inputs,escapeHashes,legacy:c.legacy,output:storageApprovalHashes(files)}),files};
+}
+async function resumedRollback(c,journal,expectedId){
+  if(journal?.phase!=='rollback-prepared')return null;
+  const prior=checkedApproval(journal.rollback);
+  activatedJournal(journal,c.activationId,{allowPrepared:c.direction==='restore'});
+  if(prior.activationId!==c.activationId||prior.home!==c.home||prior.legacy!==c.legacy||prior.direction!==c.direction||expectedId!==undefined&&prior.id!==expectedId||journal.rollbackStage!==stageRoot(c.legacy,prior.id))throw Error('Interrupted rollback requires its exact prior approval');
+  const escrow=await stat(c.escapeBackup);
+  if(await stat(c.legacy)&&!await stat(journal.rollbackStage)&&(prior.escapeHashes===null?!escrow:!!escrow)){
+    if(escrow)await prove(c,c.escapeBackup,prior.escapeHashes);
+    await prove(c,c.legacy,prior.output);
+    return prior;
+  }
+  return null;
 }
 /** Read-only fingerprint. Launchers must keep the complete home quiesced across apply. */
 export async function planMigration(config){
   const c=await normalize(config);await c.offline();const journal=await loadPartitionRecord(c,c.journal);
   if(c.direction==='split')return splitFacts(c,await splitInput(c,journal)).descriptor;
-  return (await rollbackFacts(c,journal)).descriptor;
+  return await resumedRollback(c,journal)??(await rollbackFacts(c,journal)).descriptor;
 }
 async function applySplit(c,id,journal){
   const {descriptor,files}=splitFacts(c,await splitInput(c,journal));
@@ -242,12 +269,10 @@ async function applyRollback(c,id,journal){
     await prove(c,c.legacy,previous.output);return {...journal,...previous,alreadyApplied:true};
   }
   const scratch=stageRoot(c.legacy,id);
-  if(journal.phase==='rollback-prepared'){
-    if(checkedApproval(journal.rollback).id!==id||journal.rollback.direction!==c.direction||journal.rollbackStage!==scratch)throw Error('Interrupted rollback requires its exact prior approval');
-    if(await stat(c.legacy)&&!(await stat(scratch))&&(journal.rollback.escapeHashes===null||await stat(c.escapeBackup))){
-      await prove(c,c.legacy,journal.rollback.output);journal={...journal,phase:'rolled-back'};await persist(c,journal);
-      return {...journal,...journal.rollback,alreadyApplied:false};
-    }
+  const resumed=await resumedRollback(c,journal,id);
+  if(resumed){
+    journal={...journal,phase:'rolled-back'};await persist(c,journal);
+    return {...journal,...resumed,alreadyApplied:false};
   }
   const {descriptor,files}=await rollbackFacts(c,journal);
   if(descriptor.id!==id)throw Error('Rollback approval fingerprint changed');
@@ -260,7 +285,7 @@ async function applyRollback(c,id,journal){
     journal={...journal,phase:'rolled-back'};await persist(c,journal);
     return {...journal,...descriptor,alreadyApplied:false};
   }
-  await stage(c,scratch,files);
+  await stage(c,scratch,files,{recoverInterrupted:true});
   if(descriptor.escapeHashes!==null){
     if(await stat(c.escapeBackup))await prove(c,c.escapeBackup,descriptor.escapeHashes);
     else{await prove(c,c.legacy,descriptor.escapeHashes);await move(c,c.legacy,c.escapeBackup);}

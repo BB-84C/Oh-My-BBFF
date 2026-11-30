@@ -33,7 +33,13 @@ export async function partitionFence({home}){
     const journal=await loadPartitionRecord(paths,paths.journal), profileState=await loadPartitionRecord(paths,paths.profileState);
     if(!journal)return {phase:await optionalFile(paths.frozen)||profileState&&profileState.phase!=='rolled-back'?'pending':'clear'};
     const approved=checkedApproval(journal.approval), id=approved.id;
-    if(journal.phase==='rolled-back')return {phase:approved.profileStateId&&!(profileState?.phase==='rolled-back'&&profileState.approval?.id===approved.profileStateId)?'pending':'rolled-back',activationId:id};
+    if(journal.phase==='rolled-back'){
+      const rollback=checkedApproval(journal.rollback);
+      if(rollback.activationId!==id)throw Error('Rollback activation does not match the partition');
+      // A compensating restore may finish before profile custody was ever entered.
+      const custodyClear=profileState?profileState.phase==='rolled-back'&&profileState.approval?.id===approved.profileStateId:!approved.profileStateId||rollback.direction==='restore';
+      return {phase:custodyClear?'rolled-back':'pending',activationId:id};
+    }
     const armed=await loadPartitionRecord(paths,paths.arming);
     if(journal.phase==='activated'&&armed){await proveProfileState(paths,approved);verifyArming(armed,{approved,digest:fingerprint(journal)});return {phase:'armed',activationId:id};}
     return {phase:'pending',activationId:id};
