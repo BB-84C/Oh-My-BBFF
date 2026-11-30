@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF SDK
 
+## 1.0.3 — concurrent storage hardening
+
+- PID locks publish complete owner records atomically. Legacy empty locks recover only after 30 seconds and a repeat identity check. Acquisition failures describe the lock path, PID and age when readable.
+- Lock-held commits sweep leftover SDK commit temps for that store only. Home path aliases resolve to the same canonical directory while profile storage must still resolve to that profile's own directory.
+
 ## 1.0.2 — card header badge documentation
 
 - CONTRACT.md and index.d.ts document the optional setBadge(value, { tone, title }) seat that the root passes to cards registered through bbffUi.registerCard.

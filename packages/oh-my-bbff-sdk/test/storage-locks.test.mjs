@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,symlink,utimes,writeFile} from 'node:fs/promises';
+import {resolveStorage,transactShared} from '../storage-ownership.js';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
@@ -9,12 +10,49 @@ import {once} from 'node:events';
 import {withFileLock,withFileLockSync} from '../storage-atomic.js';
 
 const moduleUrl=new URL('../storage-atomic.js',import.meta.url);
-const cap=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p3-e2e/lock-hardening/',import.meta.url));
+const cap=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/widgets/sdk-lock-tests/',import.meta.url));
 const fixture=async()=>{await mkdir(cap,{recursive:true});return mkdtemp(join(cap,'fixture-'));};
 const hash=rec=>createHash('sha256').update(rec).digest('hex').slice(0,16);
 const err=code=>Object.assign(Error(code),{code});
 const liveness=dead=>pid=>{if(dead.includes(pid))throw err('ESRCH');if(![543012,process.pid].includes(pid))throw Error(`Unexpected liveness probe ${pid}`);};
 const claimPath=(target,lockRecord)=>`${target}.lock.takeover-${hash(lockRecord)}`;
+
+for(const [mode,lock] of [['async',withFileLock],['sync',withFileLockSync]]){
+ test(`${mode}: recover a legacy empty lock only after its grace interval`,async t=>{
+  const dir=await fixture(),file=join(dir,'store'),path=file+'.lock';t.after(()=>rm(dir,{recursive:true,force:true}));
+  await writeFile(path,'');
+  const action=()=>lock(file,()=>41,{waitMs:40,kill:()=>assert.fail('No PID in empty record')});
+  if(mode==='async')await assert.rejects(action(),/pid=unknown.*ageMs=/);else assert.throws(action,/pid=unknown.*ageMs=/);
+  const old=new Date(Date.now()-60_000);await utimes(path,old,old);
+  assert.equal(await action(),41);await assert.rejects(readFile(path),{code:'ENOENT'});
+ });
+}
+
+test('a live lock timeout identifies the target, recorded PID and age',async t=>{
+ const dir=await fixture(),file=join(dir,'store');t.after(()=>rm(dir,{recursive:true,force:true}));
+ await writeFile(file+'.lock',`${process.pid}\n`);
+ await assert.rejects(withFileLock(file,()=>assert.fail('entered live lock'),{waitMs:40}),e=>e.message.includes(file+'.lock')&&e.message.includes(`pid=${process.pid}`)&&/ageMs=\d+/.test(e.message));
+});
+
+test('a lock-held commit sweeps only its own leftover SDK commit temp',async t=>{
+ const home=await fixture(),file=join(home,'store'),tmp=file+'.'+'a'.repeat(24)+'.tmp',sibling=join(home,'other.'+'b'.repeat(24)+'.tmp');
+ t.after(()=>rm(home,{recursive:true,force:true}));
+ await writeFile(tmp,'aborted write');await writeFile(sibling,'other store');
+ const handle=resolveStorage({home,scope:'global',storeId:'store',declarations:{store:{scope:'global',kind:'shared-locked',segments:['store']}}});
+ await transactShared(handle,tx=>tx.read());assert.equal(await readFile(tmp,'utf8'),'aborted write');
+ await transactShared(handle,tx=>tx.write('committed'));assert.equal(await readFile(file,'utf8'),'committed');
+ await assert.rejects(readFile(tmp),{code:'ENOENT'});assert.equal(await readFile(sibling,'utf8'),'other store');
+});
+
+test('home aliases canonicalize while a profile pointing elsewhere is refused',async t=>{
+ const dir=await fixture(),home=join(dir,'home'),alias=join(dir,'home-alias'),profiles=join(home,'profiles'),realProfile=join(profiles,'base');
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ await mkdir(realProfile,{recursive:true});await symlink(home,alias,'junction');await symlink(dir,join(profiles,'other'),'junction');
+ const declarations={catalog:{scope:'profile',kind:'per-profile',segments:['widgets','catalog.json']}};
+ const input={home:alias,scope:'profile',storeId:'catalog',declarations};
+ assert.equal(resolveStorage({...input,profileContext:{name:'base',dir:join(alias,'profiles','base')}}).path,join(realProfile,'widgets','catalog.json'));
+ assert.throws(()=>resolveStorage({...input,profileContext:{name:'other',dir:join(profiles,'other')}}),/Profile directory does not match/);
+});
 
 for(const mode of ['async','sync']){
   test(`${mode}: recovers a complete orphaned takeover claim without removing a live claim`,async()=>{
@@ -37,8 +75,8 @@ async function faultModule(t, overrides){
   globalThis[name]=overrides;t.after(()=>{delete globalThis[name];});
   const shim=Buffer.from(`import * as real from 'node:fs/promises';
     const f=globalThis[${JSON.stringify(name)}];
-    export const lstat=f.lstat??real.lstat, readFile=real.readFile, rename=real.rename,
-      unlink=real.unlink, writeFile=f.writeFile??real.writeFile, link=real.link;`).toString('base64');
+    export const lstat=f.lstat??real.lstat, readFile=real.readFile, readdir=real.readdir, rename=real.rename,
+      unlink=real.unlink, writeFile=f.writeFile??real.writeFile, link=f.link??real.link;`).toString('base64');
   const original=await readFile(moduleUrl,'utf8');
   const changed=original.replace("from 'node:fs/promises';",`from 'data:text/javascript;base64,${shim}';`);
   assert.notEqual(changed,original);
@@ -49,7 +87,9 @@ test('Windows EPERM episodes and a denied lstat are retried without treating unk
   const dir=await fixture(), target=join(dir,'state'), file=target+'.lock';
   const real=await import('node:fs/promises');let writes=0, stats=0;
   const lock=await faultModule(t,{
-    async writeFile(path,...args){if(path===file){writes++;if(writes===1||writes===3)throw err('EPERM');if(writes===2)throw err('EEXIST');}return real.writeFile(path,...args);},
+    async link(temp,path){if(path===file){writes++;if(writes===1||writes===3)throw err('EPERM');if(writes===2)throw err('EEXIST');
+      await assert.rejects(real.readFile(path),{code:'ENOENT'});assert.equal(await real.readFile(temp,'utf8'),`${process.pid}\n`);
+    }return real.link(temp,path);},
     async lstat(path){if(path===file&&++stats===2)throw err('EPERM');return real.lstat(path);}
   });
   assert.equal(await lock.withFileLock(target,()=>73,{waitMs:700,kill:()=>assert.fail('unverified lock owner probed')}),73);

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { link, lstat, readFile, rename as renameFile, unlink, writeFile } from 'node:fs/promises';
+import { link, lstat, readFile, readdir, rename as renameFile, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { linkSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -11,26 +12,39 @@ const contended=error=>error.code==='EEXIST'||denied(error);
 const unreadable=Symbol('lock record temporarily unreadable');
 const missingOk = async path => { try { await unlink(path); } catch (e) { if(e.code!=='ENOENT') throw e; } };
 const dropSync=path=>{try{unlinkSync(path);}catch(e){if(e.code!=='ENOENT')throw e;}};
-export async function writeFileAtomic(file, content, { rename = renameFile } = {}) {
+// Only after a successful commit under the lock for this target: other matching
+// SDK commit temps cannot belong to a cooperating writer that is still active.
+async function sweepCommitTemps(file) {
+  const dir=dirname(file),prefix=basename(file)+'.';
+  try{for(const row of await readdir(dir,{withFileTypes:true})){
+    if(row.isFile()&&row.name.startsWith(prefix)&&/^[0-9a-f]{24}\.tmp$/.test(row.name.slice(prefix.length)))try{await missingOk(join(dir,row.name));}catch{}
+  }}catch{}
+}
+export async function writeFileAtomic(file, content, { rename = renameFile, locked = false } = {}) {
   const tmp = `${file}.${randomBytes(12).toString('hex')}.tmp`;
   await writeFile(tmp, content, createOptions);
   try {
     for(let i=0;;i++) {
-      try { await rename(tmp,file); return; }
+      try { await rename(tmp,file); if(locked)await sweepCommitTemps(file); return; }
       catch(e) { if(process.platform!=='win32'||i>=8||!['EACCES','EBUSY','EPERM'].includes(e.code)) throw e; }
       await sleep(Math.min(20*2**i,200));
     }
   } finally {await missingOk(tmp);}
 }
 
-async function readLock(path) {
-  try{if(!(await lstat(path)).isFile())throw Error('Unsafe storage lock');return await readFile(path,'utf8');}
+const emptyGraceMs=30_000;
+const lockState=(stat,record)=>({record,ageMs:Math.max(0,Date.now()-Number(stat.mtimeNs/1000000n)),identity:`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`});
+async function readLock(path,details=false) {
+  try{const stat=await lstat(path,{bigint:true});if(!stat.isFile())throw Error('Unsafe storage lock');const record=await readFile(path,'utf8');return details?lockState(stat,record):record;}
   catch(e){if(e.code==='ENOENT')return undefined;if(denied(e))return unreadable;throw e;}
 }
-function recordSync(path){
-  try{if(!lstatSync(path).isFile())throw Error('Unsafe storage lock');return readFileSync(path,'utf8');}
+function recordSync(path,details=false){
+  try{const stat=lstatSync(path,{bigint:true});if(!stat.isFile())throw Error('Unsafe storage lock');const record=readFileSync(path,'utf8');return details?lockState(stat,record):record;}
   catch(e){if(e.code==='ENOENT')return undefined;if(denied(e))return unreadable;throw e;}
 }
+const stale=(state,kill)=>!!state&&(exited(state.record,kill)||(state.record===''&&state.ageMs>=emptyGraceMs));
+const unchanged=(old,current)=>current?.record===old.record&&(old.record!==''||current.identity===old.identity);
+const lockDescription=(path,state)=>`${path} (pid=${/^\d+\n$/.test(state?.record??'')?state.record.trim():'unknown'}, ageMs=${state?.ageMs??'unknown'})`;
 function exited(record, kill) {
   if(typeof record!=='string'||!/^\d+\n$/.test(record))return false;
   const pid=Number(record);
@@ -87,13 +101,14 @@ function releaseSync(path,owner){
 }
 
 async function takeOver(lock,kill,owner,deadline) {
-  const record=await readLock(lock);
-  if(!exited(record,kill))return false;
-  for(const claim of claims(lock,record)){
+  const observed=await readLock(lock,true);
+  if(!stale(observed,kill))return false;
+  for(const claim of claims(lock,observed.record)){
     if(performance.now()>=deadline)return false;
     if(await publishClaim(claim,owner)){
       try{
-        if(await readLock(lock)!==record||!exited(record,kill))return false;
+        const current=await readLock(lock,true);
+        if(!unchanged(observed,current)||!stale(current,kill))return false;
         await missingOk(lock);return true;
       }catch(e){if(denied(e))return false;throw e;}
       finally{await release(claim,owner);}
@@ -106,25 +121,24 @@ async function takeOver(lock,kill,owner,deadline) {
 
 export async function withFileLock(file, fn, { kill=process.kill, waitMs=2000 } = {}) {
   const lock=file+'.lock', owner=`${process.pid}\n`, deadline=performance.now()+waitMs;
-  let delay=20, last;
+  let delay=20;
   for(;;){
-    try{await writeFile(lock,owner,createOptions);break;}
-    catch(e){if(!contended(e))throw e;last=e;}
-    // An EPERM on create or observation is ambiguous on Windows. Retry under
-    // the same bounded deadline every time; it is never evidence of an exit.
+    if(await publishClaim(lock,owner))break;
+    // An EPERM on publication or observation is ambiguous on Windows. Retry
+    // under the same bounded deadline, without treating it as an owner exit.
     if(await takeOver(lock,kill,owner,deadline))continue;
-    if(performance.now()>=deadline)throw Error(`Timed out acquiring lock: ${lock}`,{cause:last});
+    if(performance.now()>=deadline)throw Error(`Timed out acquiring lock: ${lockDescription(lock,await readLock(lock,true))}`);
     await sleep(Math.min(delay,Math.max(1,deadline-performance.now())));delay=Math.min(delay*2,200);
   }
   try{return await fn();}finally{await release(lock,owner);}
 }
 
 function takeOverSync(lock,kill,owner){
-  const record=recordSync(lock);
-  if(!exited(record,kill))return;
-  for(const claim of claims(lock,record)){
+  const observed=recordSync(lock,true);
+  if(!stale(observed,kill))return;
+  for(const claim of claims(lock,observed.record)){
     if(publishClaimSync(claim,owner)){
-      try{if(recordSync(lock)===record&&exited(record,kill))dropSync(lock);}
+      try{const current=recordSync(lock,true);if(unchanged(observed,current)&&stale(current,kill))dropSync(lock);}
       catch(e){if(!denied(e))throw e;}
       finally{releaseSync(claim,owner);}
       return;
@@ -137,10 +151,9 @@ function takeOverSync(lock,kill,owner){
 // Immediate, nonwaiting compatibility path for Memory's synchronous transaction.
 export function withFileLockSync(file,fn,{kill=process.kill}={}){
   const lock=`${file}.lock`, owner=`${process.pid}\n`;
-  const tryCreate=()=>{try{writeFileSync(lock,owner,createOptions);return true;}catch(e){if(contended(e))return false;throw e;}};
-  if(!tryCreate()){
+  if(!publishClaimSync(lock,owner)){
     takeOverSync(lock,kill,owner);
-    if(!tryCreate())throw Error(`Storage lock busy: ${lock}`);
+    if(!publishClaimSync(lock,owner))throw Error(`Storage lock busy: ${lockDescription(lock,recordSync(lock,true))}`);
   }
   try{const result=fn();if(result&&typeof result.then==='function')throw Error('Synchronous storage callback must not return a Promise');return result;}
   finally{releaseSync(lock,owner);}

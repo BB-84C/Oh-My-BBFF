@@ -5,12 +5,11 @@ import {withFileLock,withFileLockSync,writeFileAtomic} from './storage-atomic.js
 export {withFileLock,withFileLockSync,writeFileAtomic};
 
 const handles=new WeakSet();
-function absoluteBase(path,label){
+function absoluteBase(path,label,{allowAlias=false}={}){
   if(typeof path!=='string'||!isAbsolute(path)||resolve(path)===parse(resolve(path)).root)throw Error(`Invalid absolute ${label} root`);
-  const result=resolve(path), stat=lstatSync(result);
-  if(!stat.isDirectory()||stat.isSymbolicLink())throw Error(`Unsafe ${label} root alias`);
-  const actual=realpathSync.native(result);
-  if(!(process.platform==='win32'?actual.toLowerCase()===result.toLowerCase():actual===result))throw Error(`Unsafe ${label} root alias`);
+  const result=resolve(path),actual=realpathSync.native(result);
+  if(actual===parse(actual).root||!lstatSync(actual).isDirectory())throw Error(`Invalid absolute ${label} root`);
+  if(!allowAlias&&relative(result,actual)!=='')throw Error(`Unsafe ${label} root alias`);
   return actual;
 }
 function pathSegment(value){
@@ -28,7 +27,7 @@ function vetRelative(root,path){
 }
 function profileRoot(home,ctx){
   if(!ctx||typeof ctx.name!=='string'||!ctx.name||typeof ctx.dir!=='string')throw Error('Trusted profileContext is required for profile storage');
-  const expected=join(home,'profiles',pathSegment(ctx.name)), actual=absoluteBase(ctx.dir,'profile');
+  const expected=join(home,'profiles',pathSegment(ctx.name)), actual=absoluteBase(ctx.dir,'profile',{allowAlias:true});
   if(relative(expected,actual)!=='')throw Error('Profile directory does not match trusted profile layout');
   return actual;
 }
@@ -36,7 +35,7 @@ function profileRoot(home,ctx){
 /** Resolve a declared store; no create/write or production home fallback. A caller-supplied context is trusted only after its directory is checked. */
 export function resolveStorage({home,profileContext,scope,storeId,workspace,declarations,write=false}={}){
   if(typeof storeId!=='string'||!declarations||!Object.hasOwn(declarations,storeId))throw Error(`Unknown declared store: ${storeId}`);
-  const row=declarations[storeId], storageHome=absoluteBase(home,'home');
+  const row=declarations[storeId], storageHome=absoluteBase(home,'home',{allowAlias:true});
   if(!row||row.scope!==scope||!['global','profile','workspace'].includes(scope)||!['shared-locked','per-profile','exclusive'].includes(row.kind)||!Array.isArray(row.segments)||!row.segments.length||row.kind==='per-profile'&&scope!=='profile')throw Error(`Invalid storage declaration or scope: ${storeId}`);
   let owner=row.owner??null;
   if(row.kind==='exclusive'){
@@ -64,7 +63,7 @@ export async function transactShared(handle,callback,lockOptions){
   return withFileLock(path,async()=>{
     let open=true;
     const verify=()=>{if(!open)throw Error('Storage transaction is closed');vetRelative(root,path);};
-    try{return await callback(Object.freeze({path,async read(){verify();try{return await readFile(path);}catch(e){if(e.code==='ENOENT')return null;throw e;}},async write(content){verify();return writeFileAtomic(path,content);}}));}
+    try{return await callback(Object.freeze({path,async read(){verify();try{return await readFile(path);}catch(e){if(e.code==='ENOENT')return null;throw e;}},async write(content){verify();return writeFileAtomic(path,content,{locked:true});}}));}
     finally{open=false;}
   },lockOptions);
 }
