@@ -35,12 +35,12 @@ async function nativeFor(entry){
   const [boot,official]=await Promise.all([load('@deepseek-ai/dsh-app-boot'),load('@deepseek-ai/dsh-official-bundles')]);
   return {boot,templates:official.PROFILE_TEMPLATES};
 }
-async function setup(config){
+async function setup(config,{readOnly=false}={}){
   const paths=partitionPaths(config.home), {sourceProfile,targetProfile}=config;
   if(sourceProfile!=='web')throw Error('Only the shipped web profile can be reset');
   if(!isInstanceProfile(targetProfile)||targetProfile.toLowerCase()===sourceProfile)throw Error('Expected a distinct target profile name');
   const offline=()=>requireOffline(config.inspectOffline,paths.home);
-  await offline();
+  if(!readOnly)await offline();
   const {boot,templates}=await nativeFor(config.entry);
   const stock=templates.web?.bundles;
   if(!Array.isArray(stock))throw Error('Installed DSH has no shipped Web template');
@@ -469,6 +469,33 @@ export async function planProfileStateRollback(config,activationId){
   const c=await setup(config), saved=await loadPartitionRecord(c,c.stateFile);
   const {proof}=await rollbackPlan(c,saved,activationId);
   return {id:proof.id,activationId:proof.activationId,kind:proof.kind};
+}
+/** Read only. Reuse the custody rules, but never take a write lock or resume a move. */
+export async function inspectProfileCustody(config,{id,rollbackId,exact}){
+  const c=await setup(config,{readOnly:true}), saved=await loadPartitionRecord(c,c.stateFile,{required:true});
+  const a=approval(c,saved,id), p=locations(c,saved);
+  if(rollbackId){
+    if(saved.phase!=='rolled-back'||checkRollback(saved.rollbackProof,id).id!==rollbackId||await missing(p.backup)||!await missing(p.stockStash))throw Error('Profile Undo custody is not committed');
+    if(exact){
+      const plan=await rollbackPlan(c,saved,id);
+      if(plan.original!==c.source||plan.moves.length||plan.patches.some(x=>x.patch!==undefined))throw Error('Restored inbox or UI bytes disagree with the approved Undo');
+    }else{
+      if(identity(await missing(c.source))!==a.sourceIdentity||hash(await file(c,join(c.source,'package.json')))!==a.sourceManifest)throw Error('Original Web profile identity differs from Undo');
+      await scanInboxes(c,c.source);
+    }
+    return;
+  }
+  if(saved.phase!=='activated')throw Error('Profile custody is not committed');
+  await proveOriginal(c,a,p.backup);
+  if(await missing(join(c.source,'vendor-packages')))throw Error('Stock Web still has a vendor package path');
+  if(exact){
+    const pending=await planMoves(c,a,p.backup,true);
+    if(pending.moves.length||pending.patch!==undefined||(await scanInboxes(c,c.source)).length)throw Error('Inbox or UI custody differs from the approved switch');
+  }else{
+    const [archived,live]=await Promise.all([scanInboxes(c,p.backup),scanInboxes(c,c.target)]);
+    const present=new Set(live.map(row=>row.name));
+    if(archived.length||a.inboxes.some(row=>!present.has(row.name)))throw Error('The original inbox files are missing from their active owner');
+  }
 }
 export async function rollbackProfileState(config,id,expectedRollbackId){
   if(!hex(id)||expectedRollbackId!==undefined&&!hex(expectedRollbackId))throw Error('Exact profile state approval ID required');

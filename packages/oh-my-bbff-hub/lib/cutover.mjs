@@ -87,7 +87,7 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,checks,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, busy=false, cached=null, sampling=null;
   const save=async next=>{await j.save(next);current=next;};
@@ -121,14 +121,21 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
     onError(e);
     await save({...next,phase:'failed',progress:progress('preview','failed',next.direction,!!next.plan.recovery),operation:{...next.operation,state:'failed',error:{code:e.code??'CUTOVER_PREPARE_FAILED',message:e.message}}});
   };
+  let checkingTarget;
   async function call({method,path,session,body}){
     if(method==='GET'&&path==='/api/v1/cutover')return [200,await view()];
+    if(method==='GET'&&path==='/api/v1/cutover/checks'&&checks){
+      checkingTarget??=Promise.resolve().then(checks).finally(()=>{checkingTarget=null;});
+      return [200,await checkingTarget];
+    }
     if(method!=='POST'||!available())return [404,{code:'NOT_FOUND'}];
     const route=path.slice('/api/v1/cutover/'.length), input=await body();
     if(route.startsWith('repair/')){
       if(current?.phase!=='held'||!repair)return [409,{code:'CUTOVER_PHASE'}];
       try{
-        if(route==='repair/open'&&keys(input,[]))return [201,{url:await repair.open()}];
+        if(route==='repair/open'&&keys(input,[])){
+          const {url,cookie}=await repair.open();return [201,{url},{'Set-Cookie':cookie}];
+        }
         if(route==='repair/start'&&keys(input,['confirm'])&&input.confirm===true)return [repair.start()?202:200,repair.view()];
         if(route==='repair/stop'&&keys(input,['confirm'])&&input.confirm===true)return [await repair.stop()?200:409,repair.view()];
         return [400,{code:'BAD_REQUEST'}];
@@ -190,6 +197,19 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
 export function interruptedCutover(record,error){
   const phase=record.mutated?'held':'failed', stage=record.progress.find(x=>x.state==='running')?.id??'verify';
   return {...record,phase,accepted:record.mutated?record.accepted:null,worker:null,progress:progress(stage,'failed',record.direction,!!record.plan.recovery),operation:{...record.operation,state:phase,error:statusError(error)}};
+}
+/** Cold boot alone may clear the hold, and only after a read-only proof of
+ * the target with no repair process or ordinary writer remaining. */
+export async function finishRepairedCutover({home,check}){
+  const j=cutoverJournal(home);
+  return j.exclusive(async()=>{
+    const r=await j.read();
+    if(r?.phase!=='held'||!r.accepted||!r.mutated)return r;
+    if(!(await check()).ok)return r;
+    const result={...r,phase:r.direction==='apply'?'applied':'rolled-back',previous:null,worker:null,
+      progress:progress('restart','done',r.direction),operation:{...r.operation,state:'succeeded',error:null}};
+    await j.save(result);return result;
+  });
 }
 export async function executeCutover({home,apply,rollback,onError=()=>{}}){
   const j=cutoverJournal(home);

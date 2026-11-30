@@ -121,6 +121,13 @@ function verifyArming(arming,opened){
   const names=Object.keys(opened.approved.destinations);
   if(id!==fingerprint(facts)||Object.keys(facts.compositions??{}).length!==names.length||names.some(name=>!hex.test(facts.compositions?.[name]??'')))throw error('PARTITION_RECOVERY_REQUIRED','Native Schedule arming receipt failed verification');
 }
+/** Read only: attest the native arming seal, independent of mutable storage. */
+export async function inspectArmingReceipt({home,activationId}){
+  const opened=await activation(home,activationId);
+  const receipt=await loadPartitionRecord(opened.paths,opened.paths.arming,{required:true});
+  verifyArming(receipt,opened);
+  return {digest:opened.digest,receipt};
+}
 /** Offline seal of exact disabled and enabled compositions. No scheduler runs in this function. */
 export async function armPartition({home,activationId,inspectOffline,inspectComposition}){
   if(typeof inspectComposition!=='function')throw Error('An effective native composition inspector is required');

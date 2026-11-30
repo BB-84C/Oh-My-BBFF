@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,lstat,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hubPaths} from './hub-paths.js';
 import {vetPartitionPath} from './migrate-storages.mjs';
@@ -23,18 +23,29 @@ export async function createRepairAssistant({home,port,registration,adapter,iden
   };
   let ctl,store,ops,starting=false,closed=false,error=null,timer;
   const current=()=>store?.snapshot().instances.web;
-  async function init(){
+  async function init({existing=false}={}){
     if(ctl)return;
-    await conform();await mkdir(nested,{recursive:true,mode:0o700});await conform();
+    await conform();
     const nativeEnv={...env,DSH_HOME:nested};
-    const boot=await exec(exe,[entry,'--profile','web','--dump-config'],{cwd:nested,env:nativeEnv,windowsHide:true,timeout:45000,maxBuffer:8*1024*1024});
-    if(!/^- id: webserver\s*$/m.test(boot.stdout))throw conflict('Cannot verify a stock repair Web.');
+    if(!existing){
+      await mkdir(nested,{recursive:true,mode:0o700});await conform();
+      const boot=await exec(exe,[entry,'--profile','web','--dump-config'],{cwd:nested,env:nativeEnv,windowsHide:true,timeout:45000,maxBuffer:8*1024*1024});
+      if(!/^- id: webserver\s*$/m.test(boot.stdout))throw conflict('Cannot verify a stock repair Web.');
+    }
     const runner=nativeProfileRunner({home:nested,entry,dshNode:exe,env:nativeEnv});await runner(['profiles','stock','web']);
     store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p)});
-    ops=createLaunchOps({paths,hubPort:port,adapter,entry,dshNode:exe,env:nativeEnv,stock:true,peer:p=>sameIdentity(p,identity)});
+    // A generated empty overlay keeps stock semantics and gives the process
+    // identity arguments a unique, immutable path inside the rescue home.
+    ops=createLaunchOps({paths,hubPort:port,adapter,entry,dshNode:exe,env:nativeEnv,peer:p=>sameIdentity(p,identity)});
     ctl=makeSupervisor({store,ops,profile:'web'});
     timer=setInterval(()=>void ctl.tick().catch(onError),2000);timer.unref();
   }
+  try{
+    await vetPartitionPath(home,paths.state,{file:true});
+    if((await lstat(paths.state)).size>1024*1024)throw Error('Repair state exceeds its bound');
+    const saved=JSON.parse(await readFile(paths.state,'utf8'));
+    if(saved.instances?.web?.launch)await init({existing:true});
+  }catch(e){if(e.code!=='ENOENT'){error='Cannot verify the previous repair assistant.';onError(e);}}
   return {
     view(){const v=ctl?.view();return {status:error?'FAILED':starting?'STARTING':v?.status==='READY'?'READY':v?.status==='STARTING'?'STARTING':['CONFLICT','FAILED','UNHEALTHY','BACKOFF'].includes(v?.status)?'FAILED':'STOPPED',error:error??v?.lastError??null};},
     start(){
@@ -49,8 +60,8 @@ export async function createRepairAssistant({home,port,registration,adapter,iden
     async open(){
       if(!ctl||ctl.view().status!=='READY')throw conflict('Repair assistant is not ready.');
       const row=current(), result=await ops.openNative(row), url=new URL(result?.location??'http://invalid');
-      if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||Number(url.port)!==row.backendPort||await adapter.listener(row.backendPort)!==row.process?.pid)throw conflict('Repair assistant listener could not be attested.');
-      return url.href;
+      if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||Number(url.port)!==row.backendPort||!result?.cookie||!await ops.attestPeer(row,await adapter.inspect(row.process?.pid)))throw conflict('Repair assistant listener could not be attested.');
+      return {url:url.href,cookie:result.cookie};
     },
     async stop(){if(starting)throw conflict('Wait for the repair assistant launch to settle.');if(!ctl)return true;return await ctl.action('stop')===true;},
     async close(){closed=true;clearInterval(timer);await ctl?.close();}

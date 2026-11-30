@@ -233,9 +233,16 @@ export async function managedCommand(command,options={},deps={}){
     }
     const service=await serviceFor(saved)('status');
     const view=service.runtime?.running?await useClient(saved).instances():null;
+    let cutover;
+    if(pending?.accepted&&pending.mutated){
+      const {cutoverNative}=await import('./cutover-native.mjs');
+      const caller=await adapter.inspect(process.pid);
+      const report=await cutoverNative({home,port:saved.config.hubPort,registration:saved,adapter}).checkTarget({caller});
+      cutover={phase:pending.phase,...report};
+    }
     const selected=view?.instances?.find(x=>x.profile===saved.config.profile);
     if(view&&!selected)throw Error('Managed profile does not match running Hub');
-    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
+    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(cutover?{cutover}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);

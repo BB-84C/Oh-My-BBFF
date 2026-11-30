@@ -12,10 +12,12 @@ import {isV2,managedRows,runtimeStamp,validateState,zeroRetry,DREAMING_PROFILE} 
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {createLaunchOps,redactLog} from './launch.mjs';
 import {nativeProfileRunner} from './profiles.mjs';
-import {readStorages,pathKey,splitStorages} from './storage-domains.mjs';
-import {digest,fingerprint,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline} from './migrate-storages.mjs';
-import {planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
-import {assertComposition,overlayFor} from './partition-launch.mjs';
+import {readStorages,pathKey,containsPath,ownershipSpec,splitStorages,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
+import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending} from './migrate-storages.mjs';
+import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
+import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
+import {repairHome} from './repair.mjs';
+import {readServiceReceipt} from './service.mjs';
 import {writeFileAtomic,withFileLock} from './atomic.mjs';
 import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 const exec=promisify(execFile);
@@ -307,7 +309,167 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     }
     await step('restart');
   }
-  return {planDraft,planExact,boot};
+  /** A diagnostic, not a replay. The CLI, page and boot consume this same
+   * report. Only a held or just-completing operation needs pretraffic bytes. */
+  async function checkTarget({caller,hubIdentity,requireStopped=false}={}){
+    const checks=[];
+    const failLine=e=>redactLog(String(e?.message??e)).replace(/[\r\n\x00-\x1f]+/g,' ').slice(0,340);
+    const check=async(id,message,fn)=>{
+      try{const result=await fn();checks.push({id,state:'pass',message});return result;}
+      catch(e){checks.push({id,state:'fail',message:failLine(e)});return null;}
+    };
+    const must=(ok,label)=>{if(!ok)throw Error(label);};
+    const need=(value,label)=>{must(value,label);return value;};
+    const finish=()=>({ok:checks.length>0&&checks.every(c=>c.state==='pass'),checks});
+    const record=await check('approval','The exact approved direction and fingerprint match.',async()=>{
+      const r=await cutoverJournal(home).read();
+      must(r?.accepted&&r.mutated&&r.exact?.direction===r.direction&&r.plan.exact&&r.exact.input&&r.exact.restore&&r.exact.own,'No exact, confirmed cutover target has been written.');return r;
+    });
+    if(!record)return finish();
+    const b=record.exact,{input}=b, forward=b.direction==='apply', exact=!['applied','rolled-back'].includes(record.phase);
+    const names=[...b.own.workProfiles,DREAMING_PROFILE], roots=Object.fromEntries(names.map(p=>[p,join(home,'profiles',p,'storages')]));
+    const {readSettings}=await import('./hub.mjs');
+    const state=await readSettings(home).catch(()=>null);
+    const journal=await loadPartitionRecord(paths,paths.journal).catch(()=>null);
+    let activated,rolledBack;
+    try{
+      const a=checkedApproval(journal?.approval);
+      const {sessionCwds:theCwds,...policy}=ownershipSpec(b.own);
+      if(a.id===b.activationId&&a.home===home&&a.direction==='split'&&a.profileStateId===b.custodyId&&same(a.ownership,policy)&&a.sessionEvidence===fingerprint(theCwds)&&same(a.destinations,roots))activated=a;
+      const r=checkedApproval(journal?.rollback);
+      if(r.id===b.migrationId&&r.direction==='merge'&&r.home===home&&r.activationId===a.id&&r.legacy===paths.legacy)rolledBack=r;
+    }catch{}
+    await check('topology',forward?'The approved work profiles and private worker own the Hub topology.':'The approved legacy Hub topology has been restored.',async()=>{
+      must(state?.hubPort===port&&state.homeId===b.restore.homeId,'Hub state is missing, unsafe or belongs to another home.');
+      if(forward){
+        must(isV2(state)&&state.topology.activationId===b.activationId&&state.defaultWorkProfile===input.defaultProfile&&state.escapeProfile==='web'&&same(state.workspaceRules,ownershipSpec(b.own).workspaceRules),'Hub state has not switched to the approved topology.');
+        must(Object.keys(input.instances).every(p=>state.instances[p])&&!state.instances[DREAMING_PROFILE],'A work profile is missing or the private worker is exposed.');
+        if(exact)must(same(Object.keys(state.instances).sort(),Object.keys(input.instances).sort())&&Object.entries(input.instances).every(([p,v])=>{const r=state.instances[p];return r.publicPort===v.publicPort&&r.autoStart===v.autoStart&&r.publish.enabled===v.publish&&r.publish.httpsPort===v.httpsPort;})&&same(state.remote??null,input.hubHttpsPort===null?null:{enabled:true,hubHttpsPort:input.hubHttpsPort}),'Hub instance policy differs from the approved target.');
+      }else must(!isV2(state)&&state.profile===b.restore.profile&&state.instances.web.publicPort===b.restore.instances.web.publicPort,'Hub state has not returned to the legacy topology.');
+    });
+    await check('canonical-roots',forward?'Every approved profile has a direct independent native root.':'The restored native root and retained partition roots are direct.',async()=>{
+      need(activated,'No exact approved root map in the native activation receipt.');
+      await vetPartitionPath(home,paths.legacy,{required:!forward});
+      for(const [p,dir] of Object.entries(roots)){
+        await vetPartitionPath(home,dir,{required:true});
+        must(!await maybe(join(home,'profiles',p,`.storages.bbff-stage-${b.activationId}`)),`${p} has an unresolved native staging directory.`);
+      }
+      await vetPartitionPath(home,repairHome(home));
+    });
+    await check('frozen-legacy','The frozen native workspace and Schedule match the original approval.',async()=>{
+      const a=need(activated,'No frozen legacy preimage approval.');
+      must(matchesStorageApproval(await snapshotStorages(paths,paths.frozen),a.legacyHashes),'Frozen legacy workspace or Schedule bytes differ from their approval.');
+      if(!forward&&rolledBack?.escapeHashes)must(matchesStorageApproval(await snapshotStorages(paths,paths.escapeBackup),rolledBack.escapeHashes),'The prior stock root is missing or disagrees with the Undo escrow.');
+    });
+    const target=forward?roots:{web:paths.legacy};
+    const reports=await Promise.all(Object.entries(target).map(async ([name,dir])=>{
+      try{const files=await snapshotStorages(paths,dir);return {name,files,doc:readStorages(files)};}
+      catch(e){return {name,error:e};}
+    }));
+    const allRows=()=>{for(const {name,error} of reports)if(error)throw Error(`Cannot read authoritative native rows for ${name}: ${error.message}`);return reports;};
+    const expected=name=>forward?activated?.outputs[name]:rolledBack?.output;
+    const fieldMatches=(files,id,approval)=>storageApprovalHashes(files)[id]===approval?.[id];
+    await check('workspace-ownership','Native workspace IDs, paths and memberships are under their approved owners.',()=>{
+      const ids=new Set(), seenPaths=new Set(), sessions=new Set();
+      for(const {name,files,doc} of allRows()){
+        if(exact)must(expected(name)&&fieldMatches(files,WORKSPACE_FILE,expected(name)),`${name} workspace bytes differ from the approval.`);
+        for(const [id,row] of Object.entries(doc.ws)){
+          const key=pathKey(row.path), owner=key===pathKey(b.own.dreamingCwd)?DREAMING_PROFILE:[...b.own.workspaceRules].sort((a,z)=>z.path.length-a.path.length).find(r=>containsPath(r.path,key))?.profile??b.own.defaultProfile;
+          must(!ids.has(id)&&!seenPaths.has(key)&&(!forward||owner===name),`Duplicate or misowned workspace ${id}.`);
+          ids.add(id);seenPaths.add(key);
+          for(const sid of row.sessionIds){must(!sessions.has(sid),`Duplicate workspace membership ${sid}.`);sessions.add(sid);}
+        }
+      }
+    });
+    await check('task-ownership','Native Schedule rows, reservations and delivery receipts belong to one approved root.',async()=>{
+      const seen=new Set();
+      for(const {name,files,doc} of allRows()){
+        if(exact)must(expected(name)&&fieldMatches(files,SCHEDULE_FILE,expected(name)),`${name} Schedule bytes differ from the approval.`);
+        for(const id of Object.keys(doc.ts)){
+          must(!seen.has(id)&&(!forward||!Object.hasOwn(activated?.taskOwners??{},id)||activated.taskOwners[id]===name),`Duplicate or misowned native Schedule task ${id}.`);seen.add(id);
+        }
+      }
+      if(forward&&await maybe(join(paths.legacy,SCHEDULE_FILE))){
+        const s=await loadPartitionRecord(paths,join(paths.legacy,SCHEDULE_FILE),{required:true});
+        must(s.unit?.name==='schedule'&&s.tables?.tasks&&Object.keys(s.tables.tasks).every(id=>!seen.has(id))&&(!exact||!Object.keys(s.tables.tasks).length),'Stock Web owns migrated or unapproved native tasks.');
+      }
+    });
+    await check('team-ownership','Team bindings remain shared in the DSH home, not copied to instance profiles.',async()=>{
+      const shared=join(home,'oh-my-bbff-team');await vetPartitionPath(home,shared);
+      for(const id of ['bindings.json','roles.json','session-modes.json']){
+        await loadPartitionRecord(paths,join(shared,id));
+        for(const p of ['web',...names])must(!await maybe(join(home,'profiles',p,'oh-my-bbff-team',id)),`Unexpected profile-local Team store for ${p}.`);
+      }
+    });
+    const seal=await check('native-receipts',forward?'Native activation and Schedule arming receipts match the approved split.':'The native reverse merge receipt matches the approved Undo.',async()=>{
+      need(activated,'Native activation is not bound to this exact approval.');
+      must(!await partitionArchivePending(paths),'Native partition custody archival is incomplete.');
+      if(forward)return await inspectArmingReceipt({home,activationId:b.activationId});
+      must(rolledBack&&journal.phase==='rolled-back'&&!await maybe(journal.rollbackStage),'Native reverse merge has not finalized the exact Undo receipt.');return {digest:null};
+    });
+    await check('stock-web',forward?'The escape profile uses the installed stock Web template with no inherited patch.':'Undo restores the original Web rather than booting an improvised stock profile.',async()=>{
+      if(forward)await runner(['profiles','stock','web']);
+      else await fileHash(join(home,'profiles','web','package.json'));
+    });
+    await check('profile-custody','Original Web, raw inbox files and the allowlisted UI rows are in verified custody.',()=>inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:input.defaultProfile},{id:b.custodyId,rollbackId:forward?null:b.custodyRollbackId,exact}));
+    await check('resident',forward?'Only the private worker owns the Resident and its commissioning state.':'The restored native Schedule owns the Resident and its latest receipt.',async()=>{
+      const rows=allRows().find(r=>r.name===(forward?DREAMING_PROFILE:'web')).doc.ts, id=b.own.residentTaskId, row=rows[id];
+      must(row&&(row.target?.sessionId??row.sessionId)===b.own.residentSessionId,'The Resident task is missing or points to another Session.');
+      if(forward){
+        const receipt=await loadPartitionRecord(paths,join(home,'memory','.dreaming','worker-commissioning.json'));
+        must(Object.keys(rows).length===1,'Private worker has an ordinary Schedule task.');
+        must(receipt?receipt.version===1&&receipt.id===b.activationId&&receipt.taskId===id&&receipt.phase==='armed':row.status==='paused','Resident is not safely paused or armed.');
+      }
+    });
+    await check('serve',b.remote?'Tailscale Serve matches the approved final routes, including unrelated settings.':'No Tailscale Serve change is part of the target.',async()=>{
+      if(b.remote)must(same(await nativeRoutes(tailscaleRunner,b.remote.hostname),b.remote.states.at(-1)),'Tailscale Serve differs from the approved final snapshot.');
+      else must(!config.tailscale,'The confirmed target is missing a registered Tailscale snapshot.');
+    });
+    await check('shared-home',forward?'Installed BBFF packages support shared-home locking and pinned overlays match.':'Only the restored legacy Web may own the shared home.',async()=>{
+      if(!forward)return;
+      const facts=await profileFacts(input);
+      must(same(await overlayRead(input),b.overlays),'Common overlay contents differ from the exact approval.');
+      if(exact){
+        const custody=await loadPartitionRecord(paths,paths.profileState);
+        const expected=structuredClone(b.installed);
+        if(custody?.approval?.id===b.custodyId&&custody.phase==='activated')expected[input.defaultProfile].patch=custody.approval.targetAfter;
+        must(same(facts,expected),'Installed profile facts do not match the approved staging and custody.');
+      }
+    });
+    await check('single-writer','Every possible DSH writer has a unique verified canonical root.',async()=>{
+      const inventory=await adapter.inventory();
+      must(inventory?.ownerId&&inventory.sessionId&&Array.isArray(inventory.processes)&&Array.isArray(inventory.uninspectablePids??[])&&!inventory.uninspectablePids?.length,'Windows process inventory is incomplete.');
+      const owned=new Map();
+      const hub=hubIdentity??(await readServiceReceipt(home))?.id;
+      if(hub&&sameIdentity(hub,await adapter.inspect(hub.pid))&&await adapter.listener(port)===hub.pid)owned.set(hub.pid,hub);
+      if(caller&&sameIdentity(caller,await adapter.inspect(process.pid))&&caller.ownerId===inventory.ownerId&&caller.sessionId===inventory.sessionId)owned.set(caller.pid,caller);
+      const nested=repairHome(home), repairPaths=hubPaths(nested);
+      const rescue=(await loadPartitionRecord(paths,repairPaths.state))?.instances?.web;
+      if(rescue?.launch&&!requireStopped){
+        const p=rescue.process;
+        const ops=createLaunchOps({paths:repairPaths,adapter});
+        if(p&&p.ownerId===inventory.ownerId&&p.sessionId===inventory.sessionId&&sameIdentity(p,await adapter.inspect(p.pid))&&await ops.attestPeer(rescue,p)){
+          await vetPartitionPath(home,nested,{required:true});
+          for(const folder of ['storages','sessions'])await vetPartitionPath(home,join(nested,folder));
+          must(!rescue.launch.storageRoot,'Repair generation does not use the isolated default storage root.');
+          owned.set(p.pid,p);
+        }
+      }
+      if(!exact&&!requireStopped){
+        for(const [p,row] of managedRows(state))if(row.launch&&row.process){
+          const child=row.process, valid=await adapter.inspect(child.pid);
+          const ops=createLaunchOps({paths:hubPaths(home,p),adapter});
+          const binding=forward&&seal?{activationDigest:seal.digest,storageRoot:p==='web'?paths.legacy:roots[p]}:undefined;
+          if(sameIdentity(child,valid)&&child.ownerId===inventory.ownerId&&child.sessionId===inventory.sessionId&&await ops.attestPeer(row,child,binding))owned.set(child.pid,child);
+        }
+      }
+      const descendant=ownedDescendants(inventory,owned);
+      const unknown=inventory.processes.find(p=>!sameIdentity(p,owned.get(p.pid))&&!descendant(p));
+      must(!unknown,`Possible competing DSH writer: PID ${unknown?.pid??'unknown'}.`);
+    });
+    return finish();
+  }
+  return {planDraft,planExact,boot,checkTarget};
 }
 
 /** Spawned only by the scheduler-owned Hub bootstrap; no request payload or

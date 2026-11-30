@@ -15,7 +15,8 @@ import {cutoverNative} from '../lib/cutover-native.mjs';
 import {serveHub} from '../lib/hub.mjs';
 import {windowsAdapter} from '../lib/windows.mjs';
 
-const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/native-chain');
+const scratch=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/native-chain'));
+assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]/i);
 const entry=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
 const gated={skip:!entry?'Set DSH_HUB_NATIVE_TEST_ENTRY to installed DSH native entry':false};
 const json=(path,v)=>writeFile(path,JSON.stringify(v,null,2)+'\n');
@@ -44,9 +45,9 @@ async function sample(){
   const m=await planMigration(cfg);
   return {home,paths,doc,restore,cfg,custody,profileStateId,m,nativeFile,adapter,port,own};
 }
-async function assertLegacyHub(f){
+async function assertLegacyHub(f,options={}){
   // No fake Hub startup/readiness, launch implementation or handler.
-  const server=await serveHub({home:f.home,port:f.port,entry:f.nativeFile});
+  const server=await serveHub({home:f.home,port:f.port,entry:f.nativeFile,...options});
   try{
     const url=await server.launchUrl(), auth=await fetch(url,{redirect:'manual'});assert.equal(auth.status,303);
     const cookie=auth.headers.get('set-cookie').split(';')[0], r=await fetch(`http://127.0.0.1:${f.port}/api/v1/instances`,{headers:{Cookie:cookie}});
@@ -88,12 +89,30 @@ for(const cut of ['before-final-rename','after-final-rename'])test(`native merge
   const exact={direction:'rollback',input:{defaultProfile:'base'},own:f.own,custodyId:f.profileStateId,custodyRollbackId:custodyRollback.id,migrationId:rollback.id,activationId:f.m.id,remote:null,restore:f.restore};
   const id=fingerprint(exact), plan={id,direction:'rollback',exact:true}, operation={id:'f1111111-1111-4111-8111-111111111111',direction:'rollback',state:'pending'};
   const j=cutoverJournal(home);await j.save(interruptedCutover({phase:'rolling-back',accepted:new Date().toISOString(),mutated:true,direction:'rollback',plan,operation,exact,progress:[{id:'storage',state:'running',direction:'rollback'}]},Object.assign(Error('interrupted'),{code:'CUTOVER_INTERRUPTED'})));
-  const native=cutoverNative({home,port:f.port,registration:{entry:f.nativeFile,exe:process.execPath,config:{profile:'web'}},adapter:f.adapter});
+  const registration={entry:f.nativeFile,exe:process.execPath,config:{profile:'web'}};
+  const serviceOptions={serviceId:'e'.repeat(32),registration,adapter:f.adapter};
+  const native=cutoverNative({home,port:f.port,registration,adapter:f.adapter});
+  const fails=result=>result.checks.filter(r=>r.state==='fail').map(r=>r.id).sort();
+  const expectedFailures=['native-receipts',...(cut==='before-final-rename'?['canonical-roots','workspace-ownership','task-ownership','resident']:[])];
+  const observed=await native.checkTarget();
+  assert.equal(observed.ok,false);assert.deepEqual(fails(observed),expectedFailures.sort());
+  assert.equal((await j.read()).phase,'held','diagnosis must not update the journal');
+  if(cut==='after-final-rename'){
+    const held=await serveHub({home,port:f.port,...serviceOptions,cutoverBoot:await j.read()});
+    try{
+      const auth=await fetch(await held.launchUrl(),{redirect:'manual'}), cookie=auth.headers.get('set-cookie').split(';')[0];
+      const response=await fetch(`http://127.0.0.1:${f.port}/api/v1/cutover/checks`,{headers:{Cookie:cookie}});
+      assert.equal(response.status,200);assert.deepEqual(fails(await response.json()),expectedFailures.sort());
+      assert.equal(held.supervisor.view().pid,null);assert.equal((await j.read()).phase,'held');
+    }finally{await held.close();}
+  }
   // This deliberately calls the legitimate deterministic primitive with its
   // existing approval, not a browser Resume action (removed by ruling #28).
   await native.boot(await j.read(),async()=>{},async()=>{});
+  const repaired=await native.checkTarget();assert.deepEqual(fails(repaired),[]);assert.equal(repaired.ok,true);
   assert.equal((await load(paths.journal)).phase,'rolled-back');
   assert.equal((await partitionFence({home})).phase,'rolled-back');
   const data=await load(join(paths.legacy,'schedule.json'));assert.equal(data.tables.tasks.resident.lastDelivery.messageId,'receipt-only-after-split');
-  await assertLegacyHub(f);
+  await assertLegacyHub(f,{...serviceOptions,cutoverBoot:await j.read()});
+  assert.equal((await j.read()).phase,'rolled-back','only a fresh boot promotes the verified target');
 });

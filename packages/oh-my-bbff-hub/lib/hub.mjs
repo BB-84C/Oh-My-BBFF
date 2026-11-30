@@ -19,7 +19,7 @@ import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
 import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
-import {createCutover,cutoverTopology,cutoverFrozen,ownedDescendants,readCutoverInput} from './cutover.mjs';
+import {createCutover,cutoverTopology,cutoverFrozen,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
@@ -468,8 +468,20 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     let actualHome;
     try{actualHome=await realpath(requested.home);}catch(e){if(e.code!=='ENOENT')throw e;actualHome=requested.home;}
     paths=hubPaths(actualHome,profile);
+    let boot=options.cutoverBoot, native, identity;
+    if(serviceId&&options.registration&&!relay){
+      const {cutoverNative}=await import('./cutover-native.mjs');
+      native=cutoverNative({home:actualHome,port,registration:options.registration,adapter,tailscaleRunner,env:options.env});
+      if(boot?.phase==='held'){
+        identity=await adapter.inspect(process.pid);
+        if(identity&&await adapter.listener(port)===process.pid){
+          boot=await finishRepairedCutover({home:actualHome,check:()=>native.checkTarget({hubIdentity:identity,requireStopped:true})});
+          if(boot?.phase==='applied')options.overlayFiles=boot.exact.input.overlayFiles;
+        }
+      }
+    }
     const pendingPartition=await partition.partitionFence({home:actualHome});
-    const maintenance=cutoverFrozen(options.cutoverBoot);
+    const maintenance=cutoverFrozen(boot);
     if(pendingPartition.phase==='pending'&&!options.authorizeTopology&&!maintenance)throw Error('Partition migration is pending; no DSH process was started');
     store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh});
     if(!isV2(store.snapshot())&&pendingPartition.phase==='armed'&&!maintenance)throw Error('Partition is committed but Hub v2 state has not been activated');
@@ -527,19 +539,18 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     legacyRoutes={servePlan,relayRoutes:registered};
     }
     if(serviceId){
-      const id=await adapter.inspect(process.pid);
+      const id=identity??await adapter.inspect(process.pid);
       if(!id||id.pid!==process.pid||!id.creationKey||!id.sessionId||!id.ownerId||!id.commandLine||!id.executable)throw Error('Cannot attest Hub service process');
       await writeFileAtomic(serviceReceipt(paths),JSON.stringify({serviceId,port,id})+'\n');
       if(options.registration&&!relay){
         const input=await readCutoverInput(actualHome,port).catch(e=>{onError(e);return null;});
-        const {cutoverNative,inspectCutover}=await import('./cutover-native.mjs');
-        const native=cutoverNative({home:actualHome,port,registration:options.registration,adapter,tailscaleRunner,env:options.env});
+        const {inspectCutover}=await import('./cutover-native.mjs');
         const {createRepairAssistant}=await import('./repair.mjs');
-        if(options.cutoverBoot?.phase==='held')rescue=await createRepairAssistant({home:actualHome,port,registration:options.registration,adapter,identity:id,env:options.env,onError});
+        if(boot?.phase==='held')rescue=await createRepairAssistant({home:actualHome,port,registration:options.registration,adapter,identity:id,env:options.env,onError});
         const inspect=()=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter,hubIdentity:id});
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
         cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,repair:rescue,
-          exact:(direction,record)=>native.planExact(direction,record,async()=>{
+          checks:()=>native.checkTarget({hubIdentity:id}),exact:(direction,record)=>native.planExact(direction,record,async()=>{
             const c=await inspect();return [...c.blockers,...c.stop];
           }),
 
