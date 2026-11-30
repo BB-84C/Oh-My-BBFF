@@ -7,7 +7,7 @@ import {DREAMING_PROFILE,emptyInstance,isPort,isV2,isInstanceProfile,openState,r
 import {join,isAbsolute,relative,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as partition from './partition-launch.mjs';
-import {windowsAdapter} from './windows.mjs';
+import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {makeSupervisor} from './supervisor.mjs';
 import {openAuth,directLoopback} from './auth.mjs';
@@ -19,7 +19,7 @@ import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
 import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
-import {createCutover,cutoverTopology,cutoverFrozen,readCutoverInput} from './cutover.mjs';
+import {createCutover,cutoverTopology,cutoverFrozen,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
@@ -383,8 +383,13 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     await workerSupervisor?.tick();
     try{
       const s=await adapter.inventory();
-      const owned=new Set([...supervisors.values(),...(workerSupervisor?[workerSupervisor]:[])].map(x=>x.view()).filter(v=>v.pid&&!v.verificationPending&&v.status==='READY').map(v=>v.pid));
-      unmanaged=s.processes.some(x=>(!x.ownerId||x.ownerId===s.ownerId)&&!owned.has(x.pid))||(s.uninspectablePids?.length??0)>0;
+      const owned=new Map();
+      for(const ctl of [...supervisors.values(),...(workerSupervisor?[workerSupervisor]:[])]){
+        const {pid,profile,verificationPending,status}=ctl.view(), p=row(profile)?.process;
+        if(pid&&!verificationPending&&status==='READY'&&p?.ownerId===s.ownerId&&p.sessionId===s.sessionId&&s.processes.some(x=>sameIdentity(x,p)))owned.set(pid,p);
+      }
+      const descendant=ownedDescendants(s,owned);
+      unmanaged=s.processes.some(x=>(!x.ownerId||x.ownerId===s.ownerId)&&!sameIdentity(x,owned.get(x.pid))&&!descendant(x))||(s.uninspectablePids?.length??0)>0;
     }catch{unmanaged=true;}
   };
   let refreshing;
@@ -533,6 +538,9 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
         cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,
           exact:(direction,record)=>native.planExact(direction,record,async()=>{
+            const c=await inspect();return [...c.blockers,...c.stop];
+          }),
+          recover:held=>native.planRecovery(held,async()=>{
             const c=await inspect();return [...c.blockers,...c.stop];
           }),
           async quiesce(observed){

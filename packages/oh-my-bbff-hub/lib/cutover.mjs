@@ -12,11 +12,32 @@ const validObject=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const keys=(x,required,optional=[])=>validObject(x)&&required.every(k=>Object.hasOwn(x,k))&&Object.keys(x).every(k=>required.includes(k)||optional.includes(k));
 const fault=(code,message=code,status=409,details)=>Object.assign(Error(message),{code,status,details});
 const encode=x=>JSON.stringify(x,null,2)+'\n';
-const steps=['quiesce','preview','storage','profile-state','serve','restart'];
-const progress=(step,state='running',direction='apply')=>{
-  const order=direction==='rollback'?['quiesce','preview','profile-state','storage','serve','restart']:steps;
-  return order.map((id,i)=>({id,state:i<order.indexOf(step)?'done':id===step?state:'pending'}));
+const steps=['quiesce','preview','verify','storage','profile-state','serve','restart'];
+const progress=(step,state='running',direction='apply',recovery=false)=>{
+  const order=recovery?['quiesce','preview','verify','serve','profile-state','storage','restart']:direction==='rollback'?['quiesce','preview','verify','profile-state','storage','serve','restart']:steps;
+  return order.map((id,i)=>({id,direction,state:i<order.indexOf(step)?'done':id===step?state:'pending'}));
 };
+const statusError=e=>({code:e.code??'CUTOVER_RECOVERY_REQUIRED',message:e.message});
+// Never include a previous operation's previous link, a browser credential,
+// or an in-flight worker receipt in the one predecessor needed for Cancel.
+const previousOf=r=>r?(({previous,session,worker,...rest})=>rest)(r):null;
+export function ownedDescendants({parents=[],ownerId,sessionId},owned){
+  const ancestry=new Map(parents.map(x=>[x.pid,x]));
+  return p=>{
+    if(!p.creationKey||p.ownerId!==ownerId||p.sessionId!==sessionId)return false;
+    let row=ancestry.get(p.pid);if(row?.creationKey!==p.creationKey)return false;
+    const seen=new Set();
+    while(row&&!seen.has(row.pid)){
+      seen.add(row.pid);
+      const parent=ancestry.get(row.parentPid);
+      if(!parent?.creationKey||parent.creationKey>row.creationKey)return false;
+      const root=owned.get(parent.pid);
+      if(root)return root.creationKey===parent.creationKey;
+      row=parent;
+    }
+    return false;
+  };
+}
 const phases=['preparing','ready','applying','rolling-back','applied','rolled-back','held','failed'];
 const fences=new Set(['preparing','ready','applying','rolling-back','held','failed']);
 export const cutoverTopology=s=>isV2(s)?s.topology.phase:'legacy';
@@ -64,21 +85,28 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,onError=()=>{}}){
+export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,recover,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
-  let current=await j.read(), preview=null, busy=false;
+  let current=await j.read(), preview=null, busy=false, cached=null, sampling=null;
   const save=async next=>{await j.save(next);current=next;};
-  const direction=()=>topology()==='legacy'?'apply':topology()==='partitioned'?'rollback':null;
+  const direction=()=>current?.phase==='rolled-back'?null:topology()==='legacy'?'apply':topology()==='partitioned'?'rollback':null;
   const available=()=>!!config||!!current;
   const frozen=()=>busy||cutoverFrozen(current);
   const publicBlockers=x=>x.blockers.map(({pid,profile,label})=>({pid,profile:profile??null,label,manual:true}));
-  async function view(observed){
+  const observe=()=>{
+    if(!sampling&&(!cached||now()-cached.at>=5000))sampling=Promise.resolve().then(inspect).catch(e=>({blockers:[{pid:null,label:e.message}]})).then(result=>{cached={result,at:now()};}).finally(()=>{sampling=null;});
+    return cached?.result??{blockers:[]};
+  };
+  const canRecover=()=>!!recover&&current?.direction==='apply'&&current.phase==='held'&&current.mutated===true;
+  function view(observed){
     const phase=cutoverFrozen(current)||!preview?current?.phase??'idle':'preview', t=topology();
-    const live=observed??(available()&&(preview||cutoverFrozen(current))&&!busy?await inspect().catch(e=>({blockers:[{pid:null,label:e.message}]})):{blockers:[]});
+    const live=observed??(available()&&(preview||cutoverFrozen(current))&&!busy?observe():{blockers:[]});
     const plan=cutoverFrozen(current)?current.plan:preview?.plan??current?.plan??null;
-    return {available:available(),phase,topology:t,plan,blockers:publicBlockers(live),progress:current?.progress??progress('quiesce','pending'),operation:current?.operation??null,
-      can:{preview:available()&&!!direction()&&!frozen(),prepare:!!preview&&!frozen()&&!live.blockers.length,apply:!busy&&(phase==='ready'||phase==='held'&&current.accepted)&&current.direction==='apply'&&!live.blockers.length,
-        rollback:!busy&&(phase==='ready'||phase==='held'&&current.accepted)&&current.direction==='rollback'&&!live.blockers.length,cancel:!busy&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
+    const resumeAllowed=!busy&&phase==='held'&&!!current.accepted&&current.operation?.error?.code!=='STALE_PLAN'&&!live.blockers.length;
+    const confirm=!busy&&(phase==='ready'||resumeAllowed)&&!live.blockers.length;
+    return {available:available(),phase,topology:t,plan,blockers:publicBlockers(live),checking:!!sampling,progress:current?.progress??progress('quiesce','pending',plan?.direction),operation:current?.operation??null,recoveryError:current?.recoveryError??null,
+      can:{preview:available()&&!!direction()&&!frozen(),previewRollback:!busy&&canRecover()&&!live.blockers.length,prepare:!!preview&&!frozen()&&!live.blockers.length,
+        resume:resumeAllowed,apply:confirm&&current.direction==='apply',rollback:confirm&&current.direction==='rollback',cancel:!busy&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
   }
   const validateConfirm=x=>keys(x,['planId','confirm'])&&typeof x.planId==='string'&&HEX.test(x.planId)&&x.confirm===true;
   const refuse=live=>{if(live.blockers.length)throw fault('DSH_ALREADY_RUNNING','Stop the listed DSH processes first.',409,{blockers:publicBlockers(live)});};
@@ -95,16 +123,29 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
       if(busy)throw fault('ACTION_PENDING');
       current=await j.read();
       if(route==='preview'){
-        if(!keys(input,['direction'])||input.direction!==direction()||cutoverFrozen(current))throw fault('CUTOVER_PHASE');
+        if(!keys(input,['direction']))throw fault('BAD_REQUEST','Choose apply or rollback.',400);
+        if(input.direction==='rollback'&&canRecover()){
+          const held=previousOf(current), operation={id:randomUUID(),direction:'rollback',state:'pending',error:null};
+          busy=true;
+          setImmediate(()=>void j.exclusive(async()=>{
+            try{
+              const observed=await inspect();refuse(observed);if(observed.stop.length)throw fault('DSH_ALREADY_RUNNING');
+              const approved=await recover(held,observed), plan={...approved.public,id:fingerprint(approved.binding),direction:'rollback',recovery:true,exact:true,stop:held.plan.stop};
+              await save({phase:'ready',direction:'rollback',plan,prior:observed.prior,previous:held,exact:approved.binding,progress:progress('preview','done','rollback',true),operation:{...operation,state:'succeeded'}});
+            }catch(e){onError(e);await save({...held,recoveryError:{...statusError(e),operationId:operation.id}});}
+          }).catch(onError).finally(()=>{cached=null;busy=false;}));
+          return [202,{operationId:operation.id}];
+        }
+        if(input.direction!==direction()||cutoverFrozen(current))throw fault('CUTOVER_PHASE');
         const observed=await inspect(), d=await draft(input.direction,observed,current), plan={...d,direction:input.direction,exact:false,stop:observed.stop.map(x=>({...x,state:'will-stop'}))};
-        plan.id=fingerprint(plan);preview={session,observed,plan};return [200,await view(observed)];
+        plan.id=fingerprint(plan);preview={sessionHash:fingerprint(session),observed,plan};cached={result:observed,at:now()};return [200,view(observed)];
       }
       if(route==='prepare'){
         if(!keys(input,['direction','planId','confirm'])||!validateConfirm({planId:input.planId,confirm:input.confirm}))throw fault('BAD_REQUEST','Explicit confirmation required.',400);
-        if(cutoverFrozen(current)||!preview||preview.session!==session||preview.plan.id!==input.planId||input.direction!==direction()||input.direction!==preview.plan.direction)throw fault('STALE_PLAN');
+        if(cutoverFrozen(current)||!preview||preview.sessionHash!==fingerprint(session)||preview.plan.id!==input.planId||input.direction!==direction()||input.direction!==preview.plan.direction)throw fault('STALE_PLAN');
         const observed=await inspect();refuse(observed);
         if(observed.stamp!==preview.observed.stamp||fingerprint(await draft(input.direction,observed,current))!==fingerprint((({id,direction,exact,stop,...d})=>d)(preview.plan)))throw fault('STALE_PLAN');
-        const next={phase:'preparing',direction:input.direction,plan:preview.plan,prior:observed.prior,previous:current,progress:progress('quiesce'),operation:{id:randomUUID(),direction:input.direction,state:'pending',error:null}};
+        const next={phase:'preparing',direction:input.direction,plan:preview.plan,prior:observed.prior,previous:previousOf(current),progress:progress('quiesce','running',input.direction),operation:{id:randomUUID(),direction:input.direction,state:'pending',error:null}};
         await save(next);preview=null;busy=true;
         // Deliver 202 before long child shutdown and composition reads.
         setImmediate(()=>void j.exclusive(async()=>{
@@ -112,31 +153,28 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
             await quiesce(observed);const after=await inspect();refuse(after);
             if(after.stop.length)throw fault('DSH_ALREADY_RUNNING');
             const approved=await exact(next.direction,next), plan={...approved.public,id:fingerprint(approved.binding),direction:next.direction,exact:true,stop:next.plan.stop.map(x=>({...x,state:'stopped'}))};
-            await save({...next,phase:'ready',session,plan,exact:approved.binding,progress:progress('preview','done'),operation:{...next.operation,state:'succeeded'}});
+            await save({...next,phase:'ready',plan,exact:approved.binding,progress:progress('preview','done',next.direction),operation:{...next.operation,state:'succeeded'}});
           }catch(e){await abort(next,e);}
         }).catch(onError).finally(()=>{busy=false;}));
         return [202,{operationId:next.operation.id}];
       }
       if(!validateConfirm(input))throw fault('BAD_REQUEST','Explicit confirmation required.',400);
-      if(!current||current.plan.id!==input.planId||current.session&&current.session!==session)throw fault('STALE_PLAN');
+      if(!current||current.plan.id!==input.planId)throw fault('STALE_PLAN');
       if(route==='cancel'){
         if(!['preparing','ready','failed'].includes(current.phase)||current.accepted)throw fault('CUTOVER_PHASE');
-        await resume(current.prior);
+        if(!current.plan.recovery)await resume(current.prior);
         const previous=current.previous;
         // Keep the last committed cutover receipt on a cancelled reverse preview.
         if(previous)await save(previous);
         else {await vetPartitionPath(home,join(home,'hub','cutover.json'),{file:true,required:true});const {unlink}=await import('node:fs/promises');await unlink(join(home,'hub','cutover.json'));current=null;}
         return [200,await view({blockers:[]})];
       }
-      if(current.phase==='held'&&current.accepted&&current.direction===route){
-        const live=await inspect();refuse(live);if(live.stop.length)throw fault('DSH_ALREADY_RUNNING');
-        const next={...current,phase:route==='apply'?'applying':'rolling-back',operation:{...current.operation,state:'pending',error:null}};
-        await save(next);setImmediate(()=>void recycle().catch(onError));return [202,{operationId:next.operation.id}];
-      }
-      if(current.phase!=='ready'||current.direction!==route||current.accepted)throw fault('CUTOVER_PHASE');
-      const observed=await inspect();refuse(observed);if(observed.stop.length)throw fault('DSH_ALREADY_RUNNING');
-      const latest=await exact(route,current);if(fingerprint(latest.binding)!==current.plan.id)throw fault('STALE_PLAN');
-      const next={...current,accepted:new Date().toISOString(),phase:route==='apply'?'applying':'rolling-back',progress:progress(route==='rollback'?'profile-state':'storage','running',route),operation:{id:randomUUID(),direction:route,state:'pending',error:null}};
+      const retry=current.phase==='held'&&current.accepted&&current.operation?.error?.code!=='STALE_PLAN';
+      if(current.direction!==route||!(retry||current.phase==='ready'&&!current.accepted))throw fault('CUTOVER_PHASE');
+      // Keep Confirm independent of slow full native reads. The worker repeats
+      // every exact check before its mutation marker or any authoritative write.
+      const {worker,session:legacySession,...prior}=current;
+      const next={...prior,accepted:new Date().toISOString(),phase:route==='apply'?'applying':'rolling-back',progress:progress('verify','running',route,!!current.plan.recovery),operation:{id:randomUUID(),direction:route,state:'pending',error:null}};
       await save(next);setImmediate(()=>void recycle().catch(onError));return [202,{operationId:next.operation.id}];
     });}catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
   }
@@ -144,6 +182,10 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
 }
 
 /** Called only by the managed cold boot, before binding its listener. */
+export function interruptedCutover(record,error){
+  const phase=record.mutated?'held':'failed', stage=record.progress.find(x=>x.state==='running')?.id??'verify';
+  return {...record,phase,accepted:record.mutated?record.accepted:null,worker:null,progress:progress(stage,'failed',record.direction,!!record.plan.recovery),operation:{...record.operation,state:phase,error:statusError(error)}};
+}
 export async function executeCutover({home,apply,rollback,onError=()=>{}}){
   const j=cutoverJournal(home);
   return j.exclusive(async()=>{
@@ -152,13 +194,13 @@ export async function executeCutover({home,apply,rollback,onError=()=>{}}){
     // repetition is not permission to retry an unknown mutation.
     if(record.phase==='held')return record;
     const save=async next=>{await j.save(next);record=next;};
-    const step=async id=>save({...record,progress:progress(id,'running',record.direction)});
+    const step=async id=>save({...record,progress:progress(id,'running',record.direction,!!record.plan.recovery)});
+    const mark=async()=>{if(!record.mutated)await save({...record,mutated:true});};
     try{
-      await (record.direction==='apply'?apply:rollback)(record,step);
-      await save({...record,phase:record.direction==='apply'?'applied':'rolled-back',progress:progress('restart','done'),operation:{...record.operation,state:'succeeded',error:null}});
+      await (record.direction==='apply'?apply:rollback)(record,step,mark);
+      await save({...record,phase:record.direction==='apply'?'applied':'rolled-back',previous:null,worker:null,progress:progress('restart','done',record.direction,!!record.plan.recovery),operation:{...record.operation,state:'succeeded',error:null}});
     }catch(e){
-      onError(e);const stage=record.progress.find(x=>x.state==='running')?.id??'storage';
-      await save({...record,phase:'held',progress:progress(stage,'failed'),operation:{...record.operation,state:'held',error:{code:e.code??'CUTOVER_RECOVERY_REQUIRED',message:e.message}}});
+      onError(e);await save(interruptedCutover(record,e));
     }
     return record;
   });

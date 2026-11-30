@@ -21,6 +21,7 @@ import {createLaunchOps} from './launch.mjs';
 import {tailscalePlan} from './remote/transports.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
+import {cutoverJournal} from './cutover.mjs';
 
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
@@ -167,14 +168,14 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
 
 /** Consumes two explicitly approved offline digests. There is no automatic
  * upgrade or destructive public CLI path to this function. */
-export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,native,inspectComposition,onStep=async()=>{}},adapter=windowsAdapter()){
+export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=windowsAdapter()){
   home=await realpath(home);
   const inspectOffline=cutoverInspector(adapter,{hubPort});
   await requireOffline(inspectOffline,home);
   if(!/^[a-f0-9]{64}$/.test(activation?.id??'')||!/^[a-f0-9]{64}$/.test(profileState?.id??'')||typeof inspectComposition!=='function')throw Error('Exact offline activation, profile-state approvals and composition probe required');
   const {ownership,memory}=activation;
-  const migration={home,ownership,memory,profileStateId:profileState.id,inspectOffline};
-  const relocation={home,sourceProfile:PROFILE,targetProfile:ownership.defaultProfile,entry:native.entry,inspectOffline};
+  const migration={home,ownership,memory,profileStateId:profileState.id,inspectOffline,beforeMutation};
+  const relocation={home,sourceProfile:PROFILE,targetProfile:ownership.defaultProfile,entry:native.entry,inspectOffline,beforeMutation};
   // Resolve optional migration machinery before any state is moved.
   const {applyProfileState}=await import('./profile-state.mjs');
   await onStep('storage');await applyMigration(migration,activation.id);
@@ -224,6 +225,11 @@ export async function managedCommand(command,options={},deps={}){
   if(command==='status'){
     const saved=await readManagement(home);
     if(!saved){const lastStartupError=await lastServiceError(home);return lastStartupError?{installed:false,lastStartupError}:{installed:false};}
+    const pending=await cutoverJournal(home).read();
+    if(['applying','rolling-back'].includes(pending?.phase)){
+      const worker=pending.worker&&sameIdentity(await adapter.inspect(pending.worker.pid),pending.worker)?pending.worker:null;
+      return {installed:true,running:false,port:saved.config.hubPort,profile:saved.config.profile,cutover:{phase:pending.phase,operationId:pending.operation.id,worker:worker?{pid:worker.pid,creationKey:worker.creationKey}:null}};
+    }
     const service=await serviceFor(saved)('status');
     const view=service.runtime?.running?await useClient(saved).instances():null;
     const selected=view?.instances?.find(x=>x.profile===saved.config.profile);
@@ -234,6 +240,8 @@ export async function managedCommand(command,options={},deps={}){
     let saved=await readManagement(home);
     if(command==='uninstall'){
       if(!saved)return {installed:false};
+      const cutover=await cutoverJournal(home).read();
+      if(['applying','rolling-back'].includes(cutover?.phase)||cutover?.phase==='held'&&cutover.mutated)throw Error('Finish cutover recovery in the local Hub before uninstalling. No service was stopped.');
       try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved));await unlink(path);return {installed:false};}
       catch(e){throw Error(`${e.message} ${await currentProcesses(home,adapter,saved.config.profile)} ${waitWarning}`,{cause:e});}
     }

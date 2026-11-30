@@ -60,6 +60,10 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         }});
         return send(res,...answer);
       }
+      if(method==='POST'&&path==='/api/v1/hub/shutdown'){
+        if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
+        send(res,202,{status:'draining'});void drain().catch(onError);return;
+      }
       if(migration?.frozen()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'CUTOVER_IN_PROGRESS'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
       if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local})});
@@ -74,10 +78,6 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       }
       const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
       if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
-      if(method==='POST'&&path==='/api/v1/hub/shutdown'){
-        if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
-        send(res,202,{status:'draining'});void drain().catch(onError);return;
-      }
       const extended=multi(), viewer={local,deviceId:device?.id??null,authority:route.authority,session};
       if(extended&&method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,...await extended.instances(viewer)});
       if(extended){

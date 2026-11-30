@@ -3,7 +3,7 @@ import {mkdir,mkdtemp,readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import test from 'node:test';
-import {createCutover,cutoverJournal,executeCutover,validateCutoverInput} from '../lib/cutover.mjs';
+import {createCutover,cutoverJournal,executeCutover,ownedDescendants,validateCutoverInput} from '../lib/cutover.mjs';
 
 const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/unit');
 const makeHome=async()=>{await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'cutover-'));await mkdir(join(home,'hub'));return home;};
@@ -16,7 +16,7 @@ test('blocker prevents all stops; exact confirmed digest survives fresh service 
   let stopped=false, restarted=0, native=0, epoch=0, resumes=0;
   const deps={home,config:{},topology:()=> 'legacy',inspect:async()=>({stamp:String(stopped),prior:{state:'original'},blockers,stop:stopped?[]:[{profile:'web',pid}]}),draft:async()=>({policy:'plan'}),
     exact:async()=>({binding:{value:epoch},public:{policy:'exact'}}),async quiesce(){stopped=true;},async recycle(){restarted++;},async resume(){stopped=false;resumes++;}};
-  const c=await createCutover(deps);
+  let c=await createCutover(deps);
   let [,view]=await api(c,'preview',{direction:'apply'});
   assert.deepEqual(view.blockers,[{profile:'stock',pid:42,label:'Stock Web',manual:true}]);assert.equal(view.can.prepare,false);
   assert.equal((await api(c,'prepare',{direction:'apply',planId:view.plan.id,confirm:true}))[0],409);assert.equal(stopped,false);
@@ -26,8 +26,13 @@ test('blocker prevents all stops; exact confirmed digest survives fresh service 
   view=await eventually(async()=>{const [,now]=await api(c);return now.can.apply&&now;});
   assert.equal(c.frozen(),true);assert.equal(view.plan.exact,true);assert.deepEqual(view.plan.stop,[{profile:'web',pid,state:'stopped'}]);
   assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:false}))[0],400);
-  epoch++;assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:true}))[1].code,'STALE_PLAN');
-  assert.equal(restarted,0);assert.equal((await cutoverJournal(home).read()).phase,'ready');
+  epoch++;assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:true},'new-owner-session'))[0],202);
+  await eventually(()=>restarted===1);
+  const prewrite=await executeCutover({home,apply:async()=>{throw Object.assign(Error('Input changed'),{code:'STALE_PLAN'});}});
+  assert.equal(prewrite.phase,'failed');assert.equal(prewrite.accepted,null);
+  assert.ok(prewrite.progress.some(x=>x.id==='verify'&&x.state==='failed'&&x.direction==='apply'));
+  assert.doesNotMatch(await readFile(join(home,'hub','cutover.json'),'utf8'),/new-owner-session|"session"/);
+  c=await createCutover(deps);
   // A stale exact approval does not become a new approval silently. Cancel,
   // obtain another draft and explicitly confirm it at the newer revision.
   assert.equal((await api(c,'cancel',{planId:view.plan.id,confirm:true}))[0],200);assert.equal(resumes,1);
@@ -35,7 +40,7 @@ test('blocker prevents all stops; exact confirmed digest survives fresh service 
   assert.equal((await api(c,'prepare',{direction:'apply',planId:view.plan.id,confirm:true}))[0],202);
   view=await eventually(async()=>{const [,now]=await api(c);return now.can.apply&&now;});
   assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:true}))[0],202);
-  await eventually(()=>restarted===1);
+  await eventually(()=>restarted===2);
   const durable=await cutoverJournal(home).read();assert.equal(durable.phase,'applying');assert.equal(durable.plan.id,view.plan.id);
   await executeCutover({home,async apply(record,step){native++;assert.equal(record.plan.id,durable.plan.id);await step('profile-state');},rollback:()=>assert.fail()});
   await executeCutover({home,apply:()=>assert.fail('Routine restart cannot re-run migration')});
@@ -51,9 +56,41 @@ test('unknown native failure remains held across triggers, without unconfirmed r
   const exact=await eventually(async()=>{const [,v]=await api(c);return v.can.apply&&v.plan;});
   assert.equal((await api(c,'apply',{planId:exact.id,confirm:true}))[0],202);
   let calls=0;
-  const deps={home,apply:async()=>{calls++;throw Error('Foreign changed');}};
+  const deps={home,apply:async(_r,step,mark)=>{calls++;await step('storage');await mark();throw Error('Foreign changed');}};
   assert.equal((await executeCutover(deps)).phase,'held');assert.equal((await executeCutover(deps)).phase,'held');assert.equal(calls,1);
-  const rebuilt=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>({blockers:[],stop:[]})});assert.equal(rebuilt.frozen(),true);
+  const rebuilt=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>({prior:{},blockers:[],stop:[]}),
+    recover:async()=>({binding:{recovery:true},public:{}}),recycle:async()=>{},resume:()=>assert.fail('Cancel recovery cannot boot the prior still-mutated topology')});
+  assert.equal(rebuilt.frozen(),true);assert.equal((await api(rebuilt))[1].can.previewRollback,true);
+  assert.equal((await api(rebuilt,'preview',{direction:'rollback'}))[0],202);
+  let recovery=await eventually(async()=>{const [,v]=await api(rebuilt);return v.can.rollback&&v.plan;});
+  assert.equal(recovery.recovery,true);assert.equal(recovery.exact,true);
+  assert.equal((await api(rebuilt,'cancel',{planId:recovery.id,confirm:true},'other'))[0],200);
+  assert.equal((await cutoverJournal(home).read()).phase,'held');assert.equal((await cutoverJournal(home).read()).previous,undefined);
+  assert.equal((await api(rebuilt,'preview',{direction:'rollback'}))[0],202);
+  recovery=await eventually(async()=>{const [,v]=await api(rebuilt);return v.can.rollback&&v.plan;});
+  assert.equal((await api(rebuilt,'rollback',{planId:recovery.id,confirm:true},'other'))[0],202);
+  assert.equal((await executeCutover({home,rollback:async(record,step,mark)=>{assert.equal(record.plan.recovery,true);await step('serve');await mark();}})).phase,'rolled-back');
+  const normal=await createCutover({home,config:{},topology:()=> 'legacy'});assert.equal((await api(normal))[1].can.preview,false);
+});
+
+test('browser observation is single flight and never waits for a slow native census',async()=>{
+  const home=await makeHome();let calls=0, now=100, release;
+  const observed={prior:{},stop:[],blockers:[],stamp:'a'};
+  const controller=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>{if(++calls===1)return observed;return new Promise(resolve=>{release=()=>resolve(observed);});},draft:async()=>({}),now:()=>now});
+  assert.equal((await api(controller,'preview',{direction:'apply'}))[0],200);
+  now+=5000;
+  const look=Promise.all(Array.from({length:10},()=>api(controller)));
+  const rows=await Promise.race([look,wait(250).then(()=>null)]);
+  try{assert.ok(rows);assert.ok(rows.every(([,v])=>v.checking));assert.equal(calls,2);}
+  finally{release?.();}
+});
+
+test('only exact owned same-login descendants are excluded from unmanaged inventory',()=>{
+  const child={pid:3,creationKey:'500',ownerId:'o',sessionId:1};
+  const census={ownerId:'o',sessionId:1,parents:[{pid:3,parentPid:2,creationKey:'500'},{pid:2,parentPid:1,creationKey:'400'},{pid:1,parentPid:0,creationKey:'300'}]};
+  assert.equal(ownedDescendants(census,new Map([[1,{creationKey:'300'}]]))(child),true);
+  assert.equal(ownedDescendants(census,new Map([[1,{creationKey:'301'}]]))(child),false);
+  assert.equal(ownedDescendants(census,new Map([[1,{creationKey:'300'}]]))({...child,sessionId:2}),false);
 });
 
 test('owner config needs distinct valid addresses, pins and known working profiles',async()=>{
