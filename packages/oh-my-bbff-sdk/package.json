@@ -31,6 +31,7 @@
       "types": "./dsh-adapter.d.ts",
       "default": "./dsh-adapter.js"
     },
+    "./storage-ownership": "./storage-ownership.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
@@ -41,6 +42,9 @@
     "dsh-adapter.js",
     "dsh-adapter.d.ts",
     "DSH_ADAPTER.md",
+    "storage-ownership.js",
+    "storage-atomic.js",
+    "STORAGE_OWNERSHIP.md",
     "NATIVE_TOOL_EFFECTS.md",
     "NATIVE_TOOL_SOURCE_BASELINE.json",
     "scripts/",

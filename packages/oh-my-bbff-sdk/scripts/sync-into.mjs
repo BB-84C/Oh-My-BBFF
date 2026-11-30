@@ -22,7 +22,8 @@ const pluginFiles = [
 ]
 
 const args = process.argv.slice(2)
-const files = args.includes('--hub-paths') ? [['hub-paths.js','hub-paths.js']] : pluginFiles
+const files = args.includes('--storage-ownership') ? [['storage-ownership.js','storage-ownership.js'],['storage-atomic.js','storage-atomic.js']]
+  : args.includes('--hub-paths') ? [['hub-paths.js','hub-paths.js']] : pluginFiles
 const check = args.includes('--check')
 const targetIndex = args.indexOf('--target')
 if (targetIndex === -1 || !args[targetIndex + 1]) {
