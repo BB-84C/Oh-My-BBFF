@@ -1,82 +1,168 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {lstat,readFile,realpath,mkdir,writeFile} from 'node:fs/promises';
-import {dirname,isAbsolute,join,parse,relative,resolve} from 'node:path';
-import {withFileLock} from './atomic.mjs';
+import {isAbsolute,join,resolve} from 'node:path';
+import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
+import {WORKER_PROFILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
+import {checkedApproval,digest,fingerprint,loadPartitionRecord,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
-export const WORKER='bbff-dreaming';
+export const WORKER=WORKER_PROFILE;
 export const CONTROL_PATH='/oh-my-bbff-memory/dreaming/control';
 export const CONTROL_ENV='BBFF_DREAMING_CONTROL_TOKEN';
 const STORAGE="ctx.get('profileContext').dir + '/storages'";
 const hex=/^[a-f0-9]{64}$/;
-const hash=b=>createHash('sha256').update(b).digest('hex');
-const normal=s=>process.platform==='win32'?resolve(s).toLowerCase():resolve(s);
-const same=(a,b)=>normal(a)===normal(b);
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():resolve(a)===resolve(b));
 const disabledRows=['session-controller','job-controller','terminal-controller','workspace-files','settings-controller','workspace-controller','api-remotes','mcp-manager','cordis-host-runner','cordis-inspect-providers','web-runtime','connection','client-hmr','modules','file-upload','cordis-client-runner','ui-settings-account','ui-account-notifications','ui-theme','ui-shortcuts','ui-layout','ui-renderer','ui-session','ui-sidebar','ui-sidebar-right','ui-sidebar-documentpreview','ui-sidebar-browser','ui-sidebar-terminal','ui-sidebar-files','ui-settings','ui-settings-general','ui-settings-models','ui-plugin-manager','ui-settings-plugin-inventory','ui-conversation','ui-approval','ui-chat','ui-brand-official','ui-attachment','ui-file-drag','ui-tool','ui-cordis','ui-deliverables','ui-workspace','ui-workflow-run','ui-input-trigger','ui-commands','ui-skill','ui-agent-team','ui-subagent','ui-reference','ui-secret-mask','ui-jobs','ui-schedule','ui-goal','ui-message-feedback','ui-model-selection','ui-permission','ui-agent-preset'];
-async function artifactDigest(file){const h=createHash('sha256');for await(const b of createReadStream(file))h.update(b);return h.digest('hex');}
-async function directDir(p,label){
-  if(!isAbsolute(p)||resolve(p)===parse(resolve(p)).root||!(await lstat(p)).isDirectory()||!same(await realpath(p),p))throw Error(`Unsafe or aliased ${label} root`);
-  return resolve(p);
+const error=(code,message=code)=>Object.assign(Error(message),{code});
+async function optionalFile(path){try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}
+async function artifactDigest(file){const h=createHash('sha256');for await(const bytes of createReadStream(file))h.update(bytes);return h.digest('hex');}
+async function regular(p,{allowHardlink=false,limit=1024*1024}={}){const st=await lstat(p);if(!st.isFile()||st.isSymbolicLink()||!allowHardlink&&st.nlink!==1||st.size>limit)throw Error('Invalid pinned file');return readFile(p);}
+
+async function activation(home,activationId){
+  const paths=partitionPaths(home), journal=await loadPartitionRecord(paths,paths.journal,{required:true});
+  if(journal.phase!=='activated'||journal.approval?.id!==activationId||!hex.test(activationId??''))throw error('PARTITION_RECOVERY_REQUIRED','Named partition activation is not committed');
+  const approved=checkedApproval(journal.approval);
+  if(approved.direction!=='split'||!same(approved.home,paths.home)||!same(approved.frozen,paths.frozen)||!same(approved.legacy,paths.legacy))throw error('PARTITION_RECOVERY_REQUIRED','Partition paths disagree with activation');
+  return {paths,approved,digest:fingerprint(journal)};
 }
-async function regular(p,{allowHardlink=false}={}){const st=await lstat(p);if(!st.isFile()||st.isSymbolicLink()||!allowHardlink&&st.nlink!==1)throw Error('Invalid pinned file');return readFile(p);}
-const lexKey=(a,b)=>a<b?-1:a>b?1:0;
-function inspectSchedule(files,id){
-  const w=files[0]?.tables?.tasks,d=files[1]?.tables?.tasks;
-  if(files.some(f=>f.unit?.name!=='schedule'||![1,2].includes(f.unit.version))||!w||!d||typeof w!=='object'||typeof d!=='object'||Array.isArray(w)||Array.isArray(d)||Object.keys(w).some(k=>Object.hasOwn(d,k))||Object.hasOwn(w,id)||Object.keys(d).length!==1||d[id]?.record.id!==id||d[id].status==='active')throw Error('Schedule ownership must be disjoint, with exactly one paused Resident in the worker');
+export async function partitionFence({home}){
+  const paths=partitionPaths(home);
+  try{
+    await vetPartitionPath(paths.home,paths.frozen);
+    const journal=await loadPartitionRecord(paths,paths.journal);
+    if(!journal)return {phase:await optionalFile(paths.frozen)?'pending':'clear'};
+    if(journal.phase==='rolled-back')return {phase:'rolled-back',activationId:checkedApproval(journal.approval).id};
+    const id=checkedApproval(journal.approval).id, armed=await loadPartitionRecord(paths,paths.arming);
+    return {phase:journal.phase==='activated'&&armed?.activationId===id?'armed':'pending',activationId:id};
+  }catch{return {phase:'pending'};}
 }
-export async function openPartition(config){
-  const {home,manifest,approval,residentTaskId,memory}=config;
-  if(!isAbsolute(home)||!isAbsolute(manifest)||!hex.test(approval??'')||typeof residentTaskId!=='string'||!residentTaskId||!memory||!isAbsolute(memory.tarball)||!hex.test(memory.sha256??''))throw Error('Complete partition activation proof and pinned Memory tarball required');
-  const base=await directDir(home,'home'), localManifest=relative(base,resolve(manifest));
-  if(!localManifest||localManifest.startsWith('..')||isAbsolute(localManifest)||!same(await realpath(manifest),manifest))throw Error('Missing canonical partition activation manifest');
-  const raw=await regular(manifest), activated=JSON.parse(raw);
-  if(activated.phase!=='activated'||activated.approval?.direction!=='split'||activated.approval.id!==approval)throw Error('Partition activation manifest is not committed or approved');
-  const {id,differences,...facts}=activated.approval;
-  if(id!==hash(JSON.stringify(facts)))throw Error('Partition activation fingerprint mismatch');
-  const profiles=[], schedules=[];
-  for(const [name,key,role] of [['web','web','interactive'],[WORKER,'dreaming','dreaming']]){
-    const profileDir=await directDir(join(base,'profiles',name),'profile');
-    const storageRoot=await directDir(join(profileDir,'storages'),'storage');
-    if(!same(storageRoot,facts.destinations?.[key]??base)||(config[key]&&!same(await directDir(config[key],'assigned storage'),storageRoot)))throw Error('Manifest storage root differs from the canonical profile root');
-    const schedule=await regular(join(storageRoot,'schedule.json'));
-    if(hash(schedule)!==facts.outputs?.[key]?.['schedule.json'])throw Error('Native schedule bytes no longer match the approved partition');
-    schedules.push(JSON.parse(schedule));
-    const pkg=JSON.parse(await regular(join(profileDir,'package.json'))), dependency=pkg.dependencies?.['oh-my-bbff-memory'];
+async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false}={}){
+  const {home}=paths,{memory,ownership}=approved;
+  if(!memory||!isAbsolute(memory.tarball)||!hex.test(memory.sha256)||!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Complete partition activation proof and pinned Memory tarball required');
+  const archive=await lstat(memory.tarball);
+  if(!archive.isFile()||archive.isSymbolicLink()||archive.nlink!==1||archive.size>128*1024*1024||!same(await realpath(memory.tarball),memory.tarball)||await artifactDigest(memory.tarball)!==memory.sha256)throw Error('Pinned Memory archive mismatch');
+  await vetPartitionPath(home,paths.frozen,{required:true});
+  // Escape is a sibling of the frozen source and receives no override.
+  await vetPartitionPath(home,paths.legacy);
+  const profiles=[];
+  for(const name of [...ownership.workProfiles,WORKER]){
+    if(name!==WORKER&&(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)||['web','bbff-hub'].includes(name)))throw Error('Unsafe partition profile name');
+    const worker=name===WORKER,role=worker?'dreaming':'interactive',profileDir=join(home,'profiles',name),storageRoot=join(profileDir,'storages');
+    await vetPartitionPath(home,storageRoot,{required:true});
+    if(!same(storageRoot,approved.destinations?.[name]))throw Error('Manifest storage root differs from the canonical profile root');
+    const packagePath=await vetPartitionPath(home,join(profileDir,'package.json'),{file:true,required:true});
+    const pkg=JSON.parse(await regular(packagePath)), dependency=pkg.dependencies?.['oh-my-bbff-memory'];
     if(typeof dependency!=='string'||!dependency.startsWith('file:')||!same(resolve(profileDir,dependency.slice(5)),memory.tarball))throw Error('Pinned Memory dependency is not installed in this profile');
-    if(name===WORKER){
-      const permitted=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'];
-      const bundles=pkg.dsh?.profile?.bundles;
-      if(!Array.isArray(bundles)||[...bundles].sort(lexKey).join('\n')!==[...permitted].sort(lexKey).join('\n')||Object.keys(pkg.dependencies).some(k=>k!=='oh-my-bbff-memory'))throw Error('Dreaming profile includes non-worker bundles');
-    }
+    const bundles=pkg.dsh?.profile?.bundles;
+    if(!Array.isArray(bundles)||bundles.includes('oh-my-bbff-scope')||Object.hasOwn(pkg.dependencies,'oh-my-bbff-scope'))throw Error('Disallowed profile bundles');
+    if(worker&&([...bundles].sort().join('\n')!==['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'].join('\n')||Object.keys(pkg.dependencies).some(k=>k!=='oh-my-bbff-memory')))throw Error('Dreaming profile includes non-worker bundles');
     const rolePatch=await regular(join(profileDir,'node_modules','oh-my-bbff-memory',`${role}.patch.yml`),{allowHardlink:true});
-    if(hash(rolePatch)!==memory.patchSha256?.[role])throw Error('Pinned Memory role overlay mismatch');
-    profiles.push({name,profileDir,storageRoot,rolePatch:rolePatch.toString('utf8')});
+    if(digest(rolePatch)!==memory.patchSha256?.[role])throw Error('Pinned Memory role overlay mismatch');
+    profiles.push({name,role,profileDir,storageRoot,rolePatch:rolePatch.toString('utf8'),armSchedules,
+      ...(worker?{commissioningId:approved.id,commissioningResume:approved.residentPreviousStatus==='active'}:{})});
   }
-  if(same(profiles[0].storageRoot,profiles[1].storageRoot))throw Error('Profile storage roots are aliased');
-  inspectSchedule(schedules,residentTaskId);
-  if((await lstat(memory.tarball)).isSymbolicLink()||await artifactDigest(memory.tarball)!==memory.sha256)throw Error('Pinned Memory archive mismatch');
-  return {profiles,scheduleOwner:WORKER,activationDigest:hash(raw),approval};
+  if(profiles.length!==Object.keys(approved.destinations??{}).length||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
+  return {profiles,escape:{name:'web',role:'escape',storageRoot:paths.legacy},scheduleOwner:WORKER,armSchedules,
+    residentSessionId:ownership.residentSessionId,residentTaskId:ownership.residentTaskId,residentPreviousStatus:approved.residentPreviousStatus,
+    activationDigest,activationId:approved.id,approval:approved.id};
+}
+async function inspectInitial({paths,approved},proof){
+  const seen=new Set();
+  for(const p of proof.profiles){
+    const tree=await snapshotStorages(paths,p.storageRoot), expected=approved.outputs[p.name];
+    if(fingerprint(Object.fromEntries(Object.entries(tree).map(([name,value])=>[name,digest(value)])))!==fingerprint(expected))throw Error('Native storage bytes no longer match the approved partition');
+    const {ts}=readStorages(tree);
+    for(const id of Object.keys(ts)){
+      if(seen.has(id)||approved.taskOwners[id]!==p.name)throw Error('Duplicate or misowned native schedule row');
+      seen.add(id);
+    }
+    if(p.name===WORKER){
+      const row=ts[proof.residentTaskId];
+      if(Object.keys(ts).length!==1||row?.status!=='paused'||(row.target?.sessionId??row.sessionId)!==proof.residentSessionId)throw Error('Expected exactly one paused native Resident');
+    }
+  }
+  if(seen.size!==Object.keys(approved.taskOwners).length)throw Error('Native schedule census is incomplete');
+  const original=await snapshotStorages(paths,paths.frozen);
+  if(fingerprint(Object.fromEntries(Object.entries(original).map(([name,bytes])=>[name,digest(bytes)])))!==fingerprint(approved.legacyHashes))throw Error('Frozen default root changed');
+}
+/** Read-only commissioning proof; requires pristine storage. Never use after native delivery. */
+export async function openPartition({home,activationId}){
+  const opened=await activation(home,activationId), proof=await inspectPinned(opened);
+  await inspectInitial(opened,proof);return proof;
+}
+function verifyArming(arming,opened){
+  if(arming?.version!==1||arming.activationId!==opened.approved.id||arming.activationDigest!==opened.digest)throw error('PARTITION_NOT_ARMED','Partition native Schedule arming receipt is missing or stale');
+  const {id,...facts}=arming;
+  const names=Object.keys(opened.approved.destinations);
+  if(id!==fingerprint(facts)||Object.keys(facts.compositions??{}).length!==names.length||names.some(name=>!hex.test(facts.compositions?.[name]??'')))throw error('PARTITION_RECOVERY_REQUIRED','Native Schedule arming receipt failed verification');
+}
+/** Offline seal of exact disabled and enabled compositions. No scheduler runs in this function. */
+export async function armPartition({home,activationId,inspectOffline,inspectComposition}){
+  if(typeof inspectComposition!=='function')throw Error('An effective native composition inspector is required');
+  const paths=partitionPaths(home);await vetPartitionPath(paths.home,paths.meta,{required:true});
+  return withFileLock(paths.lock,async()=>{
+    await requireOffline(inspectOffline,paths.home);
+    const opened=await activation(home,activationId), pending=await loadPartitionRecord(paths,paths.arming);
+    if(pending){verifyArming(pending,opened);return pending;}
+    const proof=await inspectPinned(opened);await inspectInitial(opened,proof);
+    const compositions=Object.create(null);
+    for(const p of proof.profiles){
+      await requireOffline(inspectOffline,paths.home);
+      const before=await inspectComposition({profile:p,overlay:overlayFor(p)});
+      assertComposition(before,p,{armSchedules:false});
+      const armed={...p,armSchedules:true};
+      const after=await inspectComposition({profile:armed,overlay:overlayFor(armed)});
+      assertComposition(after,armed,{armSchedules:true});compositions[p.name]=digest(after);
+    }
+    await requireOffline(inspectOffline,paths.home);await inspectInitial(opened,proof);
+    const facts={version:1,activationId,activationDigest:opened.digest,compositions}, result={...facts,id:fingerprint(facts)};
+    await vetPartitionPath(paths.home,paths.arming,{file:true});await writeFileAtomic(paths.arming,JSON.stringify(result)+'\n');return result;
+  });
+}
+/** Restart proof binds immutable journals and canonical roots, not legitimate mutable runtime bytes. */
+export async function openPartitionV2({home,activationId,recovery=false}){
+  const opened=await activation(home,activationId), {paths}=opened;
+  verifyArming(await loadPartitionRecord(paths,paths.arming),opened);
+  const receipt=await loadPartitionRecord(paths,join(paths.home,'memory','.dreaming','worker-commissioning.json'));
+  const commissioningRecovery=receipt?.id===activationId&&(receipt.phase!=='armed'||receipt.version!==1||receipt.taskId!==opened.approved.ownership.residentTaskId);
+  if(commissioningRecovery&&!recovery)throw error('PARTITION_RECOVERY_REQUIRED','An interrupted Resident commissioning requires explicit recovery');
+  return {...await inspectPinned(opened,{armSchedules:true}),commissioningRecovery:!!commissioningRecovery};
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
-export function overlayFor(p){
-  const blocks=[p.rolePatch.trimEnd(),`- id: storage-json\n  config:\n    root: !!js ${STORAGE}`,'- id: schedule\n  disabled: true'];
+export function overlayFor(p,{armSchedules=p.armSchedules??false}={}){
+  if(!p?.rolePatch||!['interactive','dreaming'].includes(p.role)||armSchedules&&p.armSchedules!==true)throw Error('A verified partition role and arming proof are required');
+  let rolePatch=p.rolePatch.trimEnd();
+  if(p.name===WORKER){
+    const row='      name: oh-my-bbff-memory/dreaming';
+    if(!rolePatch.includes(row)||!hex.test(p.commissioningId??'')||typeof p.commissioningResume!=='boolean')throw Error('Missing Dreaming commissioning input');
+    rolePatch=rolePatch.replace(row,`${row}\n      config:\n        commissioningId: '${p.commissioningId}'\n        commissioningResume: ${p.commissioningResume}`);
+  }
+  const blocks=[rolePatch,`- id: storage-json\n  config:\n    root: !!js ${STORAGE}`,`- id: schedule\n  disabled: ${!armSchedules}`];
   if(p.name===WORKER)for(const id of disabledRows)if(id!=='session-controller')blocks.push(`- id: ${id}\n  disabled: true`);
   return blocks.join('\n')+'\n';
 }
-export function assertComposition(dump,profile){
+export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false}={}){
+  if(typeof dump!=='string'||dump.length>16*1024*1024)throw Error('Invalid native composition readback');
   const sections=new Map();let current;
   for(const line of dump.split(/\r?\n/)){
-    const m=line.match(/^- id: ([\w.-]+)\s*$/);
-    if(m){if(sections.has(m[1]))throw Error('Ambiguous DSH composition row');current=[];sections.set(m[1],current);}
+    const entry=line.match(/^- id: ([\w.-]+)\s*$/);
+    if(entry){if(sections.has(entry[1]))throw Error('Ambiguous DSH composition row');current=[];sections.set(entry[1],current);}
     else if(current)current.push(line);
   }
   const down=id=>sections.get(id)?.some(line=>/^  disabled: true\s*$/.test(line));
-  const worker=profile===WORKER, role=worker?'worker':'interactive';
+  const worker=profile.name===WORKER, role=worker?'worker':'interactive', other=worker?'interactive':'worker';
+  const named=(id,name)=>sections.get(id)?.some(line=>line.match(/^  name: ['"]?([^'"]+)['"]?$/)?.[1]===name);
   if(!sections.get('storage-json')?.includes('    root: !!js '+STORAGE)||down('storage-json'))throw Error('Wrong effective storage root for profile');
-  if(!down('schedule'))throw Error('Schedule must be disabled during commissioning');
-  if(!sections.has('bbff-memory-'+role)||down('bbff-memory-'+role)||!sections.get(`bbff-memory-${role}-persistence`)?.includes(`    role: ${worker?'dreaming':'interactive'}`)||!down('session-persistence-jsonl')||!down('oh-my-bbff-memory')||sections.has(`bbff-memory-${worker?'interactive':'worker'}`))throw Error('Wrong effective Memory composition or persistence role');
-  if(worker){for(const id of disabledRows)if(sections.has(id)&&!down(id))throw Error(`Unsafe enabled worker row: ${id}`);}
+  if(!named('schedule','@deepseek-ai/dsh-schedule')||!!down('schedule')===armSchedules)throw Error('Wrong native Schedule arming state');
+  if(!named(`bbff-memory-${role}`,`oh-my-bbff-memory/${worker?'dreaming':'interactive'}`)||down(`bbff-memory-${role}`)||!named(`bbff-memory-${role}-persistence`,'oh-my-bbff-memory/profile-persistence')||down(`bbff-memory-${role}-persistence`)||!sections.get(`bbff-memory-${role}-persistence`)?.includes(`    role: ${worker?'dreaming':'interactive'}`)||!down('session-persistence-jsonl')||!down('oh-my-bbff-memory')||sections.has(`bbff-memory-${other}`)||sections.has(`bbff-memory-${other}-persistence`))throw Error('Wrong effective Memory composition or persistence role');
+  for(const [id,lines] of sections)if(named(id,'oh-my-bbff-scope')&&!down(id))throw Error('Scope must be inactive in the partitioned topology');
+  if(worker){
+    if(!down('session-controller'))throw Error('Unsafe enabled worker Session controller');
+    for(const id of disabledRows)if(sections.has(id)&&!down(id))throw Error(`Unsafe enabled worker row: ${id}`);
+    const cfg=sections.get('bbff-memory-worker');
+    if(!cfg.some(line=>line.match(/^    commissioningId: ['"]?([a-f0-9]{64})['"]?$/)?.[1]===profile.commissioningId)||!cfg.includes(`    commissioningResume: ${profile.commissioningResume}`))throw Error('Wrong effective worker commissioning input');
+  }
 }
 export async function workerSecret(paths){
   const file=join(paths.auth,'dreaming-control.key');
@@ -88,13 +174,78 @@ export async function workerSecret(paths){
   });
 }
 export async function privateWorkerPaths(paths,worker){
-  const cwd=join(paths.home,'dreaming');await mkdir(cwd,{recursive:true,mode:0o700});await directDir(cwd,'worker cwd');
+  const cwd=join(paths.home,'dreaming');await vetPartitionPath(paths.home,cwd,{required:true});
   return {...paths,profile:WORKER,cwd,profileDir:worker.profileDir};
 }
-/** Only the other fully recorded generation can be a known peer. */
 export function peerOf(store,profile,proof){
+  const expected=new Map([...proof.profiles,proof.escape].filter(p=>p.name!==profile).map(p=>[p.name,p.storageRoot]));
   return async item=>{
-    const other=profile==='web'?WORKER:'web', peer=store.snapshot().instances[other];
-    return !!peer?.launch&&peer.launch.activationDigest===proof.activationDigest&&sameIdentity(item,peer.process);
+    const state=store.snapshot();
+    for(const [name,root] of expected){
+      const peer=name===WORKER?state.worker:state.instances?.[name];
+      if(peer?.launch?.activationDigest===proof.activationDigest&&same(peer.launch.storageRoot,root)&&sameIdentity(item,peer.process))return true;
+    }
+    return false;
+  };
+}
+async function boundedJson(response){
+  const reader=response.body?.getReader();if(!reader)throw error('DREAMING_UNAVAILABLE');
+  const chunks=[];let total=0;
+  try{for(;;){const {done,value}=await reader.read();if(done)break;if((total+=value.length)>64*1024)throw error('DREAMING_UNAVAILABLE');chunks.push(Buffer.from(value));}}
+  finally{await reader.cancel().catch(()=>{});}
+  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('DREAMING_UNAVAILABLE');}
+}
+/** Hub must provide an identity-checked endpoint and authorize the local owner before change(). */
+export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fetch}){
+  const serial=partitionStartup();
+  async function request(body){
+    const endpoint=await getEndpoint(), secret=await getSecret();
+    if(typeof endpoint!=='string'||!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(endpoint)||Number(endpoint.split(':').at(-1))>65535||typeof secret!=='string'||!/^[\w-]{43}$/.test(secret))throw error('DREAMING_UNAVAILABLE');
+    let response;
+    try{response=await fetchImpl(endpoint+CONTROL_PATH,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(body?20000:5000),headers:{Authorization:'Bearer '+secret,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});}
+    catch{throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');}
+    const data=await boundedJson(response);
+    if(!response.ok||data?.ok!==true){
+      const code=data?.code;
+      if(code==='writer-held')throw error('DREAMING_WRITER_HELD');
+      if(code==='commissioning-recovery-required')throw error('PARTITION_RECOVERY_REQUIRED');
+      if(response.status===409)throw error('DREAMING_REFUSED');
+      throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');
+    }
+    return data;
+  }
+  async function current(){
+    const data=await request(), {schedule,commissioning}=data;
+    if(schedule?.taskId!==proof.residentTaskId||typeof commissioning?.armed!=='boolean'||typeof data.autoWake!=='boolean'||typeof data.enabled!=='boolean'||!commissioning.armed&&data.residentSessionId!==proof.residentSessionId)throw error('DREAMING_IDENTITY_UNVERIFIED');
+    const state=schedule.available&&['active','paused'].includes(schedule.status)?schedule.status:'unavailable';
+    const nextDueAt=state==='active'&&Number.isFinite(schedule.nextDueAt)?schedule.nextDueAt:null;
+    const codes=['writer-held','state-unavailable','schedule-unavailable','commissioning-required','commissioning-recovery-required'];
+    const health=codes.includes(data.health?.code)?{code:data.health.code}:null;
+    const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)};
+    const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled]);
+    return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps},autoWake:data.autoWake};
+  }
+  return {
+    status:async()=>(await current()).view,
+    change:input=>serial(async()=>{
+      const {action,expectedRevision,confirm}=input??{};
+      if(!['pause','resume'].includes(action)||typeof expectedRevision!=='string'||Object.keys(input).some(k=>!['action','expectedRevision','confirm'].includes(k)))throw error('BAD_REQUEST');
+      const {view}=await current();if(view.revision!==expectedRevision)throw error('STALE_REVISION');
+      if(!view.can[action])throw error('DREAMING_REFUSED');
+      if(!view.commissioning.armed){
+        if(confirm!==true)throw error('CONFIRMATION_REQUIRED');
+        const accepted=await request({action:'arm',confirm:true,commissioningId:proof.activationId,residentSessionId:proof.residentSessionId,taskId:proof.residentTaskId});
+        const route=accepted.commissioning?.route;
+        if(accepted.commissioning?.armed!==true||typeof route?.provider!=='string'||!route.provider||typeof route?.model!=='string'||!route.model)throw error('DREAMING_OUTCOME_UNKNOWN');
+        const after=(await current()).view;
+        if(!after.commissioning.armed||after.schedule.state!==proof.residentPreviousStatus)throw error('DREAMING_OUTCOME_UNKNOWN');
+        return after;
+      }
+      const active=action==='resume';
+      await request({action:'configure',confirm:true,settings:{dreamAutoWake:active}});
+      const after=await current();
+      if(after.autoWake!==active||after.view.schedule.state!==(active?'active':'paused'))throw error('DREAMING_OUTCOME_UNKNOWN');
+      return after.view;
+    }),
   };
 }

@@ -5,68 +5,118 @@ import {mkdir,mkdtemp,readFile,writeFile,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {buildArgv,createLaunchOps} from '../lib/launch.mjs';
-import {applyMigration,planMigration} from '../lib/migrate-storages.mjs';
-const api=await import('../lib/partition-launch.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/partition-launch.mjs',import.meta.url).href)return {};throw e;});
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p3-e2e/',import.meta.url));
+import {applyMigration,planMigration,partitionPaths} from '../lib/migrate-storages.mjs';
+import * as api from '../lib/partition-launch.mjs';
+const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/migration/',import.meta.url));
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const text=(v)=>JSON.stringify(v)+'\n';
-const labels={web:'interactive','bbff-dreaming':'dreaming'};
+const text=v=>JSON.stringify(v)+'\n';
+const bundles=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'];
 async function fixture(){
- await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'partition-unit-')),legacy=join(home,'storages'),web=join(home,'profiles','web','storages'),dreaming=join(home,'profiles','bbff-dreaming','storages'),cwd=join(home,'dreaming');
- const archive=join(home,'memory.tgz'), bytes=Buffer.from('pinned tarball fixture');await writeFile(archive,bytes);
- const patchSha256={};
- for(const [profile,role] of Object.entries(labels)){
-  const dir=join(home,'profiles',profile), pkg=join(dir,'node_modules','oh-my-bbff-memory');await mkdir(pkg,{recursive:true});
-  const patch=Buffer.from(`- id: fixture-${role}\n  disabled: true\n`);
-  await writeFile(join(pkg,`${role}.patch.yml`),patch);patchSha256[role]=sha(patch);
-  await writeFile(join(dir,'package.json'),text({dependencies:{'oh-my-bbff-memory':'file:'+archive},dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory']}}}));
- }
- await mkdir(legacy);await mkdir(cwd);
- await writeFile(join(legacy,'workspace.json'),text({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:['dream']},tables:{workspaces:{dream:{path:cwd,sessionIds:['session-resident']}}}}));
- await writeFile(join(legacy,'schedule.json'),text({unit:{name:'schedule',version:2},global:null,tables:{tasks:{'resident-task':{status:'active',record:{id:'resident-task',scheduledAt:'2026-12-01T12:00:00.000Z'},target:{kind:'session',sessionId:'session-resident'}}}}}));
- const manifest=join(home,'journal.json'), ownership={dreamingCwd:cwd,residentTaskId:'resident-task',residentSessionId:'session-resident',sessionCwds:{'session-resident':cwd}};
- const cfg={home,legacy,web,dreaming,manifest,out:join(home,'rollback'),ownership,inspectOffline:()=>[]};const plan=await planMigration(cfg);await applyMigration(cfg,plan.id);
- return {home,web,dreaming,manifest,approval:plan.id,memory:{tarball:archive,sha256:sha(bytes),patchSha256},residentTaskId:'resident-task'};
+  await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'partition-unit-')),paths=partitionPaths(home),cwd=join(home,'dreaming');
+  const archive=join(home,'memory.tgz'),bytes=Buffer.from('pinned tarball fixture');await writeFile(archive,bytes);
+  const patchSha256={};
+  for(const name of ['base','left','right',api.WORKER]){
+    const role=name===api.WORKER?'dreaming':'interactive',id=role==='dreaming'?'worker':role;
+    const dir=join(home,'profiles',name), pkg=join(dir,'node_modules','oh-my-bbff-memory');await mkdir(pkg,{recursive:true});
+    const patch=Buffer.from(`- insert:\n    - id: bbff-memory-${id}\n      name: oh-my-bbff-memory/${role}\n`);
+    await writeFile(join(pkg,`${role}.patch.yml`),patch);patchSha256[role]=sha(patch);
+    await writeFile(join(dir,'package.json'),text({dependencies:{'oh-my-bbff-memory':'file:'+archive},dsh:{profile:{bundles}}}));
+  }
+  await mkdir(paths.legacy);await mkdir(cwd);
+  await writeFile(join(paths.legacy,'workspace.json'),text({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:['dream']},tables:{workspaces:{dream:{path:cwd,sessionIds:['session-resident']}}}}));
+  await writeFile(join(paths.legacy,'schedule.json'),text({unit:{name:'schedule',version:2},global:null,tables:{tasks:{'resident-task':{status:'active',record:{id:'resident-task',scheduledAt:'2026-12-01T12:00:00.000Z'},target:{kind:'session',sessionId:'session-resident'}}}}}));
+  const ownership={dreamingCwd:cwd,residentTaskId:'resident-task',residentSessionId:'session-resident',residentPresetId:'oh-my-bbff-memory-dreaming',workProfiles:['base','left','right'],defaultProfile:'base',workspaceRules:[],sessionCwds:{'session-resident':cwd}};
+  const memory={tarball:archive,sha256:sha(bytes),patchSha256}, cfg={home,ownership,memory,inspectOffline:()=>[]};
+  const plan=await planMigration(cfg);await applyMigration(cfg,plan.id);
+  return {...cfg,paths,activationId:plan.id};
 }
-test('partition proof refuses partial activation and only accepts one paused native Resident schedule',async()=>{
- const cfg=await fixture();const proof=await api.openPartition(cfg);
- assert.equal(proof.scheduleOwner,'bbff-dreaming');assert.deepEqual(proof.profiles.map(x=>x.name),['web','bbff-dreaming']);
- const journal=JSON.parse(await readFile(cfg.manifest,'utf8'));journal.phase='prepared';await writeFile(cfg.manifest,text(journal));
- await assert.rejects(api.openPartition(cfg),/activation/i);
+function dump(p,armed=p.armSchedules){
+  const worker=p.name===api.WORKER, id=worker?'worker':'interactive';
+  return `- id: storage-json\n  config:\n    root: !!js ctx.get('profileContext').dir + '/storages'\n- id: schedule\n  name: '@deepseek-ai/dsh-schedule'\n  disabled: ${!armed}\n- id: bbff-memory-${id}\n  name: oh-my-bbff-memory/${p.role}\n${worker?`  config:\n    commissioningId: ${p.commissioningId}\n    commissioningResume: ${p.commissioningResume}\n- id: session-controller\n  disabled: true\n`:''}- id: bbff-memory-${id}-persistence\n  name: oh-my-bbff-memory/profile-persistence\n  config:\n    role: ${p.role}\n- id: oh-my-bbff-memory\n  disabled: true\n- id: session-persistence-jsonl\n  disabled: true\n`;
+}
+const arm=f=>api.armPartition({...f,inspectComposition:({profile})=>dump(profile)});
+test('partition proof refuses partial activation and verifies one exact paused native Resident',async()=>{
+  const f=await fixture(), proof=await api.openPartition(f);
+  assert.equal(proof.scheduleOwner,api.WORKER);assert.deepEqual(proof.profiles.map(x=>x.name),['base','left','right',api.WORKER]);
+  assert.equal(proof.profiles.at(-1).commissioningId,f.activationId);assert.equal(proof.profiles.at(-1).commissioningResume,true);
+  assert.equal(proof.escape.storageRoot,f.paths.legacy);assert.equal(await api.partitionFence(f).then(v=>v.phase),'pending');
+  await assert.rejects(api.openPartitionV2(f),{code:'PARTITION_NOT_ARMED'});
+  const journal=JSON.parse(await readFile(f.paths.journal,'utf8'));journal.phase='prepared';await writeFile(f.paths.journal,text(journal));
+  await assert.rejects(api.openPartition(f),{code:'PARTITION_RECOVERY_REQUIRED'});
 });
-test('root alias, altered artifact and new schedule writer are refused',async()=>{
- const alias=await fixture();await symlink(alias.web,join(alias.web,'outer-alias'),process.platform==='win32'?'junction':'dir');
- await assert.rejects(api.openPartition({...alias,dreaming:join(alias.web,'outer-alias')}),/root|alias/i);
- const mutated=await fixture();await writeFile(mutated.memory.tarball,'wrong');await assert.rejects(api.openPartition(mutated),/pin/i);
- const altered=await fixture();const file=join(altered.web,'schedule.json'), worker=JSON.parse(await readFile(join(altered.dreaming,'schedule.json'),'utf8'));await writeFile(file,text(worker));
- await assert.rejects(api.openPartition(altered),/schedule/i);
+test('canonical roots, archive pin and initial native schedule bytes are enforced',async()=>{
+  const alias=await fixture(), dir=join(alias.home,'profiles','left','storages');
+  const changed=JSON.parse(await readFile(alias.paths.journal,'utf8'));changed.approval.destinations.left=join(dir,'other');await writeFile(alias.paths.journal,text(changed));
+  await assert.rejects(api.openPartition(alias),/fingerprint/i);
+  const mutated=await fixture();await writeFile(mutated.memory.tarball,'wrong');await assert.rejects(api.openPartition(mutated),/pin/i);
+  const altered=await fixture();const file=join(altered.home,'profiles','base','storages','schedule.json'), worker=await readFile(join(altered.home,'profiles',api.WORKER,'storages','schedule.json'));
+  await writeFile(file,worker);await assert.rejects(api.openPartition(altered),/native storage bytes/i);
+  const linked=await fixture(),row=join(linked.home,'storages');await symlink(linked.paths.frozen,row,process.platform==='win32'?'junction':'dir');
+  await assert.rejects(api.openPartition(linked),/link|alias/i);
 });
-const workerRows=`- id: storage-json\n  config:\n    root: !!js ctx.get('profileContext').dir + '/storages'\n- id: schedule\n  disabled: true\n- id: bbff-memory-worker\n- id: bbff-memory-worker-persistence\n  config:\n    role: dreaming\n- id: oh-my-bbff-memory\n  disabled: true\n- id: session-persistence-jsonl\n  disabled: true\n`;
-test('effective overlay rejects a wrong storage root even for the correct role and disabled scheduler',()=>{
- assert.doesNotThrow(()=>api.assertComposition(workerRows,'bbff-dreaming'));
- assert.throws(()=>api.assertComposition(workerRows.replace("ctx.get('profileContext').dir + '/storages'","dshHomePath('storages')"),'bbff-dreaming'),/effective storage/i);
- assert.throws(()=>api.assertComposition(workerRows.replace('- id: schedule\n  disabled: true','- id: schedule'),'bbff-dreaming'),/schedule/i);
+test('arming requires offline disabled/enabled native readbacks for every partition, then permits runtime changes',async()=>{
+  const f=await fixture(),initial=await api.openPartition(f),p=initial.profiles.at(-1);
+  assert.throws(()=>api.overlayFor(p,{armSchedules:true}),/arming proof/i);
+  assert.throws(()=>api.assertComposition(dump(p).replace("ctx.get('profileContext').dir + '/storages'","dshHomePath('storages')"),p),/effective storage/i);
+  assert.throws(()=>api.assertComposition(dump(p).replace('commissioningResume: true','commissioningResume: false'),p),/commissioning/i);
+  await assert.rejects(api.armPartition({...f,inspectComposition:({profile})=>dump(profile,false)}),/arming state/i);
+  await assert.rejects(api.armPartition({...f,inspectOffline:()=>[{pid:42}],inspectComposition:({profile})=>dump(profile)}),/offline/i);
+  const attempts=[];
+  const sealed=await api.armPartition({...f,inspectComposition:({profile,overlay})=>{
+    attempts.push([profile.name,profile.armSchedules]);
+    assert.match(overlay,new RegExp(`- id: schedule\\n  disabled: ${!profile.armSchedules}`));return dump(profile);
+  }});
+  assert.deepEqual(attempts,initial.profiles.flatMap(p=>[[p.name,false],[p.name,true]]));
+  assert.equal(sealed.activationId,f.activationId);
+  const armed=await api.openPartitionV2(f);assert.ok(armed.profiles.every(p=>p.armSchedules));assert.equal(armed.activationDigest,initial.activationDigest);
+  const cache=join(f.home,'profiles','base','storages','schedule.json'),doc=JSON.parse(await readFile(cache,'utf8'));
+  doc.tables.tasks.newlyCreated={record:{id:'newlyCreated',scheduledAt:'2026-12-01T12:00:00Z'},target:{kind:'new'},status:'active'};
+  await writeFile(cache,text(doc));assert.equal((await api.openPartitionV2(f)).activationDigest,initial.activationDigest);
+  await assert.rejects(api.openPartition(f),/native storage bytes/i);
+  const receipt=join(f.home,'memory','.dreaming','worker-commissioning.json');await mkdir(join(receipt,'..'),{recursive:true});
+  await writeFile(receipt,text({version:1,id:f.activationId,phase:'prepared',taskId:initial.residentTaskId}));
+  await assert.rejects(api.openPartitionV2(f),{code:'PARTITION_RECOVERY_REQUIRED'});
+  assert.equal((await api.openPartitionV2({...f,recovery:true})).commissioningRecovery,true);
 });
 test('a named profile argv assigns an explicit nonreserved loopback port',()=>{
- const settings={profile:'bbff-dreaming',shim:'shim',entry:'bin',overlay:'overlay',port:48177};
- const args=buildArgv(settings);assert.deepEqual(args.slice(3),['--profile','bbff-dreaming','--patch','overlay','--host','127.0.0.1','--port','48177','--no-open']);
- assert.throws(()=>buildArgv({...settings,port:3080}),/port/);assert.throws(()=>buildArgv({...settings,profile:'../outside'}),/profile/i);
+  const settings={profile:api.WORKER,shim:'shim',entry:'bin',overlay:'overlay',port:48177};
+  const args=buildArgv(settings);assert.deepEqual(args.slice(3),['--profile',api.WORKER,'--patch','overlay','--host','127.0.0.1','--port','48177','--no-open']);
+  assert.throws(()=>buildArgv({...settings,port:3080}),/port/);assert.throws(()=>buildArgv({...settings,profile:'../outside'}),/profile/i);
 });
-test('shared startup mutex refuses overlapping process work even across profile controllers',async()=>{
- const serialize=api.partitionStartup();let ready,release;const entered=new Promise(r=>ready=r);
- const a=serialize(async()=>{ready();await new Promise(r=>release=r);});await entered;
- let second=false;const b=serialize(()=>{second=true;});await new Promise(r=>setImmediate(r));assert.equal(second,false);release();await Promise.all([a,b]);assert.equal(second,true);
+test('shared startup mutex queues proof and process transitions',async()=>{
+  const serialize=api.partitionStartup();let ready,release;const entered=new Promise(r=>ready=r);
+  const a=serialize(async()=>{ready();await new Promise(r=>release=r);});await entered;
+  let second=false;const b=serialize(()=>{second=true;});await new Promise(r=>setImmediate(r));assert.equal(second,false);release();await Promise.all([a,b]);assert.equal(second,true);
 });
-test('commissioned launch still refuses unknown owners and same-user processes with reused peer PIDs',async()=>{
- const f=await fixture(), proof=await api.openPartition(f), peerId={pid:500,ownerId:'fixture-owner',sessionId:1,creationKey:'10000',commandLine:'node worker',executable:'node.exe'};
- const store={snapshot:()=>({instances:{'bbff-dreaming':{process:peerId,launch:{activationDigest:proof.activationDigest}}}})};
- const peer=api.peerOf(store,'web',proof);
- assert.equal(await peer(peerId),true);
- assert.equal(await peer({...peerId,creationKey:'10001'}),false);
- assert.equal(await peer({...peerId,sessionId:2}),false);
- for(const other of [{...peerId,creationKey:'10001'},{pid:501}]){
-   const ops=createLaunchOps({paths:{home:f.home,profileDir:'unused'},adapter:{supported:true,inventory:async()=>({ownerId:'fixture-owner',sessionId:1,processes:[other]})},
-     peer,partition:{verify:async()=>{}}});
-   await assert.rejects(ops.preflight(),{code:'CONFLICT'});
- }
+test('commissioned launch refuses unknown owners, aliased roots and reused peer PIDs',async()=>{
+  const f=await fixture();await arm(f);const proof=await api.openPartitionV2(f), peerId={pid:500,ownerId:'fixture-owner',sessionId:1,creationKey:'10000',commandLine:'node worker',executable:'node.exe'};
+  const row={process:peerId,launch:{activationDigest:proof.activationDigest,storageRoot:proof.profiles.at(-1).storageRoot}};
+  const store={snapshot:()=>({worker:row,instances:{}})}, peer=api.peerOf(store,'base',proof);
+  assert.equal(await peer(peerId),true);
+  assert.equal(await peer({...peerId,creationKey:'10001'}),false);
+  assert.equal(await peer({...peerId,sessionId:2}),false);
+  row.launch.storageRoot=proof.profiles[0].storageRoot;assert.equal(await peer(peerId),false);
+  for(const other of [{...peerId,creationKey:'10001'},{pid:501}]){
+    const ops=createLaunchOps({paths:{home:f.home,profileDir:'unused'},adapter:{supported:true,inventory:async()=>({ownerId:'fixture-owner',sessionId:1,processes:[other]})},peer});
+    await assert.rejects(ops.preflight(),{code:'CONFLICT'});
+  }
+});
+test('initial local confirmation restores prior policy with arm, later pause/resume verifies only dreamAutoWake and native state',async()=>{
+  const f=await fixture(),proof=await api.openPartition(f), secret='k'.repeat(43), calls=[];
+  const view={ok:true,enabled:true,autoWake:true,residentSessionId:proof.residentSessionId,commissioning:{armed:false},schedule:{available:true,taskId:proof.residentTaskId,status:'paused',nextDueAt:null},health:{code:'commissioning-required'}};
+  const controller=api.createDreamingControl({proof,getEndpoint:()=> 'http://127.0.0.1:57001',getSecret:()=>secret,async fetchImpl(url,options){
+    assert.equal(url,'http://127.0.0.1:57001'+api.CONTROL_PATH);assert.equal(options.headers.Authorization,'Bearer '+secret);assert.equal(options.redirect,'error');
+    if(!options.body)return Response.json(view);
+    const args=JSON.parse(options.body);calls.push(args);
+    if(args.action==='arm'){
+      assert.deepEqual(args,{action:'arm',confirm:true,commissioningId:f.activationId,residentSessionId:proof.residentSessionId,taskId:proof.residentTaskId});
+      view.commissioning={armed:true,route:{provider:'owner-private',model:'saved-model'}};view.schedule.status='active';view.health={code:null};return Response.json({ok:true,commissioning:view.commissioning});
+    }
+    assert.deepEqual(args,{action:'configure',confirm:true,settings:{dreamAutoWake:false}});view.autoWake=false;view.schedule.status='paused';return Response.json({ok:true});
+  }});
+  const initial=await controller.status();assert.deepEqual(initial.can,{pause:false,resume:true});
+  await assert.rejects(controller.change({action:'resume',expectedRevision:initial.revision}),{code:'CONFIRMATION_REQUIRED'});assert.deepEqual(calls,[]);
+  const done=await controller.change({action:'resume',expectedRevision:initial.revision,confirm:true});assert.equal(done.schedule.state,'active');assert.equal(done.commissioning.armed,true);assert.ok(!JSON.stringify(done).includes('owner-private'));
+  await assert.rejects(controller.change({action:'pause',expectedRevision:initial.revision}),{code:'STALE_REVISION'});
+  const paused=await controller.change({action:'pause',expectedRevision:done.revision});assert.equal(paused.schedule.state,'paused');assert.equal(calls.length,2);
 });
