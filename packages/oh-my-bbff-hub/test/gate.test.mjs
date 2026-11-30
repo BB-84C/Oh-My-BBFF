@@ -11,7 +11,7 @@ async function setup(t,{secure=false}={}){
   const upstreamSockets=new Set();upstream.on('connection',s=>{upstreamSockets.add(s);s.once('close',()=>upstreamSockets.delete(s));});
   upstream.on('upgrade',(_req,socket)=>{count++;socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');});
   const backendPort=await listen(upstream);t.after(()=>{for(const s of upstreamSockets)s.destroy();upstream.close();});
-  let port;const devices={cookieName:'gate',authenticate:async h=>h?.includes('gate=valid')?{id:'device'}:null,onRevoke:fn=>{revoke=fn;return()=>{};},pair:async code=>code==='123456'?{sid:'valid'}:null,cookie:(_,s)=>`gate=valid; HttpOnly; Path=/${s?'; Secure':''}`};
+  let port;const devices={cookieName:'gate',cookieValue:h=>h?.includes('gate=valid')?'valid':null,authenticate:async h=>h?.includes('gate=valid')?{id:'device'}:null,onRevoke:fn=>{revoke=fn;return()=>{};},pair:async code=>code==='123456'?{sid:'valid'}:null,cookie:(_,s)=>`gate=valid; HttpOnly; Path=/${s?'; Secure':''}`};
   const gate=createGate({endpoint:()=>({authority:`127.0.0.1:${port}`,scheme:secure?'https':'http'}),devices,target:async()=>({port:backendPort,generation:'g'+generation}),exchange:async()=>{exchange++;return `dsh-auth-test=g${generation}; Path=/; HttpOnly`;}});
   port=await listen(gate.server);t.after(()=>gate.close());
   const origin=`${secure?'https':'http'}://127.0.0.1:${port}`;
@@ -36,7 +36,7 @@ test('top-level native 401 exchanges once, HTTPS cookie is Secure, blocked cooki
   const native=headers.Cookie+'; dsh-auth-test=g1';
   const ok=await g.req(redeem.headers.location,{...headers,Cookie:native});assert.equal(ok.data,'native shell');
   g.restart();
-  const again=await g.req('/',{...headers,Cookie:native});assert.match(again.headers.location,/^\/_bbff\/launch\//);
+  const again=await g.req(redeem.headers.location,{...headers,Cookie:native});assert.equal(again.status,303);assert.match(again.headers.location,/^\/_bbff\/launch\//);
   const fresh=await g.req(again.headers.location,{...headers,Cookie:native});assert.match(fresh.headers['set-cookie'][0],/dsh-auth-test=g2/);
   assert.equal((await g.req(fresh.headers.location,{...headers,Cookie:headers.Cookie+'; dsh-auth-test=g2'})).data,'native shell');
   assert.equal(g.exchange(),2);

@@ -23,6 +23,11 @@ test('codes redeem exactly once across concurrent callers; browser sessions surv
   assert.equal(saved.createdAt,f.now());f.advance(450*86400_000);assert.equal((await b.authenticate(cookie)).id,saved.id);
   const [seen]=(await b.list()).devices;assert.equal(seen.createdAt,saved.createdAt);assert.equal(seen.lastSeenAt,f.now());
 });
+test('internal local gate grant is also long-lived',async()=>{
+  const f=await setup(), store=await openDevices(f.p,{now:f.now}), cookie=store.cookie(await store.localGrant(),false,true);
+  f.advance(450*86400_000);assert.equal((await store.authenticate(cookie))?.id,'local-owner');
+  assert.equal(Number(cookie.match(/Max-Age=(\d+)/)?.[1]),34560000);
+});
 test('expiry, pending cancellation and revoke durably close the device grant',async()=>{
   const f=await setup(), a=await openDevices(f.p,{now:f.now});let blocked=[];a.onRevoke(id=>blocked.push(id));
   const old=await a.issue({name:'Old',access:'web'});f.advance(300001);assert.equal(await a.pair(old.code),null);
@@ -64,6 +69,9 @@ test('owner issues a code to the configured Hub; paired phone has lifecycle acce
   const owner=(await fetch(await hub.launchUrl(),{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
   const ownerCall=(path,opts={})=>httpCall(port,authority,path,{...opts,headers:{Origin:origin,Cookie:owner,...opts.headers}});
   const {web:{publicPort:gatePort}}=JSON.parse((await ownerCall('/api/v1/remote')).text);
+  const gateHost=`127.0.0.1:${gatePort}`;
+  const localLocked=await httpCall(gatePort,gateHost,'/',{headers:{Accept:'text/html'}});assert.equal(localLocked.status,401);assert.ok(localLocked.text.includes(`href="${origin}/"`)&&!localLocked.text.includes(remoteHost));
+  const forwarded=await httpCall(gatePort,gateHost,'/',{headers:{Accept:'text/html','X-Forwarded-Host':host}});assert.equal(forwarded.status,403);
   const locked=await httpCall(gatePort,host,'/',{headers:{Accept:'text/html'}});
   assert.equal(locked.status,401);assert.match(locked.headers['content-type'],/^text\/html/);assert.ok(locked.text.includes(`href="https://${remoteHost}/_bbff/pair"`));
   const api=await httpCall(gatePort,host,'/api/session/list',{headers:{Accept:'application/json'}});

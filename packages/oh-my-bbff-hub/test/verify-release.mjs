@@ -37,7 +37,7 @@ function list(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(x=>x.isD
 const excluded=new Set(trustedManifest.files.filter(rule=>rule.startsWith('!')).map(rule=>rule.slice(1)));
 const exp=['package.json',...trustedManifest.files.filter(rule=>!rule.startsWith('!')).flatMap(rule=>rule.endsWith('/')?list(join(pkg,rule)).map(p=>relative(pkg,p).split(sep).join('/')):[rule]).filter(name=>!excluded.has(name))].sort();
 assert.deepEqual([...seen.keys()].sort(),exp);
-for(const name of ['bin/oh-my-bbff-hub.mjs','lib/no-console-window.cjs','lib/windows-identity.ps1','scripts/service.ps1','scripts/service.sh','scripts/run-hidden.vbs','web/index.html','web/gate-pair.html','web/device-pair.html','THIRD_PARTY_NOTICES.md','LICENSE'])assert.ok(seen.has(name),name);
+for(const name of ['bin/oh-my-bbff-hub.mjs','lib/no-console-window.cjs','lib/windows-identity.ps1','scripts/service.ps1','scripts/service.sh','scripts/run-hidden.vbs','web/index.html','web/gate-pair.html','web/device-pair.html','web/gate-local.html','THIRD_PARTY_NOTICES.md','LICENSE'])assert.ok(seen.has(name),name);
 assert.match(readFileSync(join(pkg,'web/gate-pair.html'),'utf8'),/\{\{PAIR_URL\}\}/);
 assert.match(readFileSync(join(pkg,'web/device-pair.html'),'utf8'),/\{\{PAIR_ACTION\}\}/);
 assert.match(readFileSync(join(pkg,'web/device-pair.html'),'utf8'),/\{\{ERROR\}\}/);

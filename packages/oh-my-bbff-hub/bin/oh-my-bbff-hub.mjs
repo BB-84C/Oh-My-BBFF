@@ -14,7 +14,7 @@ const commands=['setup','uninstall','status','pair'];
 const help='Usage: dsh bbff-hub <setup [--profile NAME]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
 export function setupOutput(result){
-  const headline=result.upgrade?`Hub ${result.upgrade.hubVersion} is running${result.upgrade.dshPid?` and retained DSH PID ${result.upgrade.dshPid}`:''}.`:result.alreadyInstalled?'Hub is already installed.':result.startNotSent?'Hub is running; DSH Start was not sent. Use the Hub page to start DSH.':result.starting?`Hub is running; DSH profile ${result.profile} is still starting or verification is pending. Check the Hub page or run dsh bbff-hub status.`:`Hub is ready and managing DSH profile ${result.profile}.`;
+  const headline=result.upgrade?`Hub ${result.upgrade.hubVersion} is running${result.upgrade.dshPid?` and retained DSH PID ${result.upgrade.dshPid}`:''}. Browser connections may have briefly disconnected while the gate reloaded.`:result.alreadyInstalled?'Hub is already installed.':result.startNotSent?'Hub is running; DSH Start was not sent. Use the Hub page to start DSH.':result.starting?`Hub is running; DSH profile ${result.profile} is still starting or verification is pending. Check the Hub page or run dsh bbff-hub status.`:`Hub is ready and managing DSH profile ${result.profile}.`;
   return `${headline}${result.warning?`\n${result.warning}`:''}\nOpen the complete one-time sign-in link (expires in 60 seconds):\n${result.url}`;
 }
 export async function main(argv=process.argv.slice(2),{carrier=false}={}){
@@ -31,7 +31,7 @@ export async function main(argv=process.argv.slice(2),{carrier=false}={}){
     else console.log(JSON.stringify(output,null,2));
     return;
   }
-  if(command==='status'&&args.length===0){const s=await readSettings();console.log(JSON.stringify({hubPort:s.hubPort,revision:s.revision,profile:'web',desired:s.instances.web.desired}));return;}
+  if(command==='status'&&args.length===0){const s=await readSettings();console.log(JSON.stringify({hubPort:s.hubPort,revision:s.revision,profile:s.profile??'web',desired:s.instances[s.profile??'web'].desired}));return;}
   if(command==='service-home'&&args.length===0){console.log(JSON.stringify(resolveDshHome()));return;}
   if(command==='service-control'&&args.length===3){console.log(JSON.stringify(await controlService(args[0],args[1],qty(args[2],'port'))));return;}
   if(command!=='serve')throw Error('Unknown command; use --help');

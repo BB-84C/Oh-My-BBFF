@@ -4,9 +4,10 @@ import {lstat,readFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const pairingMs=5*60_000, localMs=8*60*60_000, persistentSeconds=400*86400;
-// Only the internal, loopback-only DSH launch grant expires in the ledger.
-const current=(session,t)=>session.id!=='local-owner'||session.expiresAt>t;
+import {browserCookieAge} from '../auth.mjs';
+const pairingMs=5*60_000;
+// Never re-enable an expired legacy local grant. New local grants omit expiry.
+const current=(session,t)=>session.id!=='local-owner'||session.expiresAt===undefined||session.expiresAt>t;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
 const view=({id,name,access,createdAt=null,lastSeenAt,revokedAt})=>({id,name,access,createdAt,lastSeenAt,revokedAt});
 export async function openDevices(paths,{now=Date.now}={}){
@@ -23,7 +24,7 @@ export async function openDevices(paths,{now=Date.now}={}){
     const found=String(header??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
     const sid=found[0]?.slice(cookieName.length+1);return found.length===1&&/^[\w-]{43}$/.test(sid??'')?sid:null;
   };
-  const cookie=(sid,secure=false,local=false)=>`${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${local?localMs/1000:persistentSeconds}${secure?'; Secure':''}`;
+  const cookie=(sid,secure=false)=>`${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${browserCookieAge}${secure?'; Secure':''}`;
   const tx=fn=>withFileLock(file,async()=>{const s=await read(), t=now();s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>current(x,t));const value=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return value;});
   await read();
   return {
@@ -46,15 +47,17 @@ export async function openDevices(paths,{now=Date.now}={}){
         s.devices.push(device);s.sessions.push({id:device.id,hash:hash(sid)});return {device:view(device),sid};
       });
     },
-    localGrant(){return tx((s,t)=>{
+    localGrant(header){return tx((s,t)=>{
+      const current=value(header);
+      if(current&&s.sessions.some(x=>x.id==='local-owner'&&x.expiresAt===undefined&&x.hash===hash(current)))return current;
       const sid=randomBytes(32).toString('base64url');
       if(!s.devices.some(d=>d.id==='local-owner'))s.devices.push({id:'local-owner',name:'Local operator',access:'operator',lastSeenAt:t,revokedAt:null});
       const old=s.sessions.filter(x=>x.id==='local-owner');
       if(old.length>=16)s.sessions.splice(s.sessions.indexOf(old[0]),1);
-      s.sessions.push({id:'local-owner',hash:hash(sid),expiresAt:t+localMs});
+      s.sessions.push({id:'local-owner',hash:hash(sid)});
       return sid;
     });},
-    cookie,
+    cookie,cookieValue:value,
     renew(header,secure){const sid=value(header);return sid?cookie(sid,secure):null;},
     async authenticate(header){
       const sid=value(header);if(!sid)return null;

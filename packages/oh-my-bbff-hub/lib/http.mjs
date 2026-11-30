@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
 import manifest from '../package.json' with {type:'json'};
+import {directLoopback} from './auth.mjs';
 import {makePairHandler,sendPairStyle,pairPath,pairStylePath} from './remote/gate.mjs';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
@@ -15,7 +16,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
-    const local=req.socket.remoteAddress==='127.0.0.1'&&req.headers.host===`127.0.0.1:${port()}`;
+    const local=directLoopback(req,port());
     const route=local?{authority:req.headers.host,scheme:'http'}:published?.(req.headers.host);
     const origin=route&&`${route.scheme}://${route.authority}`, method=req.method;
     if(!route||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(!['GET','HEAD','OPTIONS'].includes(method)&&(req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')))return send(res,403,{code:'ORIGIN'});
@@ -28,22 +29,26 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
       const device=paired?.id==='local-owner'?null:paired;
       if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
-      if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:'/_bbff/pair'});
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         const tokens=u.searchParams.getAll('token'), cookie=tokens.length===1?await auth()?.redeem(tokens[0]):null;
         return cookie?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Open the local Hub and choose Continue.'});
       }
+      if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:pairPath});
+      const localValue=local?auth()?.cookieValue(req.headers.cookie):null;
+      const localRenew=localValue&&auth()?.renew(localValue);
+      if(localRenew)res.setHeader('Set-Cookie',localRenew);
       if(method==='GET'&&assets.has(path)){
         const [name,type]=assets.get(path), bytes=await readFile(new URL('../web/'+name,import.meta.url));
         res.writeHead(200,{...baseHeaders,'Content-Type':type});res.end(bytes);return;
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
       if(path==='/api/v1/local-session'&&method==='POST'){
-        if(!local||req.headers['sec-fetch-site']!=='same-origin'||req.headers.forwarded||Object.keys(req.headers).some(k=>k.startsWith('x-forwarded-')))return send(res,403,{code:'LOCAL_ONLY'});
+        if(!local||req.headers['sec-fetch-site']!=='same-origin')return send(res,403,{code:'LOCAL_ONLY'});
         const cookie=auth()?.localSession();return cookie?send(res,204,undefined,{'Set-Cookie':cookie}):send(res,503,{code:'NOT_READY'});
       }
-      if(local?!auth()?.authenticated(req.headers.cookie):!device)return send(res,401,{code:'LOGIN_REQUIRED'});
+      if(local?!localValue:!device)return send(res,401,{code:'LOGIN_REQUIRED'});
+      const session=local?localValue:store.cookieValue(req.headers.cookie);
       if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
       if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status()});
@@ -67,15 +72,15 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         const id=randomUUID(), expire=Date.now()+15000;
         for(const [key,t] of tickets)if(t.expire<=Date.now())tickets.delete(key);
         if(tickets.size>=64)return send(res,429,{code:'TOO_MANY_LINKS'});
-        tickets.set(id,{binding:binding(req.headers.cookie),expire,generation:launch.generation});
+        tickets.set(id,{binding:binding(session),expire,generation:launch.generation});
         return send(res,201,{url:`/api/v1/launch/${id}`});
       }
       if(method==='GET'&&path.startsWith('/api/v1/launch/')){
         const id=path.slice('/api/v1/launch/'.length), t=tickets.get(id);
-        if(!t||t.expire<=Date.now()||t.binding!==binding(req.headers.cookie))return send(res,401,{code:'INVALID_LAUNCH'});
+        if(!t||t.expire<=Date.now()||t.binding!==binding(session))return send(res,401,{code:'INVALID_LAUNCH'});
         tickets.delete(id);
-        const launch=await openInstance?.(t.generation,route.authority);
-        return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
+        const launch=await openInstance?.(t.generation,route.authority,req.headers.cookie);
+        return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
       }
       if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[ctl.view()]});
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){

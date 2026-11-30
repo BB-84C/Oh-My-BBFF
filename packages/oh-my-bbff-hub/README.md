@@ -28,7 +28,7 @@ Uninstall disables the owned registration before stopping its verified DSH and H
 
 ## Upgrade Hub without restarting DSH
 
-With an existing managed installation, update the bundle in the **same** command profile and restart only the Hub:
+From Hub 0.2.2 or later, update the bundle in the **same** command profile and restart only the Hub:
 
 ```sh
 dsh plugin --profile bbff-hub add oh-my-bbff-hub
@@ -36,6 +36,8 @@ dsh bbff-hub setup
 ```
 
 For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. The Hub and gate briefly disconnect while the Hub reloads, so browser connections may need to reconnect. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
+
+For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the new bundle and run `dsh bbff-hub setup`. Version 0.2.1 holds the package directory open. This one-time upgrade restarts DSH and leaves your configuration and session data in place.
 
 ## Optional settings
 
@@ -71,7 +73,7 @@ The scheduled service uses the current Windows user's Task Scheduler logon envir
 
 ## Optional remote access
 
-To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. The Hub’s **Remote access** section shows the exact Serve mappings and their current status. Turn them on or off from the local Hub. Hub snapshots the prior Serve rules and refuses occupied ports rather than overwriting other mappings. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. This feature uses a separate device gate and does not import a previous pairing store.
+To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. The Hub’s **Remote access** section shows the exact Serve mappings and their current status. Turn them on or off from the local Hub. Hub snapshots the prior Serve rules and refuses occupied ports rather than overwriting other mappings. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. This feature uses a separate device gate and does not import a previous pairing store. Never forward the Hub or loopback gate through a raw TCP tunnel or proxy (such as Tailscale `--tcp`, Windows portproxy, or `ssh -L`). Use the configured HTTPS routes so the Hub can distinguish a remote request from a direct local request.
 
 For first phone sign-in, run `dsh bbff-hub pair "My phone"` on the computer that runs the Hub. On the phone, open the displayed pairing page (or follow the link on the signed-out Web gate), enter the six-digit code within five minutes, then select **Open**. The code can be used once.
 

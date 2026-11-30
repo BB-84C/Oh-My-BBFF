@@ -86,7 +86,7 @@ export function makePairHandler(devices){
   return pair;
 }
 export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
-  const tickets=new Map(), sockets=new Set(), tracked=new Map(), revoked=new Set();
+  const tickets=new Map(), exchanged=new Map(), sockets=new Set(), tracked=new Map(), revoked=new Set();
   const pair=makePairHandler(devices);
   const release=devices.onRevoke(id=>{revoked.add(id);for(const s of tracked.get(id)??[])s.destroy();tracked.delete(id);});
   function track(req,device,generation){
@@ -105,7 +105,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
   function ticket(req,device,up,route){
     const now=Date.now();for(const [id,t] of tickets)if(t.expires<=now)tickets.delete(id);
     if(tickets.size>=64)return null;
-    const id=randomUUID();tickets.set(id,{device:device.id,cookie:cookieKey(req.headers.cookie),generation:up.generation,authority:route.authority,expires:now+15000,session:safeSession(pathOf(req).searchParams.get('bbff_session'))});return id;
+    const id=randomUUID();tickets.set(id,{device:device.id,cookie:cookieKey(devices.cookieValue(req.headers.cookie)),generation:up.generation,authority:route.authority,expires:now+15000,session:safeSession(pathOf(req).searchParams.get('bbff_session'))});return id;
   }
   const server=http.createServer({requestTimeout:30000,headersTimeout:10000,maxHeaderSize:16384},(req,res)=>void (async()=>{
     const route=endpoint(req), u=pathOf(req);if(!u)return send(res,400,'Invalid request target.');
@@ -115,32 +115,37 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
     const device=await authorized(req,route);
     if(!device){
       if(req.method==='GET'&&wantsHtml(req)&&!u.pathname.startsWith('/api/')&&!u.pathname.startsWith('/_bbff/')){
+        if(route.local)return send(res,401,(await webFile('gate-local.html')).replace('{{HUB_URL}}',()=>escape(route.hubUrl)),{...htmlHeaders,Vary:'Accept'});
         const url=withSession(route.pairingUrl??pairPath,u);
         return send(res,401,(await webFile('gate-pair.html')).replace('{{PAIR_URL}}',()=>escape(url)),{...htmlHeaders,Vary:'Accept'});
       }
-      return send(res,401,'Pair this device first.',{Vary:'Accept'});
+      return send(res,401,route.local?'Open DSH from the local Hub.':'Pair this device first.',{Vary:'Accept'});
     }
     if(!track(req,device))return res.destroy();
-    const keep=device.id==='local-owner'?null:devices.renew?.(req.headers.cookie,route.scheme==='https');
+    const keep=devices.renew?.(req.headers.cookie,route.scheme==='https');
     if(keep)res.setHeader('Set-Cookie',keep);
     const up=await target();
     if(req.socket.destroyed||revoked.has(device.id))return;
     if(!up)return send(res,503,'DSH is not ready. Return to Hub to start it.');
     if(u.pathname.startsWith(launchPath)&&req.method==='GET'){
       const id=u.pathname.slice(launchPath.length), t=tickets.get(id);
-      if(!t||t.expires<=Date.now()||t.device!==device.id||t.cookie!==cookieKey(req.headers.cookie)||t.authority!==route.authority||t.generation!==up.generation)return send(res,401,'Launch expired. Open DSH again from the Hub.');
+      if(!t||t.expires<=Date.now()||t.device!==device.id||t.cookie!==cookieKey(devices.cookieValue(req.headers.cookie))||t.authority!==route.authority||t.generation!==up.generation)return send(res,401,'Launch expired. Open DSH again from the Hub.');
       tickets.delete(id);
       const cookie=await exchange(up,route.authority);
       if(!cookie)return send(res,401,'DSH sign-in failed. Open DSH again from the Hub.');
       if(req.socket.destroyed||revoked.has(device.id))return;
       const native=route.scheme==='https'&&!/;\s*Secure(?:;|$)/i.test(cookie)?cookie+'; Secure':cookie;
+      const now=Date.now();for(const [key,p] of exchanged)if(p.expires<=now)exchanged.delete(key);
+      if(exchanged.size>=64)exchanged.delete(exchanged.keys().next().value);
+      exchanged.set(id,{device:device.id,generation:up.generation,authority:route.authority,expires:now+30000});
       return redirect(res,rootPath(t.session,id),{'Set-Cookie':keep?[keep,native]:native});
     }
     if(u.pathname.startsWith('/_bbff/'))return send(res,404,'Not found.');
     if(u.pathname==='/'&&u.searchParams.has('token'))return send(res,400,'Open DSH from the Hub.');
-    const tried=u.searchParams.has(marker);
-    // Preserve the native URL, including combo-bundle query encoding, unless removing our marker.
-    const requestTarget=tried?`${u.pathname}${(u.searchParams.delete(marker),u.search)}`:req.url;
+    const marked=exchanged.get(u.searchParams.get(marker));
+    const tried=marked?.device===device.id&&marked.generation===up.generation&&marked.authority===route.authority&&marked.expires>Date.now();
+    // Preserve native encoding unless removing our marker, including stale ones.
+    const requestTarget=u.searchParams.has(marker)?`${u.pathname}${(u.searchParams.delete(marker),u.search)}`:req.url;
     track(req,device,up.generation);
     const out=http.request({hostname:loopback,port:up.port,path:requestTarget,method:req.method,headers:headersOf(req.headers,{request:true,cookieName:devices.cookieName})},incoming=>{
       if(incoming.statusCode===401&&navigation(req,u)){

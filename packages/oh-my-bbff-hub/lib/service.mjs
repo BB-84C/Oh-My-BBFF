@@ -51,7 +51,7 @@ export async function controlService(action,serviceId,port,{home=resolveDshHome(
   if(action!=='drain')throw Error('Unknown service control');
   await requestVerifiedDrain(record,{adapter,sessionCookie:async()=>{
     const authority=`127.0.0.1:${port}`, auth=await openAuth(hubPaths(home),authority,{initialize:false});
-    const cookie=await auth.redeem(await auth.mint());if(!cookie)throw Error('Cannot authorize local drain');return cookie.split(';')[0];
+    return auth.serviceCookie();
   }});
   const end=Date.now()+30000;
   while(Date.now()<end){

@@ -5,7 +5,7 @@ import {isPort,openState,validateState} from './state.mjs';
 import {windowsAdapter} from './windows.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {makeSupervisor} from './supervisor.mjs';
-import {openAuth} from './auth.mjs';
+import {openAuth,directLoopback} from './auth.mjs';
 import {makeHttpServer} from './http.mjs';
 import {serviceReceipt,validServiceId} from './service.mjs';
 import {writeFileAtomic} from './atomic.mjs';
@@ -41,13 +41,13 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     devices:()=>devices,remote:()=>({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),modeStates:{tailscale:tailscale?'planned':'disabled',relay:relay?(relayState.get('hub')&&relayState.get('web')?'connected':'connecting'):'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[...webRoutes.values()].map(route=>route.origin)},restartRequired:false,lastError:null}),
     tailscale:()=>tailControl,
     published:host=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};},
-    openInstance:async (generation,authority)=>{
+    openInstance:async (generation,authority,cookie)=>{
       const r=ready();if(!r)return null;
       if(generation===undefined)return {generation:r.launch.generation};
       if(r.launch.generation!==generation)return null;
       const external=controlRoutes.get(authority);
       if(external)return {location:external.origin+'/'};
-      const result=gatePort?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(await devices.localGrant(),false,true)}:await ops.openNative(r);
+      const result=gatePort?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(await devices.localGrant(cookie))}:await ops.openNative(r);
       return ready()?.launch.generation===generation?result:null;
     },
     ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
@@ -70,7 +70,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     bindGate=async requested=>{
       if(gatePort)return;
       let checked;
-      gate=createGate({devices,onError,endpoint:req=>req.headers.host===`127.0.0.1:${gatePort}`?{authority:req.headers.host,scheme:'http',local:true,pairingUrl:pairingUrls()[0]}:webRoutes.get(req.headers.host),
+      gate=createGate({devices,onError,endpoint:req=>directLoopback(req,gatePort)?{authority:req.headers.host,scheme:'http',local:true,hubUrl:`http://127.0.0.1:${port}/`}:webRoutes.get(req.headers.host),
         target:async()=>{
           const r=ready();if(!r)return null;
           const gen=r.launch.generation;

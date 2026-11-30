@@ -74,7 +74,7 @@ export function nativeService(s){
 }
 function client(reg,request=fetch){
  const p=reg.config, paths=hubPaths(reg.home,p.profile), authority=`127.0.0.1:${p.hubPort}`, origin='http://'+authority;
- async function cookie(){const a=await openAuth(paths,authority,{initialize:false});return (await a.redeem(await a.mint())).split(';')[0];}
+ async function cookie(){const a=await openAuth(paths,authority,{initialize:false});return a.serviceCookie();}
  async function call(path,{method='GET',body}={}){
    return request(origin+path,{method,redirect:'manual',signal:AbortSignal.timeout(6000),headers:{Origin:origin,Cookie:await cookie(),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
  }

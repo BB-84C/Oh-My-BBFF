@@ -35,14 +35,17 @@ try{
   $arguments='//B //Nologo '+(Q $vbs)+' '+(Q $homePath)+' '+(Q $Node)+' '+(Q $Cli)+' '+$Port+' '+$id
   if($DshEntry){$arguments+=' '+(Q $DshEntry)}
   if($ManagedConfig){$arguments+=' '+(Q $ManagedConfig)}
-  $cwd=Split-Path -Parent $Cli
+  $legacyCwd=Split-Path -Parent $Cli
+  # The dedicated command-profile directory survives bundle replacement.
+  $cwd=if($ManagedConfig){Split-Path -Parent $ManagedConfig}else{$homePath}
+  if((Get-Item -LiteralPath $cwd).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unsafe Hub task working directory'}
   function Lookup { Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue }
   function Owned {
     $task=Lookup
     if(!$task){return $null}
     $actualSid=$task.Principal.UserId
     if($actualSid -notmatch '^S-\d-'){ $actualSid=([Security.Principal.NTAccount]::new($actualSid)).Translate([Security.Principal.SecurityIdentifier]).Value }
-    if($task.Description -cne $description -or @($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ine $wscript -or $task.Actions[0].Arguments -cne $arguments -or $task.Actions[0].WorkingDirectory -ine $cwd -or $actualSid -ine $sid -or $task.Principal.LogonType.ToString() -notin @('Interactive','InteractiveToken')){throw 'Refusing foreign or modified scheduled task'}
+    if($task.Description -cne $description -or @($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ine $wscript -or $task.Actions[0].Arguments -cne $arguments -or ($task.Actions[0].WorkingDirectory -ine $cwd -and $task.Actions[0].WorkingDirectory -ine $legacyCwd) -or $actualSid -ine $sid -or $task.Principal.LogonType.ToString() -notin @('Interactive','InteractiveToken')){throw 'Refusing foreign or modified scheduled task'}
     return $task
   }
   function Control($method){
