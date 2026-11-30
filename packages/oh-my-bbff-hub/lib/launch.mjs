@@ -55,7 +55,7 @@ export async function entryPath(input){
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe}){
   let resolved, lastLog=null, cachedToken=null, canaryCookie=null;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
@@ -92,7 +92,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     const p=paths.generation(row.launch.generation).receipt;
     const info=await lstat(p);if(!info.isFile()||info.isSymbolicLink())throw Error('Invalid launch receipt');
     const r=JSON.parse(await readFile(p,'utf8'));
-    if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest||r.activationDigest)throw Error('Launch receipt disagrees with the saved generation');
+    if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest||r.activationDigest!==row.launch.activationDigest||r.storageRoot!==row.launch.storageRoot)throw Error('Launch receipt disagrees with the saved generation');
     return r;
   }
   return {
@@ -103,7 +103,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
       return own;
     },
-    async attestPeer(row,candidate){
+    async attestPeer(row,candidate,expected){
+      if(expected&&(row?.launch?.activationDigest!==expected.activationDigest||row?.launch?.storageRoot!==expected.storageRoot))return false;
       // A matching PID is not enough: verify the saved birth, owner/session,
       // actual executable/argv, and immutable launch receipt for this profile.
       if(!row?.launch||!sameIdentity(row.process,candidate))return false;
@@ -113,8 +114,16 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const port=stablePort&&row.backendPort!==null?row.backendPort:await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
       if(stablePort&&await adapter.listener(port)!==null)throw Error('Assigned backend port is not available');
       const files=paths.generation(generation);
-      const spec={generation,home:paths.home,port,exe:resolved.exe,args:buildArgv({shim,entry:resolved.entry,overlay:stock?null:files.overlay,port,heapMiB,authorities,profile,overlayFiles})};
-      if(!stock)await writeFile(files.overlay,'[]\n',{mode:0o600,flag:'wx'});
+      const partition=await partitionSpec?.();
+      const common=stock?[]:overlayFiles;
+      const argv=buildArgv({shim,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
+      const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
+      if(!stock)await writeFile(files.overlay,partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
+      if(partition?.assertComposition){
+        const args=['--require',shim,resolved.entry,'--profile',profile,...[...common,files.overlay].flatMap(p=>['--patch',p]),'--dump-config'];
+        const {stdout}=await exec(resolved.exe,args,{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:25000,maxBuffer:4**20});
+        partition.assertComposition(stdout);
+      }
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;canaryCookie=null;
       return {...spec,digest:digest(spec)};
@@ -155,6 +164,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async probe(row,identity){
       const gen=row.launch.generation,origin=`http://127.0.0.1:${row.backendPort}`;
       const sample={rss:Number.isFinite(identity.rss)?identity.rss:null,healthy:false};
+      if(privateProbe)return {...sample,healthy:await privateProbe(origin,row,identity)};
       if(cachedToken?.gen!==gen){cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};canaryCookie=null;}
       if(!cachedToken.token){cachedToken=null;return sample;}
       const signal=AbortSignal.timeout(2000);

@@ -6,7 +6,7 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {writeFileAtomic} from './atomic.mjs';
-import {isInstanceProfile,newInstance} from './state.mjs';
+import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 
 const exec=promisify(execFile);
@@ -38,12 +38,12 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     const launcher=async args=>(await exec(dshNode,[bin,...args],{env:{...env,DSH_HOME:home},cwd:home,windowsHide:true,timeout:100_000,maxBuffer:4*1024*1024})).stdout;
     return {bin,boot,registry,launcher,templates:PROFILE_TEMPLATES};
   }
-  const profileDir=async(n,profile)=>{
-    if(!isInstanceProfile(profile))throw error('NOT_FOUND',404);
+  const profileDir=async(n,profile,privateWorker=false)=>{
+    if(!isInstanceProfile(profile)&&!(privateWorker&&profile===DREAMING_PROFILE))throw error('NOT_FOUND',404);
     const dir=n.boot.resolveProfileDir(profile,home);await direct(dir,'dir');await direct(join(dir,'package.json'),'file');return dir;
   };
-  async function describe(n,name){
-    const dir=await profileDir(n,name), manifest=n.boot.readProfileManifest('Hub',dir);
+  async function describe(n,name,privateWorker=false){
+    const dir=await profileDir(n,name,privateWorker), manifest=n.boot.readProfileManifest('Hub',dir);
     const bundles=manifest.dsh?.profile?.bundles;
     if(!Array.isArray(bundles)||bundles.some(id=>!isBundle(id))||new Set(bundles).size!==bundles.length)throw error('PROFILE_UNSAFE');
     const rows=[];
@@ -58,20 +58,24 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       }catch{}
       let spec=manifest.dependencies?.[id];
       if(typeof spec==='string'&&spec.startsWith('file:'))spec='file:'+resolve(dir,spec.slice(5));
-      rows.push({id,version:release.test(info?.version??'')?info.version:null,enabled,spec:officialBundle(id)?null:spec??(info?.version?`${id}@${info.version}`:null)});
+      rows.push({id,version:release.test(info?.version??'')?info.version:null,enabled,sharedHome:info?.['oh-my-bbff']?.sharedHome===1,spec:officialBundle(id)?null:spec??(info?.version?`${id}@${info.version}`:null)});
     }
     return {name,isWeb:fixed.every(x=>bundles.includes(x)),bundles:rows};
   }
   return async argv=>{
     const n=await (native??=load().catch(e=>{native=null;throw e;}));
     if(argv[0]==='profiles'&&argv[1]==='list'&&argv.length===2){
-      const names=await readdir(n.registry);const profiles=[];
+      const names=(await readdir(n.registry)).filter(name=>!name.startsWith('.'));const profiles=[];
       for(const name of names.filter(isInstanceProfile).sort()){
         // An unknown, empty, non-Web or unsafe directory is not a managed Web
         // profile, but remains in `names` so create refuses that spelling.
         try{const row=await describe(n,name);if(row.isWeb)profiles.push(row);}catch(e){if(e.code!=='ENOENT'&&e.code!=='PROFILE_UNSAFE')throw e;}
       }
       return JSON.stringify({profiles,names:[...new Set([...names,...Object.keys(n.templates)])]});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='capabilities'&&argv.length===3){
+      const p=await describe(n,argv[2],true);
+      return JSON.stringify(p.bundles.filter(r=>r.enabled&&/^oh-my-bbff(?:-|$)/.test(r.id)).map(({id,sharedHome})=>({id,sharedHome})));
     }
     if(argv[0]==='profiles'&&argv[1]==='initialize'&&argv.length===4){
       const [, ,name,base]=argv;
@@ -88,6 +92,21 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       await direct(dest,'dir');n.boot.initProfile(dest,n.templates.web.bundles);
       if(patch)await writeFileAtomic(join(dest,n.boot.PROFILE_PATCH_FILENAME),patch);
       return '';
+    }
+    if(argv[0]==='profiles'&&argv[1]==='derivative-root'&&argv.length===4){
+      const target=await profileDir(n,argv[2]), base=await profileDir(n,argv[3]);
+      const pinned='oh-my-bbff-memory';
+      const dep=dir=>{const m=n.boot.readProfileManifest('Hub',dir), spec=m.dependencies?.[pinned];
+        if(!m.dsh?.profile?.bundles?.includes(pinned)||!spec?.startsWith('file:'))throw error('PARTITION_UNVERIFIED');
+        return comparable(resolve(dir,spec.slice(5)));
+      };
+      if(dep(target)!==dep(base))throw error('PARTITION_UNVERIFIED');
+      const patch=async dir=>{const file=join(n.boot.resolveBundleDir('Hub',pinned,n.bin,dir),'interactive.patch.yml'), st=await lstat(file);
+        if(!st.isFile()||st.isSymbolicLink()||st.size>1024*1024)throw error('PARTITION_UNVERIFIED');return await readFile(file,'utf8');};
+      const rolePatch=await patch(target);if(rolePatch!==await patch(base))throw error('PARTITION_UNVERIFIED');
+      const storageRoot=join(target,'storages');
+      await mkdir(storageRoot,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await direct(storageRoot,'dir');
+      return JSON.stringify({storageRoot,rolePatch,profileDir:target});
     }
     if(argv[0]==='profiles'&&argv[1]==='stock'&&argv.length===3){
       const dir=await profileDir(n,argv[2]), manifest=n.boot.readProfileManifest('Hub',dir);
@@ -205,7 +224,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
         for(const r of source.bundles.filter(x=>!officialBundle(x.id)))await install(profile,r);
         const p=await composition(profile), d=deltaOf(p.bundles,source.bundles);
         if(d.add.length||d.remove.length||d.replace.length)throw error('PROFILE_READBACK_FAILED');
-        await store.mutate(s=>{s.profiles[profile].unverified=false;s.instances[profile]=newInstance();});
+        await store.mutate(s=>{s.profiles[profile].unverified=false;s.profiles[profile].createdByHub=true;s.profiles[profile].baseBundles=source.bundles.map(b=>b.id);s.instances[profile]=newInstance();});
         await attach(profile);refresh();
       });
     },

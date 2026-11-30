@@ -19,7 +19,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     try {await ops.preflight();} catch(e) {if(e.code==='UNSUPPORTED'){status='FAILED';lastError=e.message;}else conflict(e.message);return;}
     try{
       const spec=await ops.prepare(gen,row());
-      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest}:{})};r.retry.nextAttemptAtUtc=null;});
+      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;});
       status='STARTING';lastError=null;resetObservations();
       const observed=await ops.spawn(spec);
       if(observed)await update(r=>{r.process=observed;});

@@ -1,6 +1,6 @@
 # Oh-My-BBFF Hub
 
-The Hub runs one DeepSeek Harness Web profile under a per-user Windows scheduled task. It requires Node 22+ and DSH 0.2.2-rc.2 or newer. Lifecycle installation is supported on **Windows only**. The Hub does not install DSH or change your DSH credentials, profiles, sessions, or workspace data.
+The Hub supervises DeepSeek Harness Web instances under one per-user Windows scheduled task. A fresh default setup starts only the stock `web` escape hatch on port `3080`. An existing single-instance installation remains unchanged until an explicitly approved offline partition cutover. The Hub requires Node 22+ and DSH 0.2.2-rc.2 or newer. Lifecycle installation is supported on **Windows only**.
 
 ## Install and start
 
@@ -14,7 +14,7 @@ Stop your existing DSH process and any launcher that would restart it, then run:
 dsh bbff-hub setup
 ```
 
-Open the complete one-time link from the command within 60 seconds. The onboarding page shows the managed profile. Select **Open** to sign into its Web UI through the local gate. For later sign-in, visit the local Hub directly and choose **Continue**. Never paste a launch link or pairing code into logs or chat.
+Open the complete one-time link from the command within 60 seconds. The Hub is the only sign-in entry. Select an instance’s **Open** button to enter its Web UI. For later sign-in, visit the local Hub directly and choose **Continue**. Never paste a launch link or pairing code into logs or chat.
 
 The dedicated `bbff-hub` profile only dispatches these commands. Do not install application bundles into it. The managed DSH profile defaults to `web` and can be selected with `dsh bbff-hub setup --profile NAME`. Setup refuses to start if another DSH may own the same storage or if an expected port is occupied. It does not stop or adopt an existing process. Running setup on a verified healthy installation prints a new sign-in link without installing or launching a duplicate.
 
@@ -35,7 +35,7 @@ dsh plugin --profile bbff-hub add oh-my-bbff-hub
 dsh bbff-hub setup
 ```
 
-For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. The Hub and gate briefly disconnect while the Hub reloads, so browser connections may need to reconnect. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
+For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. Hub connections briefly disconnect while the Hub reloads, so browsers may need to reconnect. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
 
 For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the new bundle and run `dsh bbff-hub setup`. Version 0.2.1 holds the package directory open. This one-time upgrade restarts DSH and leaves your configuration and session data in place.
 
@@ -47,7 +47,7 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 {
   "profile": "web",
   "hubPort": 3079,
-  "gatePort": 3080,
+  "instancePort": 3080,
   "heapMiB": 4096,
   "overlayFiles": ["overlays/my-profile.patch.yml"]
 }
@@ -55,7 +55,7 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 
 - `profile`: managed Web application profile. `--profile` takes precedence at setup.
 - `hubPort`: loopback onboarding port. Defaults to `3079`.
-- `gatePort`: loopback browser gate. Defaults to `3080`, the stock DSH Web port, so existing bookmarks still work after setup. Use `"auto"` to allocate a free port, or set a different fixed port.
+- `instancePort`: loopback instance address, not another sign-in entry. Defaults to the stock Web address on `3080`. Existing single-instance settings using `gatePort` are still read. In the multi-profile topology, distinct ports are persisted for the other instances and the escape slot is protected.
 - `heapMiB`: optional Node heap limit. Omit to use Node defaults.
 - `setupTimeoutSeconds`: how long setup waits for DSH to be ready, from 5 to 1800 seconds (default `90`). A verified DSH that is still booting stays running after this deadline. Check `dsh bbff-hub status` or the Hub page.
 - `overlayFiles`: ordered DSH `--patch` files applied after the profile. The Hub does not edit them.
@@ -73,8 +73,8 @@ The scheduled service uses the current Windows user's Task Scheduler logon envir
 
 ## Optional remote access
 
-To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. The Hub’s **Remote access** section shows the exact Serve mappings and their current status. Turn them on or off from the local Hub. Hub snapshots the prior Serve rules and refuses occupied ports rather than overwriting other mappings. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. This feature uses a separate device gate and does not import a previous pairing store. Never forward the Hub or loopback gate through a raw TCP tunnel or proxy (such as Tailscale `--tcp`, Windows portproxy, or `ssh -L`). Use the configured HTTPS routes so the Hub can distinguish a remote request from a direct local request.
+To use Tailscale, configure your tailnet `hostname` and the Hub’s `hubHttpsPort` before setup. In the multi-profile topology, use **Remote access** in the local Hub to publish approved addresses or preview and confirm a port change. Hub snapshots the prior Serve rules, refuses foreign rules, and verifies the new mappings without restarting DSH. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. Never forward these loopback listeners through a raw TCP tunnel or proxy (such as Tailscale `--tcp`, Windows portproxy, or `ssh -L`). Use the configured HTTPS routes.
 
-For first phone sign-in, run `dsh bbff-hub pair "My phone"` on the computer that runs the Hub. On the phone, open the displayed pairing page (or follow the link on the signed-out Web gate), enter the six-digit code within five minutes, then select **Open**. The code can be used once.
+On the computer that runs the Hub, run `dsh bbff-hub pair "My phone"`. Open the displayed Hub address on your phone, enter the single-use code within five minutes, and select the instance’s **Open** button. Unauthenticated browser visits to a multi-profile instance address return to the Hub to sign in. Separate addresses keep browser storage separate, not pairing credentials. A port change on the same hostname does not revoke pairing, but old bookmarks and address-specific browser storage do not move.
 
-A paired phone can see status, open DSH, and start, stop, or restart the managed profile. View and revoke devices in the local Hub. Pairing stays valid on the server until revocation, and normal use renews the persistent browser cookie. A browser that clears site data, or has not used the Hub or gate for more than 400 days, may need to pair again. Revoking a device signs it out and closes its active gate connections.
+A paired phone can see status, open published instances, and start, stop, or restart managed instances. View and revoke devices in the local Hub. Pairing stays valid on the server until revocation, and normal use renews the persistent browser cookie. A browser that clears site data, or has not used the Hub or an instance for more than 400 days, may need to pair again. Revoking a device signs it out and closes its active instance connections.

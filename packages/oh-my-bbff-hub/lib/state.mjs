@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {lstat, mkdir, readFile} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
@@ -13,11 +13,13 @@ const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 export const DREAMING_PROFILE='bbff-dreaming';
 // Additional protection for the profile names used as Windows path components.
-export const isInstanceProfile=name=>isHubProfile(name)&&!name.endsWith('.')&&!/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)&&name.toLowerCase()!==DREAMING_PROFILE;
+export const isInstanceProfile=name=>isHubProfile(name)&&!name.endsWith('.')&&!/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)&&![DREAMING_PROFILE,'hub'].includes(name.toLowerCase());
 export const zeroRetry = () => ({consecutiveFailures:0,nextAttemptAtUtc:null,latched:false});
 export const emptyInstance=(now=Date.now)=>({desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:zeroRetry(),lastFailure:null,lastTransitionUtc:new Date(now()).toISOString()});
 export const newInstance=({autoStart=false,publicPort=null,httpsPort=null,now=Date.now}={})=>({...emptyInstance(now),autoStart,publicPort,settingsRevision:randomUUID(),publish:{enabled:false,httpsPort}});
 export const isV2=s=>s?.schemaVersion===2;
+export const managedRows=s=>[...Object.entries(s?.instances??{}),...(isV2(s)&&s.worker?[[DREAMING_PROFILE,s.worker]]:[])];
+export const runtimeStamp=s=>createHash('sha256').update(JSON.stringify([s.homeId,...managedRows(s).map(([k,r])=>[k,r.desired,r.backendPort,r.launch?.generation,r.process?.pid,r.process?.creationKey])])).digest('hex');
 export function validateState(s) {
   const primary=s?.profile??PROFILE;
   const bad=()=>{throw Error('Invalid Hub state (schema, identity, revision or port); preserved without changes');};
@@ -25,14 +27,20 @@ export function validateState(s) {
   const names=Object.keys(s.instances), v2=isV2(s);
   if(!v2&&names.some(k=>k!==primary))bad();
   if(v2){
-    if(!isInstanceProfile(s.escapeProfile)||!Object.hasOwn(s.instances,s.escapeProfile)||s.instances[s.escapeProfile]?.publicPort!==3080||s.defaultWorkProfile===s.escapeProfile||s.defaultWorkProfile!==null&&!Object.hasOwn(s.instances,s.defaultWorkProfile))bad();
+    if(!isPort(s.escapePort??3080)||!isInstanceProfile(s.escapeProfile)||!Object.hasOwn(s.instances,s.escapeProfile)||s.instances[s.escapeProfile]?.publicPort!==(s.escapePort??3080)||s.defaultWorkProfile===s.escapeProfile||s.defaultWorkProfile!==null&&!Object.hasOwn(s.instances,s.defaultWorkProfile))bad();
     if(names.some(k=>!isInstanceProfile(k))||new Set(names.map(k=>k.toLowerCase())).size!==names.length)bad();
     if(!object(s.topology)||!['fresh','partitioned'].includes(s.topology.phase)||s.topology.phase==='partitioned'&&!hex(s.topology.activationId)||s.topology.phase==='fresh'&&Object.hasOwn(s.topology,'activationId'))bad();
     if(!object(s.profiles)||Object.keys(s.profiles).some(k=>!isInstanceProfile(k)||!object(s.profiles[k]))||!Array.isArray(s.workspaceRules)||s.workspaceRules.some(r=>!object(r)||typeof r.path!=='string'||!isAbsolute(r.path)||r.profile===s.escapeProfile||!Object.hasOwn(s.instances,r.profile)))bad();
+    if(s.remote!==undefined&&(!object(s.remote)||!isPort(s.remote.hubHttpsPort)||typeof s.remote.enabled!=='boolean'||Object.values(s.instances).some(r=>r?.publish?.httpsPort===s.remote.hubHttpsPort)))bad();
   }
   const occupied=new Set(), exposed=new Set();
-  for(const [name,r] of Object.entries(s.instances)){
-  if(v2){
+  const rows=Object.entries(s.instances);
+  if(v2&&s.worker!==undefined&&s.worker!==null){
+    if(s.topology.phase!=='partitioned'||s.worker?.publicPort!==null)bad();
+    rows.push([DREAMING_PROFILE,s.worker]);
+  }
+  for(const [name,r] of rows){
+  if(v2&&name!==DREAMING_PROFILE){
     const p=r?.publish;
     if(typeof r?.autoStart!=='boolean'||!nonempty(r.settingsRevision)||r.settingsRevision.length>128||!object(p)||typeof p.enabled!=='boolean'||p.httpsPort!==null&&!isPort(p.httpsPort)||p.enabled&&(p.httpsPort===null||r.publicPort===null)||name!==s.escapeProfile&&r.publicPort===3080)bad();
     if(p.httpsPort!==null){if(exposed.has(p.httpsPort))bad();exposed.add(p.httpsPort);}
@@ -42,6 +50,7 @@ export function validateState(s) {
   if(!portValid(r.backendPort)||!(r.publicPort===null||isPort(r.publicPort)&&r.publicPort!==s.hubPort)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
   for(const port of [r.backendPort,r.publicPort])if(port!==null){if(occupied.has(port))bad();occupied.add(port);}
   if(r.launch!==null&&(!uuid(r.launch?.generation)||!stamp(r.launch?.preparedAtUtc)||!/^[0-9a-f]{64}$/.test(r.launch?.specDigest??'')||r.backendPort===null))bad();
+  if(r.launch&&r.launch.activationDigest!==undefined&&(!v2||!hex(r.launch.activationDigest)||typeof r.launch.storageRoot!=='string'||!isAbsolute(r.launch.storageRoot)))bad();
   if(r.process!==null&&(!r.launch||!integer(r.process?.pid)||!r.process.pid||!integer(r.process.sessionId)||r.process.sessionId===0||![r.process.creationKey,r.process.commandLine,r.process.executable,r.process.ownerId].every(nonempty)))bad();
   if(r.operation!==null&&(!r.launch||!uuid(r.operation?.id)||r.operation.targetGeneration!==r.launch.generation||!['stop','restart'].includes(r.operation.kind)||r.operation.phase!=='stopping'||r.desired!=='stopped'))bad();
   }
@@ -52,13 +61,13 @@ async function ensureDir(path,recursive=false){
   const info=await lstat(path);
   if(!info.isDirectory()||info.isSymbolicLink())throw Error(`Unsafe Hub directory: ${path}`);
 }
-export async function openState(paths,port,{ now=Date.now, preparePrivate }={}) {
+export async function openState(paths,port,{ now=Date.now, preparePrivate, factoryFresh=false }={}) {
   if(!isPort(port))throw Error('Invalid Hub port');
   await ensureDir(paths.home,true);
   await ensureDir(paths.root);
   await preparePrivate?.(paths.root);
   for(const dir of paths.directories.slice(1))await ensureDir(dir);
-  const initial=()=>({schemaVersion:1,profile:paths.profile,revision:0,homeId:randomUUID(),hubPort:port,instances:{[paths.profile]:emptyInstance(now)}});
+  const initial=()=>factoryFresh?{schemaVersion:2,profile:PROFILE,revision:0,homeId:randomUUID(),hubPort:port,escapeProfile:PROFILE,defaultWorkProfile:null,topology:{phase:'fresh'},workspaceRules:[],profiles:{},instances:{[PROFILE]:newInstance({autoStart:true,publicPort:3080,now})}}:{schemaVersion:1,profile:paths.profile,revision:0,homeId:randomUUID(),hubPort:port,instances:{[paths.profile]:emptyInstance(now)}};
   const read=async()=>{
     try{const info=await lstat(paths.state);if(!info.isFile()||info.isSymbolicLink())throw Error('Unsafe Hub state file');}
     catch(e){if(e.code==='ENOENT')return null;throw e;}

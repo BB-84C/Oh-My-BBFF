@@ -59,14 +59,17 @@ export async function listenPublic(server,requested,excluded=[]){
   }
   throw Error('No nonreserved public port available');
 }
-export function makePairHandler(devices){
+export function makePairHandler(devices,{returnProfile}={}){
   const budgets=new Map();
   async function pair(req,res,route,u){
     const session=safeSession(u.searchParams.get('bbff_session'));
+    const profile=returnProfile?.(u.searchParams.get('returnProfile'));
+    const formAction=profile?`${pairPath}?${new URLSearchParams({returnProfile:profile,...(session?{bbff_session:session}:{})})}`:withSession(pairPath,u);
+    const after=profile?`/?${new URLSearchParams({returnProfile:profile})}#unit-${encodeURIComponent(profile)}`:rootPath(session);
     // A no-referrer policy would turn the native HTML form's POST Origin into null.
     // This route never carries the pairing code in the URL.
     const form=async(status,error='')=>send(res,status,(await webFile('device-pair.html'))
-      .replace('{{PAIR_ACTION}}',()=>escape(withSession(pairPath,u))).replace('{{ERROR}}',()=>escape(error)),{...htmlHeaders,'Referrer-Policy':'same-origin'});
+      .replace('{{PAIR_ACTION}}',()=>escape(formAction)).replace('{{ERROR}}',()=>escape(error)),{...htmlHeaders,'Referrer-Policy':'same-origin'});
     if(req.method==='GET')return form(200);
     const failure=(status,plain,html)=>wantsHtml(req)?form(status,html):send(res,status,plain);
     if(req.method!=='POST')return send(res,405,'Method not allowed.');
@@ -80,7 +83,7 @@ export function makePairHandler(devices){
     const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>1024){send(res,413,'Invalid form.');return;}chunks.push(c);}
     const code=new URLSearchParams(Buffer.concat(chunks).toString('utf8')).getAll('code');
     const grant=code.length===1?await devices.pair(code[0]):null;
-    return grant?redirect(res,rootPath(session),{'Set-Cookie':devices.cookie(grant.sid,route.scheme==='https')})
+    return grant?redirect(res,after,{'Set-Cookie':devices.cookie(grant.sid,route.scheme==='https')})
       :failure(401,'Invalid or expired pairing code.','That code is wrong or has expired. Get a new one on the computer that runs the Hub.');
   }
   return pair;
@@ -110,9 +113,18 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
   const server=http.createServer({requestTimeout:30000,headersTimeout:10000,maxHeaderSize:16384},(req,res)=>void (async()=>{
     const route=endpoint(req), u=pathOf(req);if(!u)return send(res,400,'Invalid request target.');
     if(!allowed(req,route))return send(res,403,'Invalid Host or Origin.');
-    if(u.pathname===pairPath)return pair(req,res,route,u);
-    if(u.pathname===pairStylePath&&req.method==='GET')return sendPairStyle(res);
+    if(!route.entryUrl&&u.pathname===pairPath)return pair(req,res,route,u);
+    if(!route.entryUrl&&u.pathname===pairStylePath&&req.method==='GET')return sendPairStyle(res);
     const device=await authorized(req,route);
+    if(route.entryUrl&&!device){
+      if(req.method==='GET'&&wantsHtml(req)&&!u.pathname.startsWith('/api/')&&(!u.pathname.startsWith('/_bbff/')||u.pathname===pairPath)){
+        const entry=new URL(route.local?'/':pairPath,route.entryUrl);
+        entry.searchParams.set('returnProfile',route.profile);
+        if(route.local)entry.hash=`unit-${encodeURIComponent(route.profile)}`;
+        return redirect(res,entry.href,{Vary:'Accept'});
+      }
+      return send(res,401,'Sign in at the Hub first.',{Vary:'Accept'});
+    }
     if(!device){
       if(req.method==='GET'&&wantsHtml(req)&&!u.pathname.startsWith('/api/')&&!u.pathname.startsWith('/_bbff/')){
         if(route.local)return send(res,401,(await webFile('gate-local.html')).replace('{{HUB_URL}}',()=>escape(route.hubUrl)),{...htmlHeaders,Vary:'Accept'});
@@ -122,6 +134,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       return send(res,401,route.local?'Open DSH from the local Hub.':'Pair this device first.',{Vary:'Accept'});
     }
     if(!track(req,device))return res.destroy();
+    req.socket.bbffAuthority=route.authority;
     const keep=devices.renew?.(req.headers.cookie,route.scheme==='https');
     if(keep)res.setHeader('Set-Cookie',keep);
     const up=await target();
@@ -169,6 +182,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
     if(!u||u.pathname.startsWith('/_bbff/')||!allowed(req,route,true)||req.headers.upgrade?.toLowerCase()!=='websocket')return reject(403,'Forbidden');
     const device=await authorized(req,route);if(!device)return reject(401,'Unauthorized');
     if(!track(req,device))return socket.destroy();
+    socket.bbffAuthority=route.authority;
     const up=await target();if(!up)return reject(503,'Unavailable');
     if(!track(req,device,up.generation))return socket.destroy();
     const out=http.request({hostname:loopback,port:up.port,path:req.url,method:'GET',headers:headersOf(req.headers,{upgrade:true,request:true,cookieName:devices.cookieName})});
@@ -179,5 +193,5 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
     });
     out.on('response',reply=>{reply.resume();reject(reply.statusCode,'Upgrade rejected');});out.on('error',()=>socket.destroy());socket.once('close',()=>out.destroy());out.end();
   })().catch(()=>socket.destroy()));
-  return {server,dropOld(generation){for(const s of sockets)if(s.bbffGeneration&&s.bbffGeneration!==generation)s.destroy();},async close(){release();for(const socket of sockets)socket.destroy();if(server.listening)await new Promise(resolve=>server.close(resolve));}};
+  return {server,dropAuthority(authority){for(const s of sockets)if(s.bbffAuthority===authority)s.destroy();},dropOld(generation){for(const s of sockets)if(s.bbffGeneration&&s.bbffGeneration!==generation)s.destroy();},async close(){release();for(const socket of sockets)socket.destroy();if(server.listening)await new Promise(resolve=>server.close(resolve));}};
 }

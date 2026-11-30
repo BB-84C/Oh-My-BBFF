@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFile,realpath,lstat,unlink} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
@@ -8,7 +8,10 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import manifest from '../package.json' with {type:'json'};
 import {PROFILE,HUB_PORT,hubPaths,isHubProfile,resolveDshHome} from './hub-paths.js';
-import {isPort} from './state.mjs';
+import {DREAMING_PROFILE,isPort,isV2,managedRows,newInstance,runtimeStamp,validateState} from './state.mjs';
+import {nativeProfileRunner} from './profiles.mjs';
+import {armPartition,openPartitionV2,partitionFence} from './partition-launch.mjs';
+import {applyMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {readServiceReceipt,lastServiceError} from './service.mjs';
 import {openAuth} from './auth.mjs';
@@ -22,19 +25,22 @@ import {pairPath} from './remote/gate.mjs';
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
 const namedTask=home=>'Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
-const allowed=new Set(['profile','hubPort','gatePort','heapMiB','overlayFiles','tailscale','setupTimeoutSeconds']);
+const allowed=new Set(['profile','hubPort','instancePort','gatePort','heapMiB','overlayFiles','tailscale','setupTimeoutSeconds']);
 export const managementPath=home=>join(home,'profiles','bbff-hub','hub-registration.json');
 export function validateHubConfig(raw={},home,override){
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!allowed.has(key)))throw Error('Invalid Hub configuration: unknown field');
-  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,gatePort:raw.gatePort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),setupTimeoutSeconds:raw.setupTimeoutSeconds??90,overlayFiles:raw.overlayFiles??[],...(raw.tailscale===undefined?{}:{tailscale:raw.tailscale})};
-  if(!isHubProfile(config.profile)||!isPort(config.hubPort)||!(config.gatePort==='auto'||isPort(config.gatePort))||config.hubPort===3080||config.hubPort===config.gatePort)throw Error('Invalid Hub profile or port assignment');
+  if(raw.instancePort!==undefined&&raw.gatePort!==undefined&&raw.instancePort!==raw.gatePort)throw Error('Conflicting instance port settings');
+  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,instancePort:raw.instancePort??raw.gatePort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),setupTimeoutSeconds:raw.setupTimeoutSeconds??90,overlayFiles:raw.overlayFiles??[],...(raw.tailscale===undefined?{}:{tailscale:raw.tailscale})};
+  // In-process backward compatibility, never serialized into a new registration.
+  Object.defineProperty(config,'gatePort',{get:()=>config.instancePort});
+  if(!isHubProfile(config.profile)||!isPort(config.hubPort)||!(config.instancePort==='auto'||isPort(config.instancePort))||config.hubPort===3080||config.hubPort===config.instancePort)throw Error('Invalid Hub profile or port assignment');
   if(!Number.isInteger(config.setupTimeoutSeconds)||config.setupTimeoutSeconds<5||config.setupTimeoutSeconds>1800)throw Error('Invalid Hub setup timeout');
   if(config.heapMiB!==undefined&&(!Number.isInteger(config.heapMiB)||config.heapMiB<128))throw Error('Invalid Hub heap limit');
   if(!Array.isArray(config.overlayFiles)||config.overlayFiles.length>16||config.overlayFiles.some(p=>typeof p!=='string'||!p||/[\r\n\0]/.test(p)))throw Error('Invalid Hub overlay list');
   config.overlayFiles=config.overlayFiles.map(p=>resolve(home,p));
   if(config.tailscale){
     if(typeof config.tailscale!=='object'||Array.isArray(config.tailscale)||Object.keys(config.tailscale).some(k=>!['hostname','hubHttpsPort','webHttpsPort'].includes(k)))throw Error('Invalid Tailscale settings');
-    tailscalePlan({...config.tailscale,hubPort:config.hubPort,webPort:config.gatePort==='auto'?(config.hubPort===1?2:1):config.gatePort});
+    tailscalePlan({...config.tailscale,hubPort:config.hubPort,webPort:config.instancePort==='auto'?(config.hubPort===1?2:1):config.instancePort});
   }
   return config;
 }
@@ -61,7 +67,7 @@ export function isSetupCarrier(identity,{entry,exe}){
 }
 export async function readManagement(home,path=managementPath(home)){
   const s=await json(path);if(!s)return null;
-  if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s))throw Error('Invalid Hub registration receipt');
+  if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s)||s.factoryFresh!==undefined&&typeof s.factoryFresh!=='boolean')throw Error('Invalid Hub registration receipt');
   return {...s,config:validateHubConfig(s.config,home)};
 }
 export function nativeService(s){
@@ -79,8 +85,9 @@ function client(reg,request=fetch){
    return request(origin+path,{method,redirect:'manual',signal:AbortSignal.timeout(6000),headers:{Origin:origin,Cookie:await cookie(),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
  }
  return {
-   async status(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===p.profile);if(!row)throw Error('Managed profile does not match running Hub');return {...row,...(data.version?{hubVersion:data.version}:{})};},
-   async action(action){const r=await call('/api/v1/instances/'+encodeURIComponent(p.profile)+'/actions',{method:'POST',body:{action}});if(![200,202].includes(r.status))throw Error(`Hub refused ${action} (${r.status})`);},
+   async instances(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');return await r.json();},
+    async status(profile=p.profile){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===profile);if(!row)throw Error('Managed profile does not match running Hub');return {...row,...(data.version?{hubVersion:data.version}:{})};},
+   async action(action,profile=p.profile){const r=await call('/api/v1/instances/'+encodeURIComponent(profile)+'/actions',{method:'POST',body:{action}});if(![200,202].includes(r.status))throw Error(`Hub refused ${action} (${r.status})`);},
 
    async open(){const a=await openAuth(paths,authority,{initialize:false});return `${origin}/?token=${await a.mint()}`;}
  };
@@ -116,6 +123,15 @@ export async function stopOfflineGeneration(ops,adapter,row){
  }
  throw Error(`Saved DSH generation cannot be stopped safely${row.process?.pid?` (saved PID ${row.process.pid})`:''}. ${waitWarning}`);
 }
+async function confirmedProcesses(s,home,adapter){
+  const found=[];
+  for(const [name,row] of managedRows(s))if(row.launch&&row.process){
+    const ops=createLaunchOps({paths:hubPaths(home,name),adapter});
+    const live=await ops.reconcile(row);
+    if(live.state==='owned'&&sameIdentity(live.identity,row.process))found.push(live.identity);
+  }
+  return found;
+}
 async function currentProcesses(home,adapter,profile){
  const record=await readServiceReceipt(home).catch(()=>null), row=(await readSettings(home).catch(()=>null))?.instances?.[profile];
  const items=[];
@@ -132,6 +148,62 @@ export async function refuseForeignDsh(adapter,known){
  if(unseen.length)console.warn('Could not inspect these Node/DSH command lines: '+unseen.join(', ')+'.');
  if(foreign.length)throw Object.assign(Error(`Stop DSH first. Other possible DSH processes: ${foreign.map(p=>p.pid).filter(Number.isInteger).join(', ')||'unknown'}. Nothing was stopped.`),{code:'DSH_ALREADY_RUNNING'});
 }
+// Keep the exact Windows inventory, not the subset saved in Hub state.
+// An uninspectable process is uncertainty, not permission to move a writer's files.
+export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
+  const allowed=carrier&&native&&isSetupCarrier(carrier,native)?carrier:null;
+  return async()=>{
+    if(!adapter.supported)throw Error('Offline cutover requires a supported process inventory');
+    const sample=await adapter.inventory();
+    if(!sample.sessionId||!Array.isArray(sample.processes))throw Error('Offline cutover process inventory is incomplete');
+    const foreign=sample.processes.filter(row=>!allowed||!sameIdentity(row,allowed));
+    const uncertain=(sample.uninspectablePids??[]).map(pid=>({pid,unverified:true}));
+    const hub=await adapter.listener(hubPort);
+    return [...foreign,...uncertain,...(hub!==null?[{pid:hub,hubListener:true}]:[])];
+  };
+}
+
+/** Consumes two explicitly approved offline digests. There is no automatic
+ * upgrade or destructive public CLI path to this function. */
+export async function applyHubCutover({home,hubPort=HUB_PORT,activation,profileState,instancePolicy={},profiles={},remote,native,inspectComposition},adapter=windowsAdapter()){
+  home=await realpath(home);
+  const inspectOffline=cutoverInspector(adapter,{hubPort});
+  await requireOffline(inspectOffline,home);
+  if(!/^[a-f0-9]{64}$/.test(activation?.id??'')||!/^[a-f0-9]{64}$/.test(profileState?.id??'')||typeof inspectComposition!=='function')throw Error('Exact offline activation, profile-state approvals and composition probe required');
+  const {ownership,memory}=activation;
+  const migration={home,ownership,memory,profileStateId:profileState.id,inspectOffline};
+  const relocation={home,sourceProfile:PROFILE,targetProfile:ownership.defaultProfile,entry:native.entry,inspectOffline};
+  // Resolve optional migration machinery before any state is moved.
+  const {applyProfileState}=await import('./profile-state.mjs');
+  await applyMigration(migration,activation.id);
+  await applyProfileState(relocation,profileState.id);
+  await armPartition({home,activationId:activation.id,inspectOffline,inspectComposition});
+  const proof=await openPartitionV2({home,activationId:activation.id});
+  const paths=hubPaths(home), migrationPaths=partitionPaths(home), committed=checkedApproval((await loadPartitionRecord(migrationPaths,migrationPaths.journal,{required:true})).approval);
+  if(committed.id!==proof.activationId||committed.ownership.defaultProfile!==ownership.defaultProfile)throw Error('Committed topology does not match the cutover');
+  return withFileLock(paths.state,async()=>{
+    await requireOffline(inspectOffline,home);
+    await vetPartitionPath(home,paths.state,{file:true});
+    const old=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+    if(old&&(old.hubPort!==hubPort||(old.profile??PROFILE)!==PROFILE))throw Error('Saved Hub binding differs from the approved cutover');
+    if(isV2(old)&&old.topology.phase==='partitioned'){
+      if(old.topology.activationId!==activation.id)throw Error('Another partition is active');
+      return old;
+    }
+    const names=[PROFILE,...proof.profiles.filter(p=>p.name!==DREAMING_PROFILE).map(p=>p.name)];
+    if(Object.keys(instancePolicy).some(k=>!names.includes(k))||Object.keys(profiles).some(k=>!names.includes(k)||k===PROFILE))throw Error('Unapproved profile settings');
+    const rows=names.map(name=>{const policy=instancePolicy[name]??{}, escape=name===PROFILE;
+      if(policy.autoStart!==undefined&&typeof policy.autoStart!=='boolean'||policy.publish!==undefined&&typeof policy.publish!=='boolean')throw Error('Invalid instance policy');
+      const r=newInstance({autoStart:policy.autoStart??(name===committed.ownership.defaultProfile),publicPort:escape?3080:policy.publicPort??null,httpsPort:policy.httpsPort??null});
+      r.publish.enabled=policy.publish===true;
+      return [name,r];
+    });
+    const state=validateState({schemaVersion:2,revision:(old?.revision??0)+1,homeId:old?.homeId??randomUUID(),hubPort,profile:PROFILE,escapeProfile:PROFILE,defaultWorkProfile:committed.ownership.defaultProfile,topology:{phase:'partitioned',activationId:proof.activationId},workspaceRules:committed.ownership.workspaceRules,profiles,instances:Object.fromEntries(rows),...(remote?{remote}:{})});
+    await writeFileAtomic(paths.state,JSON.stringify(state,null,2)+'\n');
+    return state;
+  });
+}
+
 export async function managedCommand(command,options={},deps={}){
   const adapter=deps.adapter??windowsAdapter();if(!adapter.supported)throw Error('Hub lifecycle installation is currently supported on Windows only');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
@@ -142,7 +214,8 @@ export async function managedCommand(command,options={},deps={}){
     if(!(await serviceFor(saved)('status')).runtime?.running)throw Error('The Hub is not running. Check dsh bbff-hub status.');
     const {config}=saved, state=await readSettings(home), publicPort=state.instances[config.profile]?.publicPort;
     if(state.hubPort!==config.hubPort||!publicPort)throw Error('The Hub gate is not configured.');
-    const pairingUrl=config.tailscale?`https://${tailscalePlan({...config.tailscale,hubPort:config.hubPort,webPort:publicPort}).hub.authority}${pairPath}`:null;
+    const remotePort=state.remote?.hubHttpsPort??config.tailscale?.hubHttpsPort;
+    const pairingUrl=config.tailscale&&remotePort?`https://${config.tailscale.hostname}${remotePort===443?'':`:${remotePort}`}${pairPath}`:null;
     const {code,expiresAt}=await (await openDevices(hubPaths(home,config.profile))).issue({name:options.name,access:'operator'});
     return {code,expiresAt,pairingUrl};
   });
@@ -170,13 +243,18 @@ export async function managedCommand(command,options={},deps={}){
     const config=validateHubConfig(await json(join(home,'hub.config.json'))??{},home,options.profile), caller=await adapter.inspect(process.pid);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
     await refuseForeignDsh(adapter,[caller]);
-    for(const port of [config.hubPort,...(config.gatePort==='auto'?[]:[config.gatePort])])if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
+    for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
     const native=await (deps.dshInvocation??dshInvocation)();
     // Verify the DSH loader accepts this profile and declared overlays before starting any service.
     try{await (deps.compose??compose)(native,home,config);}
     catch(e){throw Error('DSH profile or overlay could not be composed. No service was installed.',{cause:e});}
     await refuseForeignDsh(adapter,[caller]);
-    saved={...native,home,taskName:namedTask(home),carrier:caller,config};
+    const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+    const fence=await partitionFence({home});
+    if(fence.phase==='pending'||fence.phase==='armed'&&(!isV2(prior)||prior.topology.activationId!==fence.activationId))throw Error('Finish offline partition recovery before setup. No service was installed.');
+    const factoryFresh=!prior&&config.profile===PROFILE&&config.instancePort===3080&&!config.overlayFiles.length&&config.heapMiB===undefined;
+    if(factoryFresh)await (deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}))(['profiles','stock',PROFILE]);
+    saved={...native,home,taskName:namedTask(home),carrier:caller,config,factoryFresh};
     await writeFileAtomic(path,JSON.stringify(saved)+'\n');
     const service=serviceFor(saved), web=useClient(saved);
     let interrupted=false;const signal=()=>{
@@ -194,7 +272,18 @@ export async function managedCommand(command,options={},deps={}){
       const started=await service('start');
       const id=(await readServiceReceipt(home))?.id;
       if(!started?.running||started.pid!==id?.pid||started.creationKey!==id.creationKey||!sameIdentity(await adapter.inspect(id.pid),id))throw Error('Hub task does not own its listener');
-      await refuseForeignDsh(adapter,[caller,id]);
+      const v2Boot=factoryFresh||isV2(prior);
+      const bootState=v2Boot?await readSettings(home):null;
+      await refuseForeignDsh(adapter,[caller,id,...(v2Boot?await confirmedProcesses(bootState,home,adapter):[])]);
+      if(v2Boot){
+        const v=await web.status();
+        if(bootState.instances[config.profile].autoStart){
+          const attest=async()=>{const r=(await readSettings(home)).instances[config.profile];return !!r.launch&&(await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(r)).state==='owned';};
+          const ready=await waitForSetup({web,config,attest,interrupted:()=>interrupted});
+          return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready};
+        }
+        return {profile:v.profile,url:await web.open(),alreadyInstalled:false};
+      }
       const inert=await web.status();if(inert.status!=='STOPPED'||inert.pid!==null||inert.desired!=='stopped')throw Error('Hub is not inert before profile Start');
       if(interrupted)return {profile:config.profile,url:await web.open(),startNotSent:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
       await web.action('start');
@@ -212,20 +301,20 @@ async function restartHub(saved,service,adapter,web,task){
   const {home,config}=saved, {profile,hubPort}=config;
   // The status call attested the registered task and old listener.
   if(!task.installed)throw Error('The owned Hub task is missing. No restart was attempted.');
-  const ops=createLaunchOps({paths:hubPaths(home,profile),adapter});
   const readRow=async()=>{
     const state=await readSettings(home);
     if(state.hubPort!==hubPort||(state.profile??PROFILE)!==profile)throw Error('Saved Hub binding does not match its task');
-    const row=state.instances[profile];
-    if(row.operation||!(row.desired==='stopped'&&!row.launch||row.desired==='running'&&row.launch&&row.process))throw Error('Managed DSH is changing state. Wait for it to settle before restarting the Hub.');
-    return row;
+    for(const [,row] of managedRows(state))if(row.operation||!(row.desired==='stopped'&&!row.launch||row.desired==='running'&&row.launch&&row.process))throw Error('Managed DSH is changing state. Wait for it to settle before restarting the Hub.');
+    return state;
   };
-  const before=await readRow();
-  const attest=async(row)=>{
-    if(row.desired!==before.desired||row.launch?.generation!==before.launch?.generation||row.backendPort!==before.backendPort)throw Error('The saved DSH generation changed during the Hub restart');
-    if(!before.process)return;
-    const found=await ops.reconcile(row);
-    if(found.state!=='owned'||!sameIdentity(found.identity,before.process)||await adapter.listener(row.backendPort)!==before.process.pid)throw Error('The saved DSH generation and its listener could not be verified by identity');
+  const before=await readRow(), primary=before.instances[profile];
+  const attest=async(state)=>{
+    if(runtimeStamp(before)!==runtimeStamp(state))throw Error('The saved DSH generation changed during the Hub restart');
+    for(const [name,row] of managedRows(state)){
+      if(!row.process)continue;
+      const ops=createLaunchOps({paths:hubPaths(home,name),adapter}), found=await ops.reconcile(row);
+      if(found.state!=='owned'||!sameIdentity(found.identity,row.process)||await adapter.listener(row.backendPort)!==row.process.pid)throw Error(`The saved DSH generation and its listener could not be verified by identity (${name})`);
+    }
   };
   await attest(before);
   try{
@@ -234,14 +323,15 @@ async function restartHub(saved,service,adapter,web,task){
     const stopped=await service('stop');
     if(stopped.running!==false||await adapter.listener(hubPort)!==null)throw Error('The old Hub did not drain');
     await attest(await readRow());
+    if(isV2(before))await writeFileAtomic(join(hubPaths(home,profile).run,'adopt-only.json'),JSON.stringify({stamp:runtimeStamp(before)})+'\n');
     const started=await service('start');
     if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey||await adapter.listener(hubPort)!==started.pid)throw Error('The new Hub listener could not be verified');
     const result=await wait('Timed out waiting for the new Hub to adopt DSH',async()=>{
       const view=await web.status();
       if(view.hubVersion!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);
-      if(view.pid!==(before.process?.pid??null)||view.desired!==before.desired)throw Error('The new Hub did not retain the saved DSH generation');
+      if(view.pid!==(primary.process?.pid??null)||view.desired!==primary.desired)throw Error('The new Hub did not retain the saved DSH generation');
       if(!view.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(view.status))throw Error('The new Hub could not adopt DSH: '+view.status);
-      return !view.verificationPending&&view.status===(before.process?'READY':'STOPPED')?view:null;
+      return !view.verificationPending&&view.status===(primary.process?'READY':'STOPPED')?view:null;
     },config.setupTimeoutSeconds*1000);
     await attest(await readRow());
     return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid};
@@ -258,14 +348,15 @@ async function removeManaged(saved,service,adapter,web){
   if(disabled?.enabled!==false)throw Error('Hub task disable could not be verified');
   const paths=hubPaths(saved.home,saved.config.profile);
   const live=await service('status');
+  const read=()=>readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+  const prior=await read();
   if(live.runtime?.running){
-    const v=await web.status();
-    if(v.status!=='STOPPED'||v.desired!=='stopped'||v.pid!==null){await web.action('stop');await wait('Managed DSH did not stop',async()=>{const r=await web.status();if(r.status==='CONFLICT')throw Error(`Managed DSH identity conflict. ${waitWarning}`);return r.status==='STOPPED'&&r.pid===null&&r.desired==='stopped';});}
-  }else{
-    const old=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
-    const row=old?.instances?.[saved.config.profile];
-    if(row?.launch)await stopOfflineGeneration(createLaunchOps({paths,adapter}),adapter,row);
-  }
+    const profiles=isV2(prior)?Object.keys(prior.instances):[saved.config.profile];
+    for(const profile of profiles){
+      const v=await web.status(profile);
+      if(v.status!=='STOPPED'||v.desired!=='stopped'||v.pid!==null){await web.action('stop',profile);await wait('Managed DSH did not stop',async()=>{const r=await web.status(profile);if(r.status==='CONFLICT')throw Error(`Managed DSH identity conflict. ${waitWarning}`);return r.status==='STOPPED'&&r.pid===null&&r.desired==='stopped';});}
+    }
+  }else for(const [name,row] of managedRows(prior))if(row?.launch)await stopOfflineGeneration(createLaunchOps({paths:hubPaths(saved.home,name),adapter}),adapter,row);
   const off=await service('uninstall');
   if(off.installed!==false||await adapter.listener(saved.config.hubPort)!==null)throw Error('Hub task or listener did not disappear');
   // An already-dispatched trigger can leave a newer child before the Hub
@@ -273,8 +364,15 @@ async function removeManaged(saved,service,adapter,web){
   const state=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
   if(!state)return;
   if(state.hubPort!==saved.config.hubPort||(state.profile??PROFILE)!==saved.config.profile)throw Error('Saved Hub binding changed during uninstall; preserving the runtime state');
-  const final=state.instances[saved.config.profile];
-  if(final.launch)await stopOfflineGeneration(createLaunchOps({paths,adapter}),adapter,final);
-  // Retire only the verified Hub binding. Keep user settings, sessions, auth and history.
-  await unlink(paths.state);
+  for(const [name,final] of managedRows(state))if(final.launch)await stopOfflineGeneration(createLaunchOps({paths:hubPaths(saved.home,name),adapter}),adapter,final);
+  if(isV2(state)){
+    // Retire runtime generations without losing the committed topology and
+    // the owner’s row policies. Setup can reattach these same addresses later.
+    await withFileLock(paths.state,async()=>{
+      const latest=await read();if(!isV2(latest)||runtimeStamp(latest)!==runtimeStamp(state))throw Error('Hub state changed after drain; preserving it');
+      for(const [,r] of managedRows(latest)){r.launch=null;r.process=null;r.operation=null;r.desired='stopped';r.lastFailure=null;r.retry={consecutiveFailures:0,nextAttemptAtUtc:null,latched:false};}
+      ++latest.revision;
+      await writeFileAtomic(paths.state,JSON.stringify(latest,null,2)+'\n');
+    });
+  }else await unlink(paths.state);
 }

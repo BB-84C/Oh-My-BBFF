@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
+import {lstat,readFile,unlink} from 'node:fs/promises';
 import {writeFileAtomic} from '../atomic.mjs';
 
 const exec=promisify(execFile);
@@ -77,6 +78,187 @@ export function tailscaleControl(plan,{snapshotDir,run=cli,now=Date.now}={}){
         return cached=sample(raw);
       }catch(e){cached=undefined;throw e.code?.startsWith('REMOTE_')||['STALE_REMOTE_PLAN','BAD_REQUEST'].includes(e.code)?e:error('REMOTE_CHANGE_FAILED');}
       finally{changing=false;}
+    }
+  };
+}
+
+const routeFields=raw=>({TCP:raw.TCP??{},Web:raw.Web??{},AllowFunnel:raw.AllowFunnel??{}});
+const authority=(hostname,port)=>hostname+(port===443?'':`:${port}`);
+const url=(hostname,port)=>`https://${authority(hostname,port)}/`;
+const pathMatches=(raw,hostname,p)=>Object.keys(raw.Web??{}).filter(k=>k.endsWith(`:${p}`));
+function occupiedPort(raw,p){return raw.TCP?.[p]!==undefined||Object.keys(raw.Web??{}).some(k=>k.endsWith(`:${p}`))||Object.entries(raw.AllowFunnel??{}).some(([k,v])=>k.endsWith(`:${p}`)&&v);}
+function matchesPort(raw,hostname,p,target){
+  const key=`${hostname}:${p}`, hosts=pathMatches(raw,hostname,p);
+  return !Object.entries(raw.AllowFunnel??{}).some(([k,v])=>k.endsWith(`:${p}`)&&v)&&hosts.length===1&&hosts[0]===key&&exact(raw.TCP?.[p]??null,{HTTPS:true})&&exact(raw.Web[key],{Handlers:{'/':{Proxy:target}}});
+}
+function patchPort(raw,hostname,p,target){
+  const next=structuredClone(routeFields(raw)), key=`${hostname}:${p}`;
+  if(target){next.TCP[p]={HTTPS:true};next.Web[key]={Handlers:{'/':{Proxy:target}}};}
+  else{delete next.TCP[p];delete next.Web[key];}
+  return next;
+}
+const remoteError=(code,status=409,details)=>Object.assign(Error(code),{code,status,details});
+const knownRemote=e=>e?.status&&e?.code;
+
+/** Exact v2 Serve transaction. The journal names only Hub-validated old/new
+ * rows; absent/owned exact rules are the only ports eligible for mutation. */
+export function multiTailscaleControl({hostname,snapshotDir,run=cli,getPolicy,settingsSave,portRules,checkPublish=async()=>{},onMove=()=>{},now=Date.now}){
+  const journal=join(snapshotDir,'tailscale-transaction.json'), plans=new Map();
+  let cached=null, inflight=null, changing=false, fenced=false;
+  const enabled=row=>row.enabled&&row.target;
+  const publicRow=row=>({role:row.role,...(row.profile?{profile:row.profile}:{})});
+  const publicId=r=>r.role==='hub'?'hub':r.profile;
+  const revision=p=>fingerprint(p);
+  async function read(){
+    let raw;
+    try{const text=await run(['serve','status','--json']);raw=text.trim()?JSON.parse(text):{};}catch{throw remoteError('REMOTE_UNAVAILABLE',503);}
+    if(!object(raw)||Object.keys(raw).some(k=>!['TCP','Web','AllowFunnel','Foreground','Services','ETag'].includes(k))||Object.keys(raw).some(k=>!['ETag'].includes(k)&&!object(raw[k])))throw remoteError('REMOTE_UNAVAILABLE',503);
+    if(['Foreground','Services'].some(k=>raw[k]&&Object.keys(raw[k]).length))throw remoteError('REMOTE_CONFLICT');
+    return raw;
+  }
+  const format=(raw,viewer,policy=getPolicy())=>{
+    let collision=false;
+    const mappings=policy.filter(r=>r.role==='hub'||r.enabled).map(r=>{
+      const applied=!!enabled(r)&&!!raw&&matchesPort(raw,hostname,r.port,r.target);
+      if(raw&&occupiedPort(raw,r.port)&&!applied)collision=true;
+      return {...publicRow(r),url:url(hostname,r.port),port:r.port,applied,can:{changePort:!!viewer?.local&&!!raw&&!fenced}};
+    });
+    const applied=mappings.filter(x=>x.applied).length;
+    return {configured:true,hostname,mappings,portRules:portRules(),settingsRevision:revision(policy),revision:raw?fingerprint(routeFields(raw)):null,checkedAt:now(),state:fenced?'conflict':!raw?'unavailable':collision?'conflict':applied===mappings.length?'on':applied?'partial':'off',lastError:fenced?'An interrupted Serve change needs reconciliation.':null,canApply:!!viewer?.local&&!!raw&&!collision&&!fenced&&applied!==mappings.length,canRemove:!!viewer?.local&&!!raw&&!collision&&!fenced&&applied>0};
+  };
+  async function fresh(){
+    if(fenced)throw remoteError('REMOTE_RECOVERY_REQUIRED');
+    return read();
+  }
+  function status(viewer){
+    if(fenced||changing)return format(null,viewer);
+    if(cached&&now()-cached.time<3000)return format(cached.raw,viewer);
+    inflight??=read().then(raw=>cached={raw,time:now()}).catch(()=>null).finally(()=>{inflight=null;});
+    return inflight.then(x=>format(x?.raw??null,viewer));
+  }
+  function route(role,key){
+    if(fenced||changing||!cached||now()-cached.time>10_000)return null;
+    const found=getPolicy().find(r=>r.role===role&&(role==='hub'||r.profile===key));
+    return found&&enabled(found)&&matchesPort(cached.raw,hostname,found.port,found.target)?{authority:authority(hostname,found.port),scheme:'https',origin:url(hostname,found.port).slice(0,-1)}:null;
+  }
+  const backend=async()=>{
+    let result;try{result=JSON.parse(await run(['status','--json']));}catch{throw remoteError('REMOTE_UNAVAILABLE',503);}
+    if(result?.BackendState!=='Running')throw remoteError('REMOTE_UNAVAILABLE',503);
+    if(result.Self?.DNSName?.replace(/\.$/,'')!==hostname)throw remoteError('REMOTE_CONFLICT');
+  };
+  function transitions(raw,before,after,repair){
+    const a=new Map(before.filter(r=>r.port!==null).map(r=>[r.port,r])), b=new Map(after.filter(r=>r.port!==null).map(r=>[r.port,r]));
+    const touched=[...new Set([...a.keys(),...b.keys()])].filter(p=>{
+      const x=a.get(p), y=b.get(p);return x?.target!==y?.target||x?.enabled!==y?.enabled||x?.role!==y?.role||x?.profile!==y?.profile||repair?.has(publicId(y??x));
+    });
+    const retire=[], activate=[];
+    for(const p of touched){
+      const old=a.get(p), next=b.get(p), oldApplied=old&&enabled(old)&&matchesPort(raw,hostname,p,old.target);
+      if(occupiedPort(raw,p)&&!oldApplied)throw remoteError('REMOTE_CONFLICT');
+      if(oldApplied&&(!next||!enabled(next)||old.target!==next.target))retire.push({port:p,target:null,prior:old.target});
+      if(next&&enabled(next)&&(!oldApplied||old.target!==next.target))activate.push({port:p,target:next.target,prior:null});
+    }
+    return [...retire,...activate];
+  }
+  function remember(raw,before,after,requester,fields,kind,target,repair){
+    const planId=randomUUID(), expiresAt=now()+120_000;
+    for(const [id,p] of plans)if(p.expiresAt<=now())plans.delete(id);
+    if(plans.size>=128)throw remoteError('ACTION_PENDING');
+    transitions(raw,before,after,repair);
+    plans.set(planId,{planId,expiresAt,raw:routeFields(raw),before,after,requester,kind,target,repair});return {planId,expiresAt,...fields};
+  }
+  function nextPort(policy,raw){
+    const rules=portRules(), used=new Set([...rules.reserved,...policy.map(r=>r.port)]);
+    for(let p=Math.max(rules.min,8443);p<=rules.max;p++)if(!used.has(p)&&!occupiedPort(raw,p))return p;
+    throw remoteError('REMOTE_UNAVAILABLE',503);
+  }
+  async function previewPublish(key,{enabled:want,expectedRevision},viewer){
+    const before=getPolicy(), old=before.find(r=>r.role==='web'&&r.profile===key);
+    if(!old)throw remoteError('NOT_FOUND',404);
+    if(old.settingsRevision!==expectedRevision)throw remoteError('STALE_REVISION');
+    if(want&&!old.target)throw remoteError('PORT_CONFLICT');
+    if(want)await checkPublish(key);
+    const raw=await fresh(), hub=before[0];
+    if(want&&(!hub.enabled||!matchesPort(raw,hostname,hub.port,hub.target)))throw remoteError('REMOTE_UNAVAILABLE',503);
+    const port=want?(old.port??nextPort(before,raw)):old.port;
+    const after=before.map(r=>r===old?{...r,port,requested:want,enabled:want&&hub.enabled,settingsRevision:r.requested===want&&r.port===port?r.settingsRevision:randomUUID()}:r);
+    const current=old.port&&enabled(old)&&matchesPort(raw,hostname,old.port,old.target)?{url:url(hostname,old.port)}:null;
+    return remember(raw,before,after,viewer.session,{profile:key,enabled:want,current,proposed:want?{url:url(hostname,port)}:null,willDisconnect:!!current&&!want},'publish',key,want?new Set([key]):null);
+  }
+  async function previewMove({target,port,swap,expectedRevision},viewer){
+    const rules=portRules();if(!Number.isInteger(port)||port<rules.min||port>rules.max||rules.reserved.includes(port))throw remoteError('INVALID_PORT',400);
+    const before=getPolicy();if(revision(before)!==expectedRevision)throw remoteError('STALE_REVISION');
+    const first=before.find(r=>publicId(r)===target&&(r.role==='hub'||r.enabled));if(!first)throw remoteError('NOT_FOUND',404);
+    const other=before.find(r=>r!==first&&r.port===port);
+    if(other&&!swap)throw remoteError('PORT_ASSIGNED',409,{holder:publicRow(other)});
+    if(other&&other.role==='web'&&!other.enabled)throw remoteError('REMOTE_CONFLICT');
+    const raw=await fresh(), after=before.map(r=>{
+      const next=r===first?port:r===other?first.port:r.port;
+      return next===r.port?r:{...r,port:next,...(r.role==='web'?{settingsRevision:randomUUID()}:{})};
+    });
+    const changes=after.flatMap((r,i)=>r.port===before[i].port?[]:[{...publicRow(r),current:{url:url(hostname,before[i].port)},proposed:{url:url(hostname,r.port)},willDisconnect:!!enabled(before[i])&&matchesPort(raw,hostname,before[i].port,before[i].target)}]);
+    return remember(raw,before,after,viewer.session,{changes,willDisconnect:changes.some(r=>r.willDisconnect),hubMoves:changes.some(r=>r.role==='hub')},'change-https-port',target);
+  }
+  async function reconcileJournal(){
+    try{
+      const st=await lstat(journal);if(!st.isFile()||st.isSymbolicLink()||st.size>4**20){fenced=true;return;}
+      const v=JSON.parse(await readFile(journal,'utf8')), raw=routeFields(await read());
+      const current=revision(getPolicy());
+      // Fully attested commit or fully attested preimage is safe to close.
+      if(v.schema===1&&(exact(raw,v.before)&&current===v.beforePolicy||exact(raw,v.after)&&current===v.afterPolicy))await unlink(journal);
+      else fenced=true;
+    }catch(e){if(e.code!=='ENOENT')fenced=true;}
+  }
+  async function apply(plan){
+    if(changing)throw remoteError('ACTION_PENDING');
+    if(fenced)throw remoteError('REMOTE_RECOVERY_REQUIRED');
+    changing=true;cached=null;
+    try{
+      if(plan.expiresAt<=now()||revision(getPolicy())!==revision(plan.before))throw remoteError('STALE_PLAN');
+      const before=routeFields(await fresh());if(!exact(before,plan.raw))throw remoteError('STALE_PLAN');
+      const steps=transitions(before,plan.before,plan.after,plan.repair);
+      if(plan.after.some((r,i)=>r.role==='web'&&enabled(r)&&(!enabled(plan.before[i])||plan.before[i].port!==r.port)))for(const r of plan.after.filter((r,i)=>r.role==='web'&&enabled(r)&&(!enabled(plan.before[i])||plan.before[i].port!==r.port)))await checkPublish(r.profile);
+      await backend();
+      const final=steps.reduce((state,s)=>patchPort(state,hostname,s.port,s.target),before);
+      const expectedPolicy=plan.after;
+      await writeFileAtomic(join(snapshotDir,`tailscale-before-${now()}-${plan.planId}.json`),JSON.stringify(before,null,2)+'\n');
+      await writeFileAtomic(journal,JSON.stringify({schema:1,before,after:final,beforePolicy:revision(plan.before),afterPolicy:revision(expectedPolicy)})+'\n');
+      let current=before, committed=false;
+      const applied=[];
+      async function move(port,target){
+        if(!exact(routeFields(await read()),current))throw remoteError('STALE_PLAN');
+        const expected=patchPort(current,hostname,port,target);
+        try{await run(['serve','--bg',`--https=${port}`,target??'off']);}catch{
+          const observed=routeFields(await read());if(!exact(observed,expected))throw remoteError('REMOTE_CHANGE_FAILED',502);
+        }
+        if(!exact(routeFields(await read()),expected))throw remoteError('REMOTE_CHANGE_FAILED',502);
+        current=expected;
+      }
+      try{
+        for(const step of steps){await move(step.port,step.target);applied.push(step);}
+        await settingsSave(plan.before,plan.after);committed=true;
+        if(!exact(routeFields(await read()),final))throw remoteError('REMOTE_RECOVERY_REQUIRED');
+        await unlink(journal);
+        onMove(plan.before,plan.after);
+      }catch(e){
+        if(!committed){
+          try{for(const step of applied.reverse())await move(step.port,step.prior);if(!exact(routeFields(await read()),before))throw Error('Serve preimage lost');await unlink(journal);}
+          catch{fenced=true;throw remoteError('REMOTE_RECOVERY_REQUIRED');}
+        }else{fenced=true;throw remoteError('REMOTE_RECOVERY_REQUIRED');}
+        throw knownRemote(e)?e:remoteError('REMOTE_CHANGE_FAILED',502);
+      }
+      cached={raw:final,time:now()};return format(final,{local:true});
+    }finally{changing=false;}
+  }
+  return {status,route,reconcileJournal,previewPublish,previewMove,
+    prepare(planId,viewer,kind,target){const p=plans.get(planId);if(!p||p.expiresAt<=now()||p.requester!==viewer.session||p.kind!==kind||target!==undefined&&target!==p.target)throw remoteError('STALE_PLAN');
+      return async()=>{if(plans.get(planId)!==p)throw remoteError('STALE_PLAN');plans.delete(planId);return await apply(p);};},
+    async change({action,revision:expected}){
+      if(!['apply','remove'].includes(action)||typeof expected!=='string')throw remoteError('BAD_REQUEST',400);
+      const raw=await fresh();if(fingerprint(routeFields(raw))!==expected)throw remoteError('STALE_REMOTE_PLAN');
+      const before=getPolicy(), on=action==='apply';
+      const after=before.map(r=>({...r,enabled:on&&(r.role==='hub'||r.requested)}));
+      return await apply({expiresAt:now()+30_000,raw:routeFields(raw),before,after,planId:randomUUID(),repair:on?new Set(after.filter(r=>r.enabled).map(publicId)):null});
     }
   };
 }

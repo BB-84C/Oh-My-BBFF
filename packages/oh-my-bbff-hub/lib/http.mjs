@@ -25,7 +25,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
     try{
       const store=devices?.(), routes=remote?.();
       if(path===pairStylePath&&method==='GET')return await sendPairStyle(res);
-      if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store))(req,res,route,u);
+      if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store,{returnProfile:key=>multi()?.supervisors.has(key)?key:null}))(req,res,route,u);
       const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
       const device=paired?.id==='local-owner'?null:paired;
       if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
@@ -51,7 +51,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       const session=local?localValue:store.cookieValue(req.headers.cookie);
       if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
-      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status()});
+      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local})});
       if(method==='POST'&&path==='/api/v1/remote/tailscale'){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'BAD_REQUEST'});
@@ -59,7 +59,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==2)return send(res,400,{code:'BAD_REQUEST'});
         const control=tailscale?.();if(!control)return send(res,503,{code:'REMOTE_UNAVAILABLE'});
         try{return send(res,200,await control.change(input));}
-        catch(e){const status={BAD_REQUEST:400,STALE_REMOTE_PLAN:409,REMOTE_CONFLICT:409,REMOTE_UNAVAILABLE:503,REMOTE_CHANGE_FAILED:502}[e.code];if(status)return send(res,status,{code:e.code});throw e;}
+        catch(e){const status=e.status??{BAD_REQUEST:400,STALE_REMOTE_PLAN:409,REMOTE_CONFLICT:409,REMOTE_UNAVAILABLE:503,REMOTE_CHANGE_FAILED:502}[e.code];if(status)return send(res,status,{code:e.code});throw e;}
       }
       const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
       if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
