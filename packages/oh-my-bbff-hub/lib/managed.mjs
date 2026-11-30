@@ -16,6 +16,8 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {readSettings} from './hub.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {tailscalePlan} from './remote/transports.mjs';
+import {openDevices} from './remote/devices.mjs';
+import {pairPath} from './remote/gate.mjs';
 
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
@@ -79,7 +81,7 @@ function client(reg,request=fetch){
  return {
    async status(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===p.profile);if(!row)throw Error('Managed profile does not match running Hub');return {...row,...(data.version?{hubVersion:data.version}:{})};},
    async action(action){const r=await call('/api/v1/instances/'+encodeURIComponent(p.profile)+'/actions',{method:'POST',body:{action}});if(![200,202].includes(r.status))throw Error(`Hub refused ${action} (${r.status})`);},
-    async pair(name){const r=await call('/api/v1/devices/pairings',{method:'POST',body:{name}});if(r.status!==201)throw Error(`Hub could not issue a pair code (${r.status})`);const {code,expiresAt,pairingUrl}=await r.json();return {code,expiresAt,pairingUrl};},
+
    async open(){const a=await openAuth(paths,authority,{initialize:false});return `${origin}/?token=${await a.mint()}`;}
  };
 }
@@ -134,22 +136,24 @@ export async function managedCommand(command,options={},deps={}){
   const adapter=deps.adapter??windowsAdapter();if(!adapter.supported)throw Error('Hub lifecycle installation is currently supported on Windows only');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
   const useClient=s=>client(s,deps.request??fetch);
-  if(!['setup','uninstall','status','open','pair','remote','restart-hub'].includes(command))throw Error('Unknown Hub command');
-  if(command==='remote')return remoteCommand(await readManagement(home),options);
-  if(command==='status'||command==='open'||command==='pair'){
+  if(!['setup','uninstall','status','pair'].includes(command))throw Error('Unknown Hub command');
+  if(command==='pair')return withFileLock(path,async()=>{
+    const saved=await readManagement(home);if(!saved)throw Error('Run dsh bbff-hub setup first.');
+    if(!(await serviceFor(saved)('status')).runtime?.running)throw Error('The Hub is not running. Check dsh bbff-hub status.');
+    const {config}=saved, state=await readSettings(home), publicPort=state.instances[config.profile]?.publicPort;
+    if(state.hubPort!==config.hubPort||!publicPort)throw Error('The Hub gate is not configured.');
+    const pairingUrl=config.tailscale?`https://${tailscalePlan({...config.tailscale,hubPort:config.hubPort,webPort:publicPort}).hub.authority}${pairPath}`:null;
+    const {code,expiresAt}=await (await openDevices(hubPaths(home,config.profile))).issue({name:options.name,access:'operator'});
+    return {code,expiresAt,pairingUrl};
+  });
+  if(command==='status'){
     const saved=await readManagement(home);
-    if(!saved){if(command==='status'){const lastStartupError=await lastServiceError(home);return lastStartupError?{installed:false,lastStartupError}:{installed:false};}throw Error('Run dsh bbff-hub setup first.');}
+    if(!saved){const lastStartupError=await lastServiceError(home);return lastStartupError?{installed:false,lastStartupError}:{installed:false};}
     const service=await serviceFor(saved)('status');
-    if(command==='status')return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(service.runtime?.running?{instance:await useClient(saved).status()}: {})};
-    if(!service.runtime?.running)throw Error('Hub is not running; run dsh bbff-hub setup');
-    return command==='open'?useClient(saved).open():useClient(saved).pair(options.name);
+    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(service.runtime?.running?{instance:await useClient(saved).status()}: {})};
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);
-    if(command==='restart-hub'){
-      if(!saved)throw Error('Run dsh bbff-hub setup first.');
-      return restartHub(saved,serviceFor(saved),adapter,useClient(saved));
-    }
     if(command==='uninstall'){
       if(!saved)return {installed:false};
       try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved));await unlink(path);return {installed:false};}
@@ -157,12 +161,11 @@ export async function managedCommand(command,options={},deps={}){
     }
     if(saved){
       if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');
-      const live=await serviceFor(saved)('status');
-      if(live.runtime?.running){
-        const view=await useClient(saved).status();
-        if(view.status==='READY')return {profile:view.profile,url:await useClient(saved).open(),alreadyInstalled:true};
-      }
-      throw Error('Hub is already registered but not ready. Inspect status or uninstall before retrying setup.');
+      const service=serviceFor(saved), web=useClient(saved), live=await service('status');
+      const view=live.runtime?.running?await web.status():null;
+      if(view?.hubVersion===manifest.version)return {profile:view.profile,url:await web.open(),alreadyInstalled:true};
+      const upgrade=await restartHub(saved,service,adapter,web,live);
+      return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade};
     }
     const config=validateHubConfig(await json(join(home,'hub.config.json'))??{},home,options.profile), caller=await adapter.inspect(process.pid);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
@@ -205,9 +208,9 @@ export async function managedCommand(command,options={},deps={}){
     }finally{process.off('SIGINT',signal);}
   });
 }
-async function restartHub(saved,service,adapter,web){
+async function restartHub(saved,service,adapter,web,task){
   const {home,config}=saved, {profile,hubPort}=config;
-  const task=await service('status'); // attests the registered task and old listener; never creates or overwrites a task
+  // The status call attested the registered task and old listener.
   if(!task.installed)throw Error('The owned Hub task is missing. No restart was attempted.');
   const ops=createLaunchOps({paths:hubPaths(home,profile),adapter});
   const readRow=async()=>{
@@ -243,7 +246,7 @@ async function restartHub(saved,service,adapter,web){
     await attest(await readRow());
     return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid};
   }catch(error){
-    throw Error(`${error.message}. No DSH stop or restart was requested. Run dsh bbff-hub status before retrying restart-hub.`,{cause:error});
+    throw Error(`${error.message}. No DSH stop or restart was requested. Run dsh bbff-hub status before retrying setup.`,{cause:error});
   }
 }
 async function compose(native,home,config){
@@ -274,14 +277,4 @@ async function removeManaged(saved,service,adapter,web){
   if(final.launch)await stopOfflineGeneration(createLaunchOps({paths,adapter}),adapter,final);
   // Retire only the verified Hub binding. Keep user settings, sessions, auth and history.
   await unlink(paths.state);
-}
-async function remoteCommand(saved,{action='plan'}={}){
-  if(!saved)throw Error('Run dsh bbff-hub setup first.');
-  if(!saved.config.tailscale)throw Error('Configure tailscale in hub.config.json before setup.');
-  const state=await readSettings(saved.home), webPort=state.instances[saved.config.profile].publicPort;
-  const plan=tailscalePlan({...saved.config.tailscale,hubPort:saved.config.hubPort,webPort});
-  if(action==='plan')return plan;
-  if(action!=='status')throw Error('Use dsh bbff-hub remote plan or remote status. Apply the displayed Serve commands explicitly.');
-  const {stdout}=await exec('tailscale',['serve','status','--json'],{windowsHide:true,timeout:7000,maxBuffer:65536});
-  const current=JSON.parse(stdout);return Object.fromEntries(Object.entries(plan).map(([k,v])=>[k,{authority:v.authority,configured:current?.Web?.[v.authority.includes(':')?v.authority:v.authority+':443']?.Handlers?.['/']?.Proxy===v.args.at(-1)}]));
 }

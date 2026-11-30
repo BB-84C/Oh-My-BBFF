@@ -88,7 +88,7 @@ test('uninstall attests a late launch after drain before removing state',async()
    else{assert.deepEqual(await uninstall(),{installed:false});assert.deepEqual(signals,[44]);await assert.rejects(readFile(paths.state),{code:'ENOENT'});}
  }
 });
-test('restart-hub changes only the verified Hub and requires the same DSH generation after adoption',async()=>{
+test('setup upgrades only the verified Hub and requires the same DSH generation after adoption',async()=>{
   for(const change of ['none','before','during']){
     const home=await realpath((await specimen()).home), paths=hubPaths(home), exe=resolve(home,'node.exe'), entry=resolve(home,'bin.js');
     await mkdir(join(home,'profiles','bbff-hub'),{recursive:true});
@@ -103,11 +103,11 @@ test('restart-hub changes only the verified Hub and requires the same DSH genera
     const steps=[];let observed=change==='before'?{...child,creationKey:'639000000100000002'}:child;
     const adapter={supported:true,listener:async p=>p===spec.port?child.pid:p===config.hubPort&&steps.at(-1)==='start'?66:null,inventory:async()=>({ownerId:'owner',sessionId:1,processes:[observed]}),inspect:async pid=>pid===child.pid?observed:null,terminate:()=>assert.fail('No child signal')};
     const service=()=>async action=>{steps.push(action);if(action==='status')return {installed:true,runtime:{running:true,pid:55,creationKey:'200'}};if(action==='stop')return {running:false,stoppedPid:55};if(action==='start'){if(change==='during')observed={...child,creationKey:'639000000100000002'};return {running:true,pid:66,creationKey:'201'};}assert.fail(action);};
-    const request=async (_url,opts)=>{assert.equal(opts.method,'GET');return Response.json({version:'0.2.2',instances:[{profile:'web',status:'READY',pid:child.pid,backendPort:spec.port,desired:'running'}]});};
+    const request=async (_url,opts)=>{assert.equal(opts.method,'GET');return Response.json({version:steps.includes('start')?'0.2.2':undefined,instances:[{profile:'web',status:'READY',pid:child.pid,backendPort:spec.port,desired:'running'}]});};
     const {openAuth}=await import('../lib/auth.mjs');await openAuth(paths,`127.0.0.1:${config.hubPort}`);
-    const restart=()=>m.managedCommand('restart-hub',{}, {home,adapter,service,request});
+    const restart=()=>m.managedCommand('setup',{}, {home,adapter,service,request});
     if(change!=='none'){await assert.rejects(restart(),/generation|identity/i);assert.deepEqual(steps,change==='before'?['status']:['status','stop','start']);}
-    else{const r=await restart();assert.equal(r.hubPid,66);assert.equal(r.dshPid,44);assert.equal(r.hubVersion,'0.2.2');assert.deepEqual(steps,['status','stop','start']);}
+    else{const r=await restart();assert.equal(r.upgrade.hubPid,66);assert.equal(r.upgrade.dshPid,44);assert.equal(r.upgrade.hubVersion,'0.2.2');assert.deepEqual(steps,['status','stop','start']);}
     const after=JSON.parse(await readFile(paths.state,'utf8')).instances.web;
     assert.deepEqual(after.process,child);assert.equal(after.launch.generation,generation);
   }

@@ -32,6 +32,17 @@ test('one-time bootstrap issues strict signed cookie; replay and expiry denied',
   assert.equal((await f.req('/api/v1/instances',{headers:{Cookie:cookie}})).status,200);
   const future=await f.auth.mint();f.advance(60001);assert.equal((await f.req('/?token='+future)).status,401);
 });
+test('local Continue grants an eight-hour session only on an actual same-origin loopback request',async t=>{
+  const f=await fixture(t), path='/api/v1/local-session', sign=headers=>f.req(path,{method:'POST',headers});
+  assert.equal((await sign({Origin:f.origin})).status,403);
+  assert.equal((await sign({Origin:f.origin,'Sec-Fetch-Site':'same-site'})).status,403);
+  assert.equal((await sign({Origin:f.origin,'Sec-Fetch-Site':'same-origin',Forwarded:'for=203.0.113.1'})).status,403);
+  const r=await sign({Origin:f.origin,'Sec-Fetch-Site':'same-origin'});assert.equal(r.status,204);
+  const raw=r.headers.get('set-cookie');assert.match(raw,/Max-Age=28800/);assert.match(raw,/HttpOnly; SameSite=Strict/);
+  const headers={Cookie:raw.split(';')[0]};assert.equal((await f.req('/api/v1/instances',{headers})).status,200);
+  f.advance(28800001);assert.equal((await f.req('/api/v1/instances',{headers})).status,401);
+  assert.equal((await sign({Origin:f.origin,'Sec-Fetch-Site':'same-origin'})).status,204);
+});
 test('two simultaneous redemptions win exactly once; CSP and no referrer',async t=>{
   const f=await fixture(t),token=await f.auth.mint();
   const result=await Promise.all([f.req('/?token='+token),f.req('/?token='+token)]);assert.deepEqual(result.map(r=>r.status).sort(),[303,401]);

@@ -3,14 +3,14 @@ import {readFile} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
 import manifest from '../package.json' with {type:'json'};
 import {makePairHandler,sendPairStyle,pairPath,pairStylePath} from './remote/gate.mjs';
-const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/qr.mjs',['qr.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
 const send=(res,status,message,headers={})=>{res.writeHead(status,{...baseHeaders,'Content-Type':'application/json; charset=utf-8',...headers});res.end(message===undefined?undefined:JSON.stringify(message));};
 function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,published,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,tailscale,published,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -27,31 +27,36 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store))(req,res,route,u);
       const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
       const device=paired?.id==='local-owner'?null:paired;
+      if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
       if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:'/_bbff/pair'});
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         const tokens=u.searchParams.getAll('token'), cookie=tokens.length===1?await auth()?.redeem(tokens[0]):null;
-        return cookie?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Run oh-my-bbff-hub open for a fresh link.'});
+        return cookie?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Open the local Hub and choose Continue.'});
       }
       if(method==='GET'&&assets.has(path)){
         const [name,type]=assets.get(path), bytes=await readFile(new URL('../web/'+name,import.meta.url));
         res.writeHead(200,{...baseHeaders,'Content-Type':type});res.end(bytes);return;
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
+      if(path==='/api/v1/local-session'&&method==='POST'){
+        if(!local||req.headers['sec-fetch-site']!=='same-origin'||req.headers.forwarded||Object.keys(req.headers).some(k=>k.startsWith('x-forwarded-')))return send(res,403,{code:'LOCAL_ONLY'});
+        const cookie=auth()?.localSession();return cookie?send(res,204,undefined,{'Set-Cookie':cookie}):send(res,503,{code:'NOT_READY'});
+      }
       if(local?!auth()?.authenticated(req.headers.cookie):!device)return send(res,401,{code:'LOGIN_REQUIRED'});
       if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
-      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,routes);
-      if(store&&method==='POST'&&path==='/api/v1/devices/pairings'){
-        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'EXPECTED_JSON'});
-        let input;try{input=await readBody(req);}catch{return send(res,400,{code:'INVALID_BODY'});}
-        if(!input||typeof input!=='object'||Array.isArray(input))return send(res,400,{code:'INVALID_BODY'});
-        const {name,access='operator'}=input;
-        try{return send(res,201,{...await store.issue({name,access}),pairingUrl:routes.pairingUrl,destinations:routes.pairingUrls.length?routes.pairingUrls:routes.web.publicUrl?[routes.web.publicUrl+pairPath]:[]});}
-        catch(e){if(e.code==='BAD_PAIRING'||e.code==='PAIRING_LIMIT')return send(res,e.code==='BAD_PAIRING'?400:409,{code:e.code});throw e;}
+      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status()});
+      if(method==='POST'&&path==='/api/v1/remote/tailscale'){
+        if(!local)return send(res,403,{code:'LOCAL_ONLY'});
+        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'BAD_REQUEST'});
+        let input;try{input=await readBody(req);}catch{return send(res,400,{code:'BAD_REQUEST'});}
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==2)return send(res,400,{code:'BAD_REQUEST'});
+        const control=tailscale?.();if(!control)return send(res,503,{code:'REMOTE_UNAVAILABLE'});
+        try{return send(res,200,await control.change(input));}
+        catch(e){const status={BAD_REQUEST:400,STALE_REMOTE_PLAN:409,REMOTE_CONFLICT:409,REMOTE_UNAVAILABLE:503,REMOTE_CHANGE_FAILED:502}[e.code];if(status)return send(res,status,{code:e.code});throw e;}
       }
-      const pending=path.match(/^\/api\/v1\/devices\/pairings\/([\da-f-]{36})$/), revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
-      if(store&&method==='DELETE'&&pending)return await store.cancel(pending[1])?send(res,204):send(res,404,{code:'NOT_FOUND'});
+      const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
       if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
       if(method==='POST'&&path==='/api/v1/hub/shutdown'){
         if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
@@ -72,7 +77,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         const launch=await openInstance?.(t.generation,route.authority);
         return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
       }
-      if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local}},instances:[ctl.view()]});
+      if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[ctl.view()]});
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);
         if(!/^\d{1,3}$/.test(param)||n<1||n>200)return send(res,400,{code:'INVALID_LINES'});

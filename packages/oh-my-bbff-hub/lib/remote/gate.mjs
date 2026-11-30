@@ -121,6 +121,8 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       return send(res,401,'Pair this device first.',{Vary:'Accept'});
     }
     if(!track(req,device))return res.destroy();
+    const keep=device.id==='local-owner'?null:devices.renew?.(req.headers.cookie,route.scheme==='https');
+    if(keep)res.setHeader('Set-Cookie',keep);
     const up=await target();
     if(req.socket.destroyed||revoked.has(device.id))return;
     if(!up)return send(res,503,'DSH is not ready. Return to Hub to start it.');
@@ -131,7 +133,8 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       const cookie=await exchange(up,route.authority);
       if(!cookie)return send(res,401,'DSH sign-in failed. Open DSH again from the Hub.');
       if(req.socket.destroyed||revoked.has(device.id))return;
-      return redirect(res,rootPath(t.session,id),{'Set-Cookie':route.scheme==='https'&&!/;\s*Secure(?:;|$)/i.test(cookie)?cookie+'; Secure':cookie});
+      const native=route.scheme==='https'&&!/;\s*Secure(?:;|$)/i.test(cookie)?cookie+'; Secure':cookie;
+      return redirect(res,rootPath(t.session,id),{'Set-Cookie':keep?[keep,native]:native});
     }
     if(u.pathname.startsWith('/_bbff/'))return send(res,404,'Not found.');
     if(u.pathname==='/'&&u.searchParams.has('token'))return send(res,400,'Open DSH from the Hub.');
@@ -146,7 +149,9 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
         if(id)return redirect(res,`${launchPath}${id}`);
         return send(res,401,'DSH sign-in did not complete. Open DSH again from the Hub.');
       }
-      res.writeHead(incoming.statusCode,headersOf(incoming.headers));res.flushHeaders();incoming.pipe(res);
+      const headers=headersOf(incoming.headers);
+      if(keep&&headers['set-cookie'])headers['set-cookie']=[keep,...headers['set-cookie']];
+      res.writeHead(incoming.statusCode,headers);res.flushHeaders();incoming.pipe(res);
       incoming.on('error',()=>res.destroy());res.on('close',()=>incoming.destroy());
     });
     out.on('error',()=>{if(!res.headersSent)send(res,502,'DSH connection unavailable.');else res.destroy();});

@@ -24,14 +24,18 @@ export async function openAuth(paths,authority,{now=Date.now,initialize=true}={}
     const current=values.filter(x=>x.exp>now());const result=fn(current);
     await writeFileAtomic(paths.pendingTokens,JSON.stringify(current));return result;
   });
+  const localSession=()=>{
+    const payload=`${now()+SESSION}.${random()}`;
+    return `${name}=${payload}.${sig(payload)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION/1000}`;
+  };
   return {
+    localSession,
     async mint(){const value=random();await transact(list=>{if(list.length===64)list.shift();list.push({hash:hash(value),exp:now()+TTL});});return value;},
     async redeem(value){
       if(!tokenRx.test(value??''))return null;
       const accepted=await transact(list=>{const i=list.findIndex(item=>item.hash===hash(value));if(i<0)return false;list.splice(i,1);return true;});
       if(!accepted)return null;
-      const payload=`${now()+SESSION}.${random()}`;
-      return `${name}=${payload}.${sig(payload)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION/1000}`;
+      return localSession();
     },
     authenticated(header){
       const cookie=String(header??'').split(';').map(s=>s.trim()).filter(s=>s.startsWith(name+'='));

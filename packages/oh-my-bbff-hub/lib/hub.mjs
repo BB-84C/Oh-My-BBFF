@@ -12,6 +12,7 @@ import {writeFileAtomic} from './atomic.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
+import {tailscaleControl} from './remote/tailscale.mjs';
 
 export async function readSettings(home=resolveDshHome()){
   const paths=hubPaths(home);
@@ -24,10 +25,10 @@ export async function createOpenUrl(home=resolveDshHome()){
   const auth=await openAuth(hubPaths(home),authority,{initialize:false});
   return `http://${authority}/?token=${await auth.mint()}`;
 }
-export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,profile=PROFILE,...options}={}){
+export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,tailscaleRunner,profile=PROFILE,...options}={}){
   if(!isPort(port)||port===3080||!isHubProfile(profile))throw Error('Invalid Hub port or profile');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
-  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate;
+  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl;
   const controlRoutes=new Map(), webRoutes=new Map(), relayState=new Map();
   const pairingUrls=()=>[...webRoutes.values()].map(route=>route.pairingUrl);
   function addRoutes(control,web){
@@ -38,6 +39,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   const ready=()=>{const r=store?.snapshot().instances[profile];return r?.launch&&r.process&&supervisor?.view().status==='READY'&&!supervisor.isActionPending()?r:null;};
   const api=makeHttpServer({port:()=>port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
     devices:()=>devices,remote:()=>({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),modeStates:{tailscale:tailscale?'planned':'disabled',relay:relay?(relayState.get('hub')&&relayState.get('web')?'connected':'connecting'):'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[...webRoutes.values()].map(route=>route.origin)},restartRequired:false,lastError:null}),
+    tailscale:()=>tailControl,
     published:host=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};},
     openInstance:async (generation,authority)=>{
       const r=ready();if(!r)return null;
@@ -45,7 +47,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       if(r.launch.generation!==generation)return null;
       const external=controlRoutes.get(authority);
       if(external)return {location:external.origin+'/'};
-      const result=gatePort?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(await devices.localGrant())}:await ops.openNative(r);
+      const result=gatePort?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(await devices.localGrant(),false,true)}:await ops.openNative(r);
       return ready()?.launch.generation===generation?result:null;
     },
     ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
@@ -87,6 +89,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(registered)addRoutes(registered.hub,registered.web);
     const servePlan=tailscale?tailscalePlan({...tailscale,hubPort:port,webPort:gatePort}):null;
     if(servePlan)addRoutes(servePlan.hub,{...servePlan.web,scheme:'https',origin:`https://${servePlan.web.authority}`});
+    tailControl=tailscaleControl(servePlan,{snapshotDir:paths.run,run:tailscaleRunner});
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
     ops=createLaunchOps({paths,hubPort:port,adapter,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
     supervisor=makeSupervisor({store,ops,profile,memoryLimit:options.memoryLimit});

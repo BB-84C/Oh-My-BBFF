@@ -14,13 +14,12 @@ Stop your existing DSH process and any launcher that would restart it, then run:
 dsh bbff-hub setup
 ```
 
-Open the complete one-time link from the command within 60 seconds. The onboarding page shows the managed profile. Select **Open** to sign into its Web UI through the local gate. `dsh bbff-hub open` prints a fresh link. Never paste a link or pairing code into logs or chat.
+Open the complete one-time link from the command within 60 seconds. The onboarding page shows the managed profile. Select **Open** to sign into its Web UI through the local gate. For later sign-in, visit the local Hub directly and choose **Continue**. Never paste a launch link or pairing code into logs or chat.
 
 The dedicated `bbff-hub` profile only dispatches these commands. Do not install application bundles into it. The managed DSH profile defaults to `web` and can be selected with `dsh bbff-hub setup --profile NAME`. Setup refuses to start if another DSH may own the same storage or if an expected port is occupied. It does not stop or adopt an existing process. Running setup on a verified healthy installation prints a new sign-in link without installing or launching a duplicate.
 
 ```sh
 dsh bbff-hub status
-dsh bbff-hub open
 dsh bbff-hub pair "My phone"
 dsh bbff-hub uninstall
 ```
@@ -33,7 +32,7 @@ With an existing managed installation, update the bundle in the **same** command
 
 ```sh
 dsh plugin --profile bbff-hub add oh-my-bbff-hub
-dsh bbff-hub restart-hub
+dsh bbff-hub setup
 ```
 
 For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. The Hub and gate briefly disconnect while the Hub reloads, so browser connections may need to reconnect. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
@@ -56,7 +55,7 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 - `hubPort`: loopback onboarding port. Defaults to `3079`.
 - `gatePort`: loopback browser gate. Defaults to `3080`, the stock DSH Web port, so existing bookmarks still work after setup. Use `"auto"` to allocate a free port, or set a different fixed port.
 - `heapMiB`: optional Node heap limit. Omit to use Node defaults.
-- `setupTimeoutSeconds`: how long setup waits for DSH to be ready, from 5 to 1800 seconds (default `90`). A verified DSH that is still booting stays running after this deadline. Check `dsh bbff-hub status` or `dsh bbff-hub open`.
+- `setupTimeoutSeconds`: how long setup waits for DSH to be ready, from 5 to 1800 seconds (default `90`). A verified DSH that is still booting stays running after this deadline. Check `dsh bbff-hub status` or the Hub page.
 - `overlayFiles`: ordered DSH `--patch` files applied after the profile. The Hub does not edit them.
 
 The Hub reads the service settings captured by setup, not changes made later to the input file. A verified uninstall releases the old ports and profile binding. You can then change the configuration and run setup again.
@@ -72,8 +71,8 @@ The scheduled service uses the current Windows user's Task Scheduler logon envir
 
 ## Optional remote access
 
-To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. Use `dsh bbff-hub remote plan` for the exact `tailscale serve` mappings and `dsh bbff-hub remote status` to verify them after applying the displayed commands. **Setup and uninstall never modify Tailscale.** Remove any Serve mappings you applied when you no longer need them. This feature uses a separate device gate and does not import a previous pairing store.
+To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. The Hub’s **Remote access** section shows the exact Serve mappings and their current status. Turn them on or off from the local Hub. Hub snapshots the prior Serve rules and refuses occupied ports rather than overwriting other mappings. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. This feature uses a separate device gate and does not import a previous pairing store.
 
-For first phone sign-in, open the local Hub with `dsh bbff-hub open` and select **Pair a device**. On the phone, open the shown pairing page (or follow the link on the signed-out Web gate), enter the six-digit code within five minutes, then select **Open**. The code can be used once. You can also issue one with `dsh bbff-hub pair "My phone"`.
+For first phone sign-in, run `dsh bbff-hub pair "My phone"` on the computer that runs the Hub. On the phone, open the displayed pairing page (or follow the link on the signed-out Web gate), enter the six-digit code within five minutes, then select **Open**. The code can be used once.
 
-A paired phone can see status, open DSH, and start, stop, or restart the managed profile. The device list, code generation, and revocation are available only on the signed-in local Hub. Revoking a device signs it out and closes its active gate connections.
+A paired phone can see status, open DSH, and start, stop, or restart the managed profile. View and revoke devices in the local Hub. Pairing stays valid on the server until revocation, and normal use renews the persistent browser cookie. A browser that clears site data, or has not used the Hub or gate for more than 400 days, may need to pair again. Revoking a device signs it out and closes its active gate connections.

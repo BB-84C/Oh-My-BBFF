@@ -4,7 +4,9 @@ import {lstat,readFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const pairingMs=5*60_000, sessionMs=30*86400_000;
+const pairingMs=5*60_000, localMs=8*60*60_000, persistentSeconds=400*86400;
+// Only the internal, loopback-only DSH launch grant expires in the ledger.
+const current=(session,t)=>session.id!=='local-owner'||session.expiresAt>t;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
 const view=({id,name,access,createdAt=null,lastSeenAt,revokedAt})=>({id,name,access,createdAt,lastSeenAt,revokedAt});
 export async function openDevices(paths,{now=Date.now}={}){
@@ -17,7 +19,12 @@ export async function openDevices(paths,{now=Date.now}={}){
     return s;
   }
   const cookieName=`bbff-device-${hash(paths.home).slice(0,18)}`;
-  const tx=fn=>withFileLock(file,async()=>{const s=await read(), t=now();s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>x.expiresAt>t);const value=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return value;});
+  const value=header=>{
+    const found=String(header??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
+    const sid=found[0]?.slice(cookieName.length+1);return found.length===1&&/^[\w-]{43}$/.test(sid??'')?sid:null;
+  };
+  const cookie=(sid,secure=false,local=false)=>`${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${local?localMs/1000:persistentSeconds}${secure?'; Secure':''}`;
+  const tx=fn=>withFileLock(file,async()=>{const s=await read(), t=now();s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>current(x,t));const value=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return value;});
   await read();
   return {
     cookieName,
@@ -36,7 +43,7 @@ export async function openDevices(paths,{now=Date.now}={}){
         const i=s.pairings.findIndex(p=>p.codeHash===key);if(i<0||s.devices.length>=256)return null;
         const [p]=s.pairings.splice(i,1), sid=randomBytes(32).toString('base64url');
         const device={id:randomUUID(),name:p.name,access:p.access,createdAt:t,lastSeenAt:t,revokedAt:null};
-        s.devices.push(device);s.sessions.push({id:device.id,hash:hash(sid),expiresAt:t+sessionMs});return {device:view(device),sid};
+        s.devices.push(device);s.sessions.push({id:device.id,hash:hash(sid)});return {device:view(device),sid};
       });
     },
     localGrant(){return tx((s,t)=>{
@@ -44,14 +51,14 @@ export async function openDevices(paths,{now=Date.now}={}){
       if(!s.devices.some(d=>d.id==='local-owner'))s.devices.push({id:'local-owner',name:'Local operator',access:'operator',lastSeenAt:t,revokedAt:null});
       const old=s.sessions.filter(x=>x.id==='local-owner');
       if(old.length>=16)s.sessions.splice(s.sessions.indexOf(old[0]),1);
-      s.sessions.push({id:'local-owner',hash:hash(sid),expiresAt:t+8*60*60_000});
+      s.sessions.push({id:'local-owner',hash:hash(sid),expiresAt:t+localMs});
       return sid;
     });},
-    cookie(sid,secure=false){return `${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionMs/1000}${secure?'; Secure':''}`;},
+    cookie,
+    renew(header,secure){const sid=value(header);return sid?cookie(sid,secure):null;},
     async authenticate(header){
-      const found=String(header??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
-      const sid=found[0]?.slice(cookieName.length+1);if(found.length!==1||!/^[\w-]{43}$/.test(sid??''))return null;
-      const key=hash(sid), s=await read(), nowMs=now(), session=s.sessions.find(x=>x.hash===key&&x.expiresAt>nowMs);
+      const sid=value(header);if(!sid)return null;
+      const key=hash(sid), s=await read(), nowMs=now(), session=s.sessions.find(x=>x.hash===key&&current(x,nowMs));
       const d=s.devices.find(x=>x.id===session?.id&&x.revokedAt===null);if(!d)return null;
       if(nowMs-d.lastSeenAt>=5*60_000)return tx((next,t)=>{
         const active=next.devices.find(x=>x.id===d.id&&x.revokedAt===null);

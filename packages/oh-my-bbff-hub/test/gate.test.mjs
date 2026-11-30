@@ -6,17 +6,17 @@ import {once} from 'node:events';
 const {createGate,listenPublic}=await import('../lib/remote/gate.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e;});
 const listen=async server=>{server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port;};
 async function setup(t,{secure=false}={}){
-  let count=0,exchange=0;let revoke;
-  const upstream=http.createServer((req,res)=>{count++;if(req.url==='/'){if(!req.headers.cookie?.includes('dsh-auth-test=')){res.writeHead(401);res.end();return;}res.end('native shell');return;}if(req.url==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: ready\n\n');return;}res.end(JSON.stringify({host:req.headers.host, origin:req.headers.origin,cookie:req.headers.cookie,authorization:req.headers.authorization,leak:req.headers['x-hop'],xfp:req.headers['x-forwarded-proto']}));});
+  let count=0,exchange=0;let revoke,generation=1;
+  const upstream=http.createServer((req,res)=>{count++;if(req.url==='/'){if(!req.headers.cookie?.includes(`dsh-auth-test=g${generation}`)){res.writeHead(401);res.end();return;}res.end('native shell');return;}if(req.url==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: ready\n\n');return;}res.end(JSON.stringify({host:req.headers.host, origin:req.headers.origin,cookie:req.headers.cookie,authorization:req.headers.authorization,leak:req.headers['x-hop'],xfp:req.headers['x-forwarded-proto']}));});
   const upstreamSockets=new Set();upstream.on('connection',s=>{upstreamSockets.add(s);s.once('close',()=>upstreamSockets.delete(s));});
   upstream.on('upgrade',(_req,socket)=>{count++;socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');});
   const backendPort=await listen(upstream);t.after(()=>{for(const s of upstreamSockets)s.destroy();upstream.close();});
   let port;const devices={cookieName:'gate',authenticate:async h=>h?.includes('gate=valid')?{id:'device'}:null,onRevoke:fn=>{revoke=fn;return()=>{};},pair:async code=>code==='123456'?{sid:'valid'}:null,cookie:(_,s)=>`gate=valid; HttpOnly; Path=/${s?'; Secure':''}`};
-  const gate=createGate({endpoint:()=>({authority:`127.0.0.1:${port}`,scheme:secure?'https':'http'}),devices,target:async()=>({port:backendPort,generation:'g1'}),exchange:async()=>{exchange++;return 'dsh-auth-test=abc; Path=/; HttpOnly';}});
+  const gate=createGate({endpoint:()=>({authority:`127.0.0.1:${port}`,scheme:secure?'https':'http'}),devices,target:async()=>({port:backendPort,generation:'g'+generation}),exchange:async()=>{exchange++;return `dsh-auth-test=g${generation}; Path=/; HttpOnly`;}});
   port=await listen(gate.server);t.after(()=>gate.close());
   const origin=`${secure?'https':'http'}://127.0.0.1:${port}`;
   const req=(path,headers={},method='GET',body)=>new Promise((resolve,reject)=>{const r=http.request({host:'127.0.0.1',port,path,method,headers},res=>{let data='';res.on('data',x=>data+=x);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,data}));});r.on('error',reject);r.end(body);});
-  return {port,origin,req,revoke:()=>revoke('device'),count:()=>count,exchange:()=>exchange};
+  return {port,origin,req,revoke:()=>revoke('device'),count:()=>count,exchange:()=>exchange,restart:()=>gate.dropOld('g'+(++generation))};
 }
 test('gate rejects foreign Host, Origin and scheme before touching upstream, strips hop and gate headers',async t=>{
   const g=await setup(t,{secure:true});const Cookie='gate=valid; dsh-auth-test=abc';
@@ -33,7 +33,13 @@ test('top-level native 401 exchanges once, HTTPS cookie is Secure, blocked cooki
   const redeem=await g.req(start.headers.location,headers);assert.equal(redeem.status,303);assert.match(redeem.headers.location,/^\/\?_bbff_tried=/);assert.match(redeem.headers['set-cookie'][0],/Secure/);
   assert.equal((await g.req(redeem.headers.location,headers)).status,401);
   assert.equal((await g.req(start.headers.location,headers)).status,401);assert.equal(g.exchange(),1);
-  const ok=await g.req(redeem.headers.location,{...headers,Cookie:headers.Cookie+'; dsh-auth-test=abc'});assert.equal(ok.data,'native shell');
+  const native=headers.Cookie+'; dsh-auth-test=g1';
+  const ok=await g.req(redeem.headers.location,{...headers,Cookie:native});assert.equal(ok.data,'native shell');
+  g.restart();
+  const again=await g.req('/',{...headers,Cookie:native});assert.match(again.headers.location,/^\/_bbff\/launch\//);
+  const fresh=await g.req(again.headers.location,{...headers,Cookie:native});assert.match(fresh.headers['set-cookie'][0],/dsh-auth-test=g2/);
+  assert.equal((await g.req(fresh.headers.location,{...headers,Cookie:headers.Cookie+'; dsh-auth-test=g2'})).data,'native shell');
+  assert.equal(g.exchange(),2);
   assert.equal((await g.req('/?token=pretend',headers)).status,400);
 });
 test('revocation closes live SSE and websocket without closing unrelated clients',async t=>{
