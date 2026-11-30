@@ -656,7 +656,13 @@ function paintAtlas(){
 // ---------- Dreaming: status for everyone signed in, pause and resume for the local owner ----------
 
 const when=ms=>new Date(ms).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'});
-const DREAM_HEALTH={'writer-held':'Its session was open in another DeepSeek Harness, so the last review could not run. Nothing was replaced.'};
+const DREAM_HEALTH={
+  'writer-held':'Another DeepSeek Harness has the Dreaming session open. Dreaming cannot run a review until that session is released.',
+  'state-unavailable':'The Hub could not read Dreaming’s state.',
+  'schedule-unavailable':'The Hub could not read the review schedule.',
+  'commissioning-required':'Waiting for setup to finish.',
+  'commissioning-recovery-required':'A previous setup attempt was interrupted. Finish commissioning to recover it.',
+};
 // -> [tone, state word, title, sentence]
 function dreamAnswer(){
   const status=dream.processStatus, schedule=dream.schedule?.state, due=dream.schedule?.nextDueAt;
@@ -676,9 +682,10 @@ function paintDream(){
   const [tone,word,title,line]=dreamAnswer(), card=$('dream'), health=dream.health;
   card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
   put($('dreamTitle'),title);put($('dreamLine'),dreamBusy?'Applying your request…':line);put($('dreamState'),word);
-  const trouble=health?DREAM_HEALTH[health.code]??(typeof health.message==='string'&&health.message?health.message:String(health.code??'')):'';
+  const trouble=health?DREAM_HEALTH[health.code]??'The Hub could not verify Dreaming’s health.':'';
   $('dreamHealth').hidden=!trouble;put($('dreamHealthText'),trouble);
   const owner=may('dreamingControl'), pause=owner&&dream.can?.pause===true, resume=owner&&dream.can?.resume===true;
+  $('dreamDetails').hidden=!(owner&&health?.code);put($('dreamHealthCode'),owner?health?.code??'':'');
   // Until the owner has switched it on once, resuming is the last step of setting it up, and is named that way.
   put($('dreamResume'),dream.commissioning?.armed===false?'Finish commissioning':'Resume');
   $('dreamPause').hidden=!pause;$('dreamResume').hidden=!resume;$('dreamActions').hidden=!pause&&!resume;

@@ -216,7 +216,7 @@
               <p class="state"><span class="sr-only">Status: </span><span id="dreamState"></span></p>
             </header>
             <div id="dreamHealth" class="unit-error unit-caution" role="status" hidden>
-              <span class="unit-error-label">Last review</span>
+              <span class="unit-error-label">Attention</span>
               <p id="dreamHealthText"></p>
             </div>
             <p id="dreamFlash" class="unit-flash" role="alert" hidden></p>
@@ -224,6 +224,10 @@
               <button id="dreamPause" class="button" type="button">Pause</button>
               <button id="dreamResume" class="button button-primary" type="button">Resume</button>
             </div>
+            <details id="dreamDetails" class="more" hidden>
+              <summary><span class="more-label">Details</span></summary>
+              <dl class="more-body facts"><div><dt>Diagnostic code</dt><dd id="dreamHealthCode"></dd></div></dl>
+            </details>
           </article>
         </section>
 
