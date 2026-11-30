@@ -7,6 +7,7 @@ import {hubPaths} from '../lib/hub-paths.js';
 import {openState} from '../lib/state.mjs';
 import {serveHub} from '../lib/hub.mjs';
 import {createServer} from 'node:net';
+import {request} from 'node:http';
 import {once} from 'node:events';
 const {openDevices}=await import('../lib/remote/devices.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e;});
 const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p2-e2e/',import.meta.url));
@@ -17,7 +18,10 @@ test('codes redeem exactly once across concurrent callers; browser sessions surv
   const grant=r.find(Boolean), cookie=a.cookie(grant.sid,true);assert.match(cookie,/HttpOnly/);assert.match(cookie,/Secure/);assert.doesNotMatch(cookie,/Domain=/);
   const b=await openDevices(f.p,{now:f.now});assert.equal((await b.authenticate(cookie)).name,'Phone');
   const raw=await readFile(f.p.deviceState,'utf8');assert.ok(!raw.includes(grant.sid));assert.ok(!raw.includes(code.code));
-  assert.deepEqual(Object.keys((await b.list()).devices[0]).sort(),['access','id','lastSeenAt','name','revokedAt']);
+  const [saved]=(await b.list()).devices;
+  assert.deepEqual(Object.keys(saved).sort(),['access','createdAt','id','lastSeenAt','name','revokedAt']);
+  assert.equal(saved.createdAt,f.now());f.advance(300001);await b.authenticate(cookie);
+  const [seen]=(await b.list()).devices;assert.equal(seen.createdAt,saved.createdAt);assert.equal(seen.lastSeenAt,f.now());
 });
 test('expiry, pending cancellation and revoke durably close the device grant',async()=>{
   const f=await setup(), a=await openDevices(f.p,{now:f.now});let blocked=[];a.onRevoke(id=>blocked.push(id));
@@ -48,4 +52,41 @@ test('Hub port is persisted, admin-only APIs redact pairing, and a stolen port s
   try{await assert.rejects(serveHub(config),{code:'EADDRINUSE'});}finally{await new Promise(r=>intruder.close(r));}
   hub=await serveHub(config);
   assert.equal((await (await api('remote')).json()).web.publicPort,pub);
+});
+function httpCall(port,host,path,{method='GET',body,headers={}}={}){
+  return new Promise((resolve,reject)=>{
+    const req=request({host:'127.0.0.1',port,path,method,headers:{Host:host,...headers}},res=>{
+      let text='';res.setEncoding('utf8');res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));
+    });req.on('error',reject);req.end(body);
+  });
+}
+test('owner issues a code to the configured Hub; paired phone has lifecycle access but no device administration',async t=>{
+  await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'pairing-http-'));
+  const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise(r=>probe.close(r));
+  const host='pairing-fixture.invalid', remoteHost=host+':8443', authority=`127.0.0.1:${port}`, origin=`http://${authority}`;
+  const hub=await serveHub({home,port,adapter:{supported:false},publicPort:'auto',tailscale:{hostname:host,hubHttpsPort:8443}});t.after(()=>hub.close());
+  const owner=(await fetch(await hub.launchUrl(),{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
+  const ownerCall=(path,opts={})=>httpCall(port,authority,path,{...opts,headers:{Origin:origin,Cookie:owner,...opts.headers}});
+  const {web:{publicPort:gatePort}}=JSON.parse((await ownerCall('/api/v1/remote')).text);
+  const locked=await httpCall(gatePort,host,'/',{headers:{Accept:'text/html'}});
+  assert.equal(locked.status,401);assert.match(locked.headers['content-type'],/^text\/html/);assert.ok(locked.text.includes(`href="https://${remoteHost}/_bbff/pair"`));
+  const api=await httpCall(gatePort,host,'/api/session/list',{headers:{Accept:'application/json'}});
+  assert.equal(api.status,401);assert.match(api.headers['content-type'],/^text\/plain/);
+  assert.deepEqual(JSON.parse((await ownerCall('/api/v1/instances')).text).viewer,{local:true,can:{open:true,lifecycle:true,devices:true}});
+  const issue=await ownerCall('/api/v1/devices/pairings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Fixture phone'})});
+  assert.equal(issue.status,201);assert.equal(issue.headers['cache-control'],'no-store');
+  const issued=JSON.parse(issue.text);assert.match(issued.code,/^\d{6}$/);assert.ok(issued.expiresAt>Date.now());assert.equal(issued.pairingUrl,`https://${remoteHost}/_bbff/pair`);
+  const redeem=()=>httpCall(port,remoteHost,'/_bbff/pair',{method:'POST',headers:{Origin:`https://${remoteHost}`,'Content-Type':'application/x-www-form-urlencoded'},body:`code=${issued.code}`});
+  const granted=await redeem();assert.equal(granted.status,303);assert.match(granted.headers['set-cookie'][0],/; Secure/);assert.equal((await redeem()).status,401);
+  const Cookie=granted.headers['set-cookie'][0].split(';')[0];
+  const remote=(path,method='GET',cookie=Cookie)=>httpCall(port,remoteHost,path,{method,headers:{Origin:`https://${remoteHost}`,Cookie:cookie}});
+  assert.deepEqual(JSON.parse((await remote('/api/v1/instances')).text).viewer,{local:false,can:{open:true,lifecycle:true,devices:false}});
+  const phoneAction=await httpCall(port,remoteHost,'/api/v1/instances/web/actions',{method:'POST',headers:{Origin:`https://${remoteHost}`,Cookie,'Content-Type':'application/json'},body:'{"action":"stop"}'});
+  assert.equal(phoneAction.status,200);assert.equal(JSON.parse(phoneAction.text).status,'STOPPED');
+  const {devices,pending}=JSON.parse((await ownerCall('/api/v1/devices')).text);assert.equal(pending.length,0);
+  assert.equal(devices[0].name,'Fixture phone');assert.equal(devices[0].createdAt,devices[0].lastSeenAt);
+  for(const [path,method] of [['/api/v1/devices','GET'],['/api/v1/devices/pairings','POST'],[`/api/v1/devices/${devices[0].id}/revoke`,'POST'],['/api/v1/hub/shutdown','POST']])assert.equal((await remote(path,method)).status,403);
+  assert.equal((await remote('/api/v1/devices/pairings','POST',owner)).status,401);
+  const revoke=await ownerCall(`/api/v1/devices/${devices[0].id}/revoke`,{method:'POST'});assert.equal(revoke.status,200);assert.ok(JSON.parse(revoke.text).device.revokedAt);
+  assert.equal((await remote('/api/v1/instances')).status,401);
 });

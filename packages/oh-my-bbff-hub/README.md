@@ -27,6 +27,17 @@ dsh bbff-hub uninstall
 
 Uninstall disables the owned registration before stopping its verified DSH and Hub processes. It then removes the scheduled task. DSH user data and configuration are retained. Repeated uninstall returns an uninstalled status without touching another process.
 
+## Upgrade Hub without restarting DSH
+
+With an existing managed installation, update the bundle in the **same** command profile and restart only the Hub:
+
+```sh
+dsh plugin --profile bbff-hub add oh-my-bbff-hub
+dsh bbff-hub restart-hub
+```
+
+For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. The Hub and gate briefly disconnect while the Hub reloads, so browser connections may need to reconnect. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
+
 ## Optional settings
 
 Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not generated or modified by setup. Relative overlay paths are relative to the DSH home.
@@ -63,4 +74,6 @@ The scheduled service uses the current Windows user's Task Scheduler logon envir
 
 To allow Tailscale authorities, add a `tailscale` object with your tailnet `hostname`, `hubHttpsPort`, and optionally `webHttpsPort` (defaults to `443`) before setup. Use `dsh bbff-hub remote plan` for the exact `tailscale serve` mappings and `dsh bbff-hub remote status` to verify them after applying the displayed commands. **Setup and uninstall never modify Tailscale.** Remove any Serve mappings you applied when you no longer need them. This feature uses a separate device gate and does not import a previous pairing store.
 
-For first phone sign-in, issue a code with `dsh bbff-hub pair "My phone"`. Enter it on the published Hub page, then select **Open**. A signed-out request is sent to pairing, never to a native DSH token.
+For first phone sign-in, open the local Hub with `dsh bbff-hub open` and select **Pair a device**. On the phone, open the shown pairing page (or follow the link on the signed-out Web gate), enter the six-digit code within five minutes, then select **Open**. The code can be used once. You can also issue one with `dsh bbff-hub pair "My phone"`.
+
+A paired phone can see status, open DSH, and start, stop, or restart the managed profile. The device list, code generation, and revocation are available only on the signed-in local Hub. Revoking a device signs it out and closes its active gate connections.

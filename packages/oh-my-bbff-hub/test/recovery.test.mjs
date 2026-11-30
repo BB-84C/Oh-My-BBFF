@@ -88,6 +88,30 @@ test('uninstall attests a late launch after drain before removing state',async()
    else{assert.deepEqual(await uninstall(),{installed:false});assert.deepEqual(signals,[44]);await assert.rejects(readFile(paths.state),{code:'ENOENT'});}
  }
 });
+test('restart-hub changes only the verified Hub and requires the same DSH generation after adoption',async()=>{
+  for(const change of ['none','before','during']){
+    const home=await realpath((await specimen()).home), paths=hubPaths(home), exe=resolve(home,'node.exe'), entry=resolve(home,'bin.js');
+    await mkdir(join(home,'profiles','bbff-hub'),{recursive:true});
+    const taskName='Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
+    const config=m.validateHubConfig({},home);
+    const carrier={pid:1,creationKey:'1',executable:exe,commandLine:`"${exe}" "${entry}" bbff-hub setup`};
+    await writeFile(m.managementPath(home),JSON.stringify({home,exe,entry,taskName,config,carrier}));
+    const state=await openState(paths,config.hubPort), generation=randomUUID(), spec={home,exe,port:40123,generation,args:[entry,'--profile','web']};
+    await writeFile(paths.generation(generation).receipt,JSON.stringify(spec));
+    const child={pid:44,creationKey:'639000000100000001',ownerId:'owner',sessionId:1,executable:exe,commandLine:`"${exe}" "${entry}" --profile web`};
+    await state.update(r=>{r.backendPort=spec.port;r.launch={generation,specDigest:digest(spec),preparedAtUtc:new Date(2025,0,1).toISOString()};r.process=child;r.desired='running';});
+    const steps=[];let observed=change==='before'?{...child,creationKey:'639000000100000002'}:child;
+    const adapter={supported:true,listener:async p=>p===spec.port?child.pid:p===config.hubPort&&steps.at(-1)==='start'?66:null,inventory:async()=>({ownerId:'owner',sessionId:1,processes:[observed]}),inspect:async pid=>pid===child.pid?observed:null,terminate:()=>assert.fail('No child signal')};
+    const service=()=>async action=>{steps.push(action);if(action==='status')return {installed:true,runtime:{running:true,pid:55,creationKey:'200'}};if(action==='stop')return {running:false,stoppedPid:55};if(action==='start'){if(change==='during')observed={...child,creationKey:'639000000100000002'};return {running:true,pid:66,creationKey:'201'};}assert.fail(action);};
+    const request=async (_url,opts)=>{assert.equal(opts.method,'GET');return Response.json({version:'0.2.2',instances:[{profile:'web',status:'READY',pid:child.pid,backendPort:spec.port,desired:'running'}]});};
+    const {openAuth}=await import('../lib/auth.mjs');await openAuth(paths,`127.0.0.1:${config.hubPort}`);
+    const restart=()=>m.managedCommand('restart-hub',{}, {home,adapter,service,request});
+    if(change!=='none'){await assert.rejects(restart(),/generation|identity/i);assert.deepEqual(steps,change==='before'?['status']:['status','stop','start']);}
+    else{const r=await restart();assert.equal(r.hubPid,66);assert.equal(r.dshPid,44);assert.equal(r.hubVersion,'0.2.2');assert.deepEqual(steps,['status','stop','start']);}
+    const after=JSON.parse(await readFile(paths.state,'utf8')).instances.web;
+    assert.deepEqual(after.process,child);assert.equal(after.launch.generation,generation);
+  }
+});
 test('interrupt before Start names the unstarted DSH truthfully',()=>{
  const text=cli.setupOutput({profile:'web',startNotSent:true,url:'test'});
  assert.match(text,/DSH Start was not sent/);assert.doesNotMatch(text,/still starting|is ready/);

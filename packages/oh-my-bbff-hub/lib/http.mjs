@@ -1,8 +1,9 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
-import {makePairHandler} from './remote/gate.mjs';
-const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+import manifest from '../package.json' with {type:'json'};
+import {makePairHandler,sendPairStyle,pairPath,pairStylePath} from './remote/gate.mjs';
+const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/qr.mjs',['qr.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
 const send=(res,status,message,headers={})=>{res.writeHead(status,{...baseHeaders,'Content-Type':'application/json; charset=utf-8',...headers});res.end(message===undefined?undefined:JSON.stringify(message));};
 function readBody(req){return new Promise((resolve,reject)=>{
@@ -14,7 +15,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
-    const local=req.headers.host===`127.0.0.1:${port()}`;
+    const local=req.socket.remoteAddress==='127.0.0.1'&&req.headers.host===`127.0.0.1:${port()}`;
     const route=local?{authority:req.headers.host,scheme:'http'}:published?.(req.headers.host);
     const origin=route&&`${route.scheme}://${route.authority}`, method=req.method;
     if(!route||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(!['GET','HEAD','OPTIONS'].includes(method)&&(req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')))return send(res,403,{code:'ORIGIN'});
@@ -22,8 +23,10 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
     const u=new URL(req.url,origin), path=u.pathname;
     try{
       const store=devices?.(), routes=remote?.();
-      if(!local&&path==='/_bbff/pair'&&store)return await (remotePair??=makePairHandler(store))(req,res,route,u);
-      const device=!local&&store?await store.authenticate(req.headers.cookie):null;
+      if(path===pairStylePath&&method==='GET')return await sendPairStyle(res);
+      if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store))(req,res,route,u);
+      const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
+      const device=paired?.id==='local-owner'?null:paired;
       if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:'/_bbff/pair'});
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
@@ -36,13 +39,15 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
       if(local?!auth()?.authenticated(req.headers.cookie):!device)return send(res,401,{code:'LOGIN_REQUIRED'});
-      if(!local&&(device.access!=='operator'||path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'OPERATOR_REQUIRED'});
+      if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
       if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,routes);
       if(store&&method==='POST'&&path==='/api/v1/devices/pairings'){
         if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'EXPECTED_JSON'});
         let input;try{input=await readBody(req);}catch{return send(res,400,{code:'INVALID_BODY'});}
-        try{return send(res,201,{...await store.issue(input),destinations:routes.web.publicUrl?[routes.web.publicUrl+'/_bbff/pair']:[]});}
+        if(!input||typeof input!=='object'||Array.isArray(input))return send(res,400,{code:'INVALID_BODY'});
+        const {name,access='operator'}=input;
+        try{return send(res,201,{...await store.issue({name,access}),pairingUrl:routes.pairingUrl,destinations:routes.pairingUrls.length?routes.pairingUrls:routes.web.publicUrl?[routes.web.publicUrl+pairPath]:[]});}
         catch(e){if(e.code==='BAD_PAIRING'||e.code==='PAIRING_LIMIT')return send(res,e.code==='BAD_PAIRING'?400:409,{code:e.code});throw e;}
       }
       const pending=path.match(/^\/api\/v1\/devices\/pairings\/([\da-f-]{36})$/), revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
@@ -67,7 +72,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         const launch=await openInstance?.(t.generation,route.authority);
         return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':launch.cookie}:{})}):send(res,409,{code:'NOT_READY'});
       }
-      if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{revision:revision(),instances:[ctl.view()]});
+      if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local}},instances:[ctl.view()]});
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);
         if(!/^\d{1,3}$/.test(param)||n<1||n>200)return send(res,400,{code:'INVALID_LINES'});

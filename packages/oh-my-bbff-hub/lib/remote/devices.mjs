@@ -6,7 +6,7 @@ import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const pairingMs=5*60_000, sessionMs=30*86400_000;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
-const view=({id,name,access,lastSeenAt,revokedAt})=>({id,name,access,lastSeenAt,revokedAt});
+const view=({id,name,access,createdAt=null,lastSeenAt,revokedAt})=>({id,name,access,createdAt,lastSeenAt,revokedAt});
 export async function openDevices(paths,{now=Date.now}={}){
   const file=paths.deviceState, events=new EventEmitter();
   async function read(){
@@ -35,7 +35,7 @@ export async function openDevices(paths,{now=Date.now}={}){
       return tx((s,t)=>{
         const i=s.pairings.findIndex(p=>p.codeHash===key);if(i<0||s.devices.length>=256)return null;
         const [p]=s.pairings.splice(i,1), sid=randomBytes(32).toString('base64url');
-        const device={id:randomUUID(),name:p.name,access:p.access,lastSeenAt:t,revokedAt:null};
+        const device={id:randomUUID(),name:p.name,access:p.access,createdAt:t,lastSeenAt:t,revokedAt:null};
         s.devices.push(device);s.sessions.push({id:device.id,hash:hash(sid),expiresAt:t+sessionMs});return {device:view(device),sid};
       });
     },

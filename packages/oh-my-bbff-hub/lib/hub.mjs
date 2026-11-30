@@ -10,7 +10,7 @@ import {makeHttpServer} from './http.mjs';
 import {serviceReceipt,validServiceId} from './service.mjs';
 import {writeFileAtomic} from './atomic.mjs';
 import {openDevices} from './remote/devices.mjs';
-import {createGate,listenPublic} from './remote/gate.mjs';
+import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
 
 export async function readSettings(home=resolveDshHome()){
@@ -29,13 +29,15 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
   let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate;
   const controlRoutes=new Map(), webRoutes=new Map(), relayState=new Map();
+  const pairingUrls=()=>[...webRoutes.values()].map(route=>route.pairingUrl);
   function addRoutes(control,web){
     if(controlRoutes.has(control.authority)||webRoutes.has(web.authority)||controlRoutes.has(web.authority)||webRoutes.has(control.authority)||control.authority===web.authority)throw Error('Duplicate published authority');
-    controlRoutes.set(control.authority,web);webRoutes.set(web.authority,web);
+    const route={...web,pairingUrl:`${web.scheme}://${control.authority}${pairPath}`};
+    controlRoutes.set(control.authority,route);webRoutes.set(web.authority,route);
   }
   const ready=()=>{const r=store?.snapshot().instances[profile];return r?.launch&&r.process&&supervisor?.view().status==='READY'&&!supervisor.isActionPending()?r:null;};
   const api=makeHttpServer({port:()=>port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
-    devices:()=>devices,remote:()=>({modeStates:{tailscale:tailscale?'planned':'disabled',relay:relay?(relayState.get('hub')&&relayState.get('web')?'connected':'connecting'):'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[...webRoutes.values()].map(route=>route.origin)},restartRequired:false,lastError:null}),
+    devices:()=>devices,remote:()=>({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),modeStates:{tailscale:tailscale?'planned':'disabled',relay:relay?(relayState.get('hub')&&relayState.get('web')?'connected':'connecting'):'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[...webRoutes.values()].map(route=>route.origin)},restartRequired:false,lastError:null}),
     published:host=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};},
     openInstance:async (generation,authority)=>{
       const r=ready();if(!r)return null;
@@ -66,7 +68,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     bindGate=async requested=>{
       if(gatePort)return;
       let checked;
-      gate=createGate({devices,onError,endpoint:req=>req.headers.host===`127.0.0.1:${gatePort}`?{authority:req.headers.host,scheme:'http'}:webRoutes.get(req.headers.host),
+      gate=createGate({devices,onError,endpoint:req=>req.headers.host===`127.0.0.1:${gatePort}`?{authority:req.headers.host,scheme:'http',local:true,pairingUrl:pairingUrls()[0]}:webRoutes.get(req.headers.host),
         target:async()=>{
           const r=ready();if(!r)return null;
           const gen=r.launch.generation;

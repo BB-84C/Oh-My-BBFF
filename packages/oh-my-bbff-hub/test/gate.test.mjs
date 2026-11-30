@@ -47,7 +47,13 @@ test('revocation closes live SSE and websocket without closing unrelated clients
 test('pairing form preserves its same-origin POST Origin without sending cross-origin referrers',async t=>{
   const g=await setup(t);const form=await g.req('/_bbff/pair');
   assert.equal(form.status,200);assert.equal(form.headers['referrer-policy'],'same-origin');
+  assert.match(form.headers['content-security-policy'],/style-src 'self'/);assert.doesNotMatch(form.data,/\{\{(?:PAIR_ACTION|ERROR)\}\}/);
+  assert.equal((await g.req('/_bbff/gate.css')).headers['content-type'],'text/css; charset=utf-8');
   assert.equal((await g.req('/_bbff/pair',{Origin:'null','Content-Type':'application/x-www-form-urlencoded'},'POST','code=123456')).status,403);
+  const post=()=>g.req('/_bbff/pair?bbff_session=session-fixture',{Origin:g.origin,Accept:'text/html','Content-Type':'application/x-www-form-urlencoded'},'POST','code=000000');
+  const invalid=await post();assert.equal(invalid.status,401);assert.match(invalid.data,/That code is wrong or has expired/);assert.match(invalid.data,/action="\/_bbff\/pair\?bbff_session=session-fixture"/);
+  for(let i=1;i<12;i++)assert.equal((await post()).status,401);
+  const limited=await post();assert.equal(limited.status,429);assert.match(limited.data,/Too many attempts\. Wait a minute/);
 });
 test('occupied fixed port is refused and excluded ports are never tried',async t=>{
   const blocker=http.createServer(), occupied=await listen(blocker);t.after(()=>blocker.close());

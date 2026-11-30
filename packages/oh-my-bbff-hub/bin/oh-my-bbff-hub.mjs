@@ -10,7 +10,7 @@ import {tailscalePlan} from '../lib/remote/transports.mjs';
 import {managedCommand,readManagement,managementPath} from '../lib/managed.mjs';
 import {realpath} from 'node:fs/promises';
 import {sameIdentity} from '../lib/windows.mjs';
-const commands=['setup','uninstall','status','open','pair','remote'];
+const commands=['setup','uninstall','status','open','pair','remote','restart-hub'];
 const help=`Usage: oh-my-bbff-hub <serve|open|status>\n\n  serve [--port N] [--dsh-entry PATH] [--dsh-node PATH] [--remote-config PATH]\n        [--heap-mib N] [--memory-alert-mib N] [--trusted-host AUTHORITY]\n  open    Print a fresh one-time onboarding link (expires in 60 seconds)\n  status  Print persisted configuration, not process liveness\n\nDSH_HOME selects the installation; the default Hub address is 127.0.0.1:3079.\n`;
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
 export function setupOutput(result){
@@ -19,7 +19,7 @@ export function setupOutput(result){
 }
 export async function main(argv=process.argv.slice(2),{carrier=false}={}){
   const [command,...args]=argv;
-  if(command===undefined||command==='--help'||['--help','-h'].some(x=>args.includes(x))){console.log(carrier?'Usage: dsh bbff-hub <setup [--profile NAME]|uninstall|status|open|pair NAME|remote [plan|status]>\nStop DSH before setup. The managed profile defaults to web.':help);return;}
+  if(command===undefined||command==='--help'||['--help','-h'].some(x=>args.includes(x))){console.log(carrier?'Usage: dsh bbff-hub <setup [--profile NAME]|restart-hub|uninstall|status|open|pair NAME|remote [plan|status]>\nStop DSH before setup. The managed profile defaults to web.':help);return;}
   if(carrier){
     if(!commands.includes(command))throw Error('Unknown command; use dsh bbff-hub --help');
     let parsed={};
@@ -38,7 +38,7 @@ export async function main(argv=process.argv.slice(2),{carrier=false}={}){
     if(auth.status!==303||!auth.headers.has('set-cookie'))throw Error('Cannot authenticate to local Hub');
     const issued=await fetch(url.origin+'/api/v1/devices/pairings',{method:'POST',headers:{Cookie:auth.headers.get('set-cookie').split(';')[0],Origin:url.origin,'Content-Type':'application/json'},body:JSON.stringify({name:args[0],access:'operator'}),signal:AbortSignal.timeout(5000)});
     if(issued.status!==201)throw Error('Hub did not issue a pairing code');
-    const {code,expiresAt}=await issued.json();console.log(JSON.stringify({code,expiresAt}));return;
+    const {code,expiresAt,pairingUrl}=await issued.json();console.log(JSON.stringify({code,expiresAt,pairingUrl}));return;
   }
   if(command==='status'&&args.length===0){const s=await readSettings();console.log(JSON.stringify({hubPort:s.hubPort,revision:s.revision,profile:'web',desired:s.instances.web.desired}));return;}
   if(command==='service-home'&&args.length===0){console.log(JSON.stringify(resolveDshHome()));return;}

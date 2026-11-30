@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
+import manifest from '../package.json' with {type:'json'};
 import {PROFILE,HUB_PORT,hubPaths,isHubProfile,resolveDshHome} from './hub-paths.js';
 import {isPort} from './state.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
@@ -76,9 +77,9 @@ function client(reg,request=fetch){
    return request(origin+path,{method,redirect:'manual',signal:AbortSignal.timeout(6000),headers:{Origin:origin,Cookie:await cookie(),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
  }
  return {
-   async status(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===p.profile);if(!row)throw Error('Managed profile does not match running Hub');return row;},
+   async status(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===p.profile);if(!row)throw Error('Managed profile does not match running Hub');return {...row,...(data.version?{hubVersion:data.version}:{})};},
    async action(action){const r=await call('/api/v1/instances/'+encodeURIComponent(p.profile)+'/actions',{method:'POST',body:{action}});if(![200,202].includes(r.status))throw Error(`Hub refused ${action} (${r.status})`);},
-   async pair(name){const r=await call('/api/v1/devices/pairings',{method:'POST',body:{name,access:'operator'}});if(r.status!==201)throw Error(`Hub could not issue a pair code (${r.status})`);const {code,expiresAt}=await r.json();return {code,expiresAt};},
+    async pair(name){const r=await call('/api/v1/devices/pairings',{method:'POST',body:{name}});if(r.status!==201)throw Error(`Hub could not issue a pair code (${r.status})`);const {code,expiresAt,pairingUrl}=await r.json();return {code,expiresAt,pairingUrl};},
    async open(){const a=await openAuth(paths,authority,{initialize:false});return `${origin}/?token=${await a.mint()}`;}
  };
 }
@@ -133,7 +134,7 @@ export async function managedCommand(command,options={},deps={}){
   const adapter=deps.adapter??windowsAdapter();if(!adapter.supported)throw Error('Hub lifecycle installation is currently supported on Windows only');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
   const useClient=s=>client(s,deps.request??fetch);
-  if(!['setup','uninstall','status','open','pair','remote'].includes(command))throw Error('Unknown Hub command');
+  if(!['setup','uninstall','status','open','pair','remote','restart-hub'].includes(command))throw Error('Unknown Hub command');
   if(command==='remote')return remoteCommand(await readManagement(home),options);
   if(command==='status'||command==='open'||command==='pair'){
     const saved=await readManagement(home);
@@ -145,6 +146,10 @@ export async function managedCommand(command,options={},deps={}){
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);
+    if(command==='restart-hub'){
+      if(!saved)throw Error('Run dsh bbff-hub setup first.');
+      return restartHub(saved,serviceFor(saved),adapter,useClient(saved));
+    }
     if(command==='uninstall'){
       if(!saved)return {installed:false};
       try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved));await unlink(path);return {installed:false};}
@@ -199,6 +204,47 @@ export async function managedCommand(command,options={},deps={}){
       throw e;
     }finally{process.off('SIGINT',signal);}
   });
+}
+async function restartHub(saved,service,adapter,web){
+  const {home,config}=saved, {profile,hubPort}=config;
+  const task=await service('status'); // attests the registered task and old listener; never creates or overwrites a task
+  if(!task.installed)throw Error('The owned Hub task is missing. No restart was attempted.');
+  const ops=createLaunchOps({paths:hubPaths(home,profile),adapter});
+  const readRow=async()=>{
+    const state=await readSettings(home);
+    if(state.hubPort!==hubPort||(state.profile??PROFILE)!==profile)throw Error('Saved Hub binding does not match its task');
+    const row=state.instances[profile];
+    if(row.operation||!(row.desired==='stopped'&&!row.launch||row.desired==='running'&&row.launch&&row.process))throw Error('Managed DSH is changing state. Wait for it to settle before restarting the Hub.');
+    return row;
+  };
+  const before=await readRow();
+  const attest=async(row)=>{
+    if(row.desired!==before.desired||row.launch?.generation!==before.launch?.generation||row.backendPort!==before.backendPort)throw Error('The saved DSH generation changed during the Hub restart');
+    if(!before.process)return;
+    const found=await ops.reconcile(row);
+    if(found.state!=='owned'||!sameIdentity(found.identity,before.process)||await adapter.listener(row.backendPort)!==before.process.pid)throw Error('The saved DSH generation and its listener could not be verified by identity');
+  };
+  await attest(before);
+  try{
+    // The service action drains only Hub, not the detached child. Recheck the
+    // same generation before giving the task permission to run again.
+    const stopped=await service('stop');
+    if(stopped.running!==false||await adapter.listener(hubPort)!==null)throw Error('The old Hub did not drain');
+    await attest(await readRow());
+    const started=await service('start');
+    if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey||await adapter.listener(hubPort)!==started.pid)throw Error('The new Hub listener could not be verified');
+    const result=await wait('Timed out waiting for the new Hub to adopt DSH',async()=>{
+      const view=await web.status();
+      if(view.hubVersion!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);
+      if(view.pid!==(before.process?.pid??null)||view.desired!==before.desired)throw Error('The new Hub did not retain the saved DSH generation');
+      if(!view.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(view.status))throw Error('The new Hub could not adopt DSH: '+view.status);
+      return !view.verificationPending&&view.status===(before.process?'READY':'STOPPED')?view:null;
+    },config.setupTimeoutSeconds*1000);
+    await attest(await readRow());
+    return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid};
+  }catch(error){
+    throw Error(`${error.message}. No DSH stop or restart was requested. Run dsh bbff-hub status before retrying restart-hub.`,{cause:error});
+  }
 }
 async function compose(native,home,config){
   const {stdout}=await exec(native.exe,[native.entry,'--profile',config.profile,...config.overlayFiles.flatMap(p=>['--patch',p]),'--dump-config'],{env:{...process.env,DSH_HOME:home},windowsHide:true,timeout:25000,maxBuffer:4**20});
