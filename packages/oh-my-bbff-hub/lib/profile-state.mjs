@@ -46,7 +46,7 @@ async function setup(config){
   if(!Array.isArray(stock))throw Error('Installed DSH has no shipped Web template');
   const profiles=join(paths.home,boot.PROFILES_DIR), source=boot.resolveProfileDir(sourceProfile,paths.home), target=boot.resolveProfileDir(targetProfile,paths.home);
   const c={...paths,offline,boot,Y,stock,sourceProfile,targetProfile,profiles,source,target,patch:boot.PROFILE_PATCH_FILENAME,
-    stateFile:join(paths.meta,'profile-state.json'),stateLock:join(paths.meta,'profile-state-transaction')};
+    stateFile:join(paths.meta,'profile-state.json'),stateLock:join(paths.meta,'profile-state-transaction'),beforeMutation:config.beforeMutation};
   await vetPartitionPath(c.home,profiles,{required:true});
   await vetPartitionPath(c.home,c.meta);
   await vetPartitionPath(c.home,target,{required:true});
@@ -317,6 +317,7 @@ export async function applyProfileState(config,id){
       journal={version:1,phase:'prepared',approval:a,startedAt:new Date().toISOString()};
       const p=locations(c,journal);
       for(const path of [p.backup,p.stockStash,p.stageRoot])if(await missing(path))throw Error('Unjournaled profile backup collision');
+      await c.beforeMutation?.();
       await save(c,journal);
     }
     const a=approval(c,journal,id), p=locations(c,journal);
@@ -328,6 +329,7 @@ export async function applyProfileState(config,id){
       if(original!==p.backup||pending.moves.length||pending.patch!==undefined)throw Error('Activated profile state differs from its approval');
       return {...journal,...p,alreadyApplied:true};
     }
+    if(saved)await c.beforeMutation?.();
     await applyMoves(c,pending);
     if(original===c.source)await move(c,c.source,p.backup);
     if(!await missing(c.source)){
@@ -345,28 +347,151 @@ export async function applyProfileState(config,id){
     return {...journal,...p,alreadyApplied:false};
   });
 }
-export async function rollbackProfileState(config,id){
-  if(!hex(id))throw Error('Exact profile state approval ID required');
+function currentRows(c,bytes){return approveRows(c,yaml(c,bytes).document);}
+function carryUi(c,old,rows){
+  const wanted=new Map(rows.map(row=>[row.id,row]));
+  const removed=[...currentRows(c,old).values()].filter(row=>!wanted.has(row.id));
+  // Existing rows that were reset on base must not resurrect on restored web.
+  const retained=removed.length?revertRows(c,old,{uiRows:removed,targetAfter:undefined}):old;
+  let {text,document}=yaml(c,retained);
+  const existing=approveRows(c,document), edits=[];
+  for(const node of document?.contents.items||[]){
+    const id=node.get('id',true)?.value, row=wanted.get(id), prior=existing.get(id);
+    if(!row||isDeepStrictEqual(row.config,prior?.config))continue;
+    const [start,end]=node.range;
+    const suffix=text.slice(start,end).match(/\r?\n$/)?.[0]||'';
+    const replacement={id,...(prior?.name?{name:prior.name}:{}),config:row.config};
+    edits.push({start,end,next:JSON.stringify(replacement)+suffix});
+  }
+  for(const {start,end,next} of edits.sort((a,b)=>b.start-a.start))text=text.slice(0,start)+next+text.slice(end);
+  const replaced=retained===null?null:Buffer.from(text), additions=rows.filter(row=>!existing.has(row.id));
+  const result=addBytes(replaced,editPatch(c,yaml(c,replaced),additions));
+  const observed=currentRows(c,result);
+  if(observed.size!==wanted.size||rows.some(row=>!isDeepStrictEqual(observed.get(row.id)?.config,row.config)))throw Error('Restored UI rows differ from current base values');
+  return result;
+}
+function cleanBase(c,base,a){
+  const rows=currentRows(c,base);
+  // Preserve any edited preference and every unrelated base byte. When the
+  // caller never edited the imported preferences, undo our original append.
+  return a.uiRows.every(row=>isDeepStrictEqual(rows.get(row.id)?.config,row.config))?revertRows(c,base,a):base;
+}
+const makeRollback=facts=>({...facts,id:fingerprint(facts)});
+function checkRollback(record,activationId){
+  const {id,...facts}=record;
+  if(!hex(id)||record.activationId!==activationId||fingerprint(facts)!==id)throw Error('Invalid profile state rollback approval');
+  return record;
+}
+async function carryFacts(c,a,p){
+  await proveOriginal(c,a,p.backup);
+  await vetPartitionPath(c.home,c.source,{required:true});
+  if(await missing(p.stockStash))throw Error('Stock profile archive collision');
+  if(identity(await missing(c.target))!==a.targetIdentity)throw Error('Target profile changed since approval');
+  const [escaped,base,old,baseRows,escapeRows,archivedRows]=await Promise.all([
+    file(c,join(c.source,c.patch)),file(c,join(c.target,c.patch)),file(c,join(p.backup,c.patch)),
+    scanInboxes(c,c.target),scanInboxes(c,c.source),scanInboxes(c,p.backup),
+  ]);
+  const names=new Set();
+  for(const {name} of [...baseRows,...escapeRows,...archivedRows]){
+    if(names.has(name))throw Error('Decision inbox collision: '+name);
+    names.add(name);
+  }
+  const prefs=currentRows(c,base);
+  for(const [id,row] of currentRows(c,escaped))if(!isDeepStrictEqual(prefs.get(id)?.config,row.config))throw Error('Escape UI row collision: '+id);
+  const uiRows=[...prefs.values()];
+  return makeRollback({version:1,activationId:a.id,kind:'carry-current',
+    escapeIdentity:identity(await missing(c.source)),escapePatch:hash(escaped),uiRows,
+    baseRows,escapeRows,archivedRows,basePatch:{before:hash(base),after:hash(cleanBase(c,base,a))},
+    webPatch:{before:hash(old),after:hash(carryUi(c,old,uiRows))}});
+}
+async function carryPlan(c,a,p,r){
+  const original=await missing(p.backup)?p.backup:c.source;
+  const stash=await missing(p.stockStash), live=await missing(c.source);
+  if(original===p.backup&&stash&&live)throw Error('Stock profile archive collision');
+  const escape=stash?p.stockStash:c.source;
+  const [old,base,escaped,atWeb,atBase,atEscape]=await Promise.all([
+    file(c,join(original,c.patch)),file(c,join(c.target,c.patch)),file(c,join(escape,c.patch)),
+    scanInboxes(c,original),scanInboxes(c,c.target),scanInboxes(c,escape),
+  ]);
+  if(identity(await missing(original))!==a.sourceIdentity||hash(await file(c,join(original,'package.json')))!==a.sourceManifest)throw Error('Original profile changed since approval');
+  if(identity(await missing(c.target))!==a.targetIdentity||identity(await missing(escape))!==r.escapeIdentity||hash(escaped)!==r.escapePatch)throw Error('A profile changed since rollback approval');
+  const baseNames=new Set(r.baseRows.map(row=>row.name)), escapeNames=new Set(r.escapeRows.map(row=>row.name));
+  const finalNames=new Set([...baseNames,...escapeNames,...r.archivedRows.map(row=>row.name)]);
+  if(atWeb.some(row=>!finalNames.has(row.name))||atBase.some(row=>!baseNames.has(row.name))||atEscape.some(row=>!escapeNames.has(row.name)))throw Error('Decision inbox inventory changed after rollback approval');
+  const atOriginal=new Map(atWeb.map(row=>[row.name,row.sha256]));
+  for(const row of r.archivedRows)if(atOriginal.get(row.name)!==row.sha256)throw Error('Decision inbox in the original backup changed');
+  const moves=[];
+  for(const [from,rows,current] of [[c.target,r.baseRows,atBase],[escape,r.escapeRows,atEscape]]){
+    const observed=new Map(current.map(row=>[row.name,row.sha256]));
+    for(const row of rows){
+      const before=observed.get(row.name), after=atOriginal.get(row.name);
+      if(before&&after)throw Error('Decision inbox collision: '+row.name);
+      if((before??after)!==row.sha256)throw Error('Decision inbox changed after rollback approval: '+row.name);
+      if(before)moves.push({from:join(inboxDir(from),row.name),to:join(inboxDir(original),row.name),sha256:row.sha256});
+    }
+  }
+  function patch(bytes,expected,compute){
+    const current=hash(bytes);
+    if(current===expected.after)return undefined;
+    if(current!==expected.before)throw Error('Profile patch changed after rollback approval');
+    const next=compute(bytes);
+    if(hash(next)!==expected.after)throw Error('Profile patch rollback output differs from approval');
+    return next;
+  }
+  return {original,stash,live,escape,patches:[
+    {target:join(original,c.patch),patch:patch(old,r.webPatch,bytes=>carryUi(c,bytes,r.uiRows)),moves:[]},
+    {target:join(c.target,c.patch),patch:patch(base,r.basePatch,bytes=>cleanBase(c,bytes,a)),moves:[]},
+  ],moves};
+}
+async function rollbackPlan(c,saved,id){
+  if(!saved||!['prepared','activated','rollback-prepared','rolled-back'].includes(saved.phase))throw Error('Profile state journal required');
+  const a=approval(c,saved,id), p=locations(c,saved);
+  const previous=saved.rollbackProof&&checkRollback(saved.rollbackProof,id);
+  if(saved.phase==='activated'||previous?.kind==='carry-current'){
+    const proof=previous||await carryFacts(c,a,p);
+    return {proof,p,...await carryPlan(c,a,p,proof)};
+  }
+  const original=(await missing(p.backup))?p.backup:c.source;
+  await proveOriginal(c,a,original);
+  const pending=await planMoves(c,a,original,false,saved);
+  const live=await missing(c.source), stash=await missing(p.stockStash);
+  if(original===p.backup&&live){
+    await vetPartitionPath(c.home,c.source,{required:true});
+    if(stash)throw Error('Stock profile archive collision');
+  }
+  const proof=previous||makeRollback({version:1,activationId:id,kind:'restore-prepared',patch:pending.rollbackPatch,
+    sourceIdentity:identity(live),inboxes:a.inboxes,moves:pending.moves.map(x=>basename(x.from))});
+  return {proof,p,original,live,stash,patches:[{...pending,moves:[]}],moves:pending.moves,rollbackPatch:pending.rollbackPatch};
+}
+/** Read-only admission check; the Hub can run this and storage preview before
+ * authorizing either write. The approved ID binds the live custody snapshot. */
+export async function planProfileStateRollback(config,activationId){
+  const c=await setup(config), saved=await loadPartitionRecord(c,c.stateFile);
+  const {proof}=await rollbackPlan(c,saved,activationId);
+  return {id:proof.id,activationId:proof.activationId,kind:proof.kind};
+}
+export async function rollbackProfileState(config,id,expectedRollbackId){
+  if(!hex(id)||expectedRollbackId!==undefined&&!hex(expectedRollbackId))throw Error('Exact profile state approval ID required');
   const c=await setup(config);
   return transaction(c,async saved=>{
-    if(!saved||!['prepared','activated','rollback-prepared','rolled-back'].includes(saved.phase))throw Error('Profile state journal required');
-    const a=approval(c,saved,id), p=locations(c,saved), original=(await missing(p.backup))?p.backup:c.source;
-    await proveOriginal(c,a,original);
-    const pending=await planMoves(c,a,original,false,saved);
+    const pending=await rollbackPlan(c,saved,id), {proof,p,original,live}=pending;
+    if(expectedRollbackId!==undefined&&proof.id!==expectedRollbackId)throw Error('Profile state rollback approval fingerprint changed');
     if(saved.phase==='rolled-back'){
-      if(original!==c.source||pending.moves.length||pending.patch!==undefined)throw Error('Rolled-back profile differs from approval');
+      if(original!==c.source||pending.moves.length||pending.patches.some(x=>x.patch!==undefined))throw Error('Rolled-back profile differs from approval');
       return {...saved,...p,alreadyApplied:true};
     }
-    const source=await missing(c.source);
-    if(original===p.backup&&source&&await missing(p.stockStash))throw Error('Stock profile archive collision');
-    let journal={...saved,phase:'rollback-prepared',rollbackPatch:pending.rollbackPatch};await save(c,journal);
-    await applyMoves(c,pending);
+    let journal={...saved,phase:'rollback-prepared',rollbackProof:proof,...(pending.rollbackPatch?{rollbackPatch:pending.rollbackPatch}:{})};
+    await c.beforeMutation?.();await save(c,journal);
+    for(const patch of pending.patches)await applyMoves(c,patch);
+    await applyMoves(c,{moves:pending.moves});
     if(original===p.backup){
-      if(source)await move(c,c.source,p.stockStash);
+      if(live)await move(c,c.source,p.stockStash);
       await move(c,p.backup,c.source);
     }
-    await proveOriginal(c,a,c.source);
-    journal={...journal,phase:'rolled-back'};await save(c,journal);
+    journal={...journal,phase:'rolled-back'};
+    const after=await rollbackPlan(c,journal,id);
+    if(after.original!==c.source||after.moves.length||after.patches.some(x=>x.patch!==undefined))throw Error('Restored profile does not match rollback approval');
+    await save(c,journal);
     return {...journal,...p,alreadyApplied:false};
   });
 }

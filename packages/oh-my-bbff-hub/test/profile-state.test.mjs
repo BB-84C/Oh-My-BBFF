@@ -109,9 +109,9 @@ test('duplicate inbox or conflicting/malicious UI row refuses without modifying 
   await assert.rejects(planProfileState(config),/schema/i);
 });
 
-test('refuses live owners, linked inbox paths and changed target bytes during rollback', async t=>{
+test('refuses live owners and linked inbox paths, then carries answered and new inboxes through rollback', async t=>{
   const {planProfileState,applyProfileState,rollbackProfileState}=await methods();
-  const {config,base,web,work,name,bytes,setBusy}=await fixture(t);
+  const {config,base,web,work,name,root,ids,setBusy}=await fixture(t);
   const plan=await planProfileState(config);
   setBusy(true);
   await assert.rejects(applyProfileState(config,plan.id),/offline proof/i);
@@ -120,16 +120,23 @@ test('refuses live owners, linked inbox paths and changed target bytes during ro
   const link=join(work,'oh-my-bbff-team');await symlink(away,link,process.platform==='win32'?'junction':'dir');
   try{await assert.rejects(applyProfileState(config,plan.id),/unsafe|alias|link/i);assert.deepEqual(await readdir(away),[]);}
   finally{await unlink(link);}
-  const result=await applyProfileState(config,plan.id);
-  await writeFile(join(decisionDir(work),name),Buffer.concat([bytes,Buffer.from('\n')]));
-  await assert.rejects(rollbackProfileState(config,plan.id),/changed/i);
-  assert.deepEqual(JSON.parse(await readFile(join(web,'package.json'),'utf8')).dsh.profile.bundles,stock);
-  assert.equal(await readFile(join(result.backup,patchName),'utf8'),sourcePatch);
-  await writeFile(join(decisionDir(work),name),bytes);
+  await applyProfileState(config,plan.id);
   const fresh=createDecisionStore(decisionDir(work));
+  fresh.submit(root,{batchId:'answer-after-cutover',answers:[{id:ids[0],optionIds:['one']}]},10);
+  fresh.mark(root,'answer-after-cutover','admitted');
   fresh.post('new-root',{title:'New work',referenceMarkdown:'Details',kind:'single',allowCustom:true,options:[]});
-  await assert.rejects(rollbackProfileState(config,plan.id),/inventory changed/i);
-  assert.equal(fresh.count('new-root'),1);
+  const escapeStore=createDecisionStore(decisionDir(web));
+  escapeStore.post('escape-only',{title:'Escape work',referenceMarkdown:'Details',kind:'single',allowCustom:true,options:[]});
+  const escapeName=digest('escape-only')+'.json', escapeBytes=await readFile(join(decisionDir(web),escapeName));
+  const files=[name,digest('new-root')+'.json'];
+  const expected=await Promise.all(files.map(file=>readFile(join(decisionDir(work),file))));
+  await rollbackProfileState(config,plan.id);
+  for(const [i,file] of files.entries()){
+    assert.deepEqual(await readFile(join(decisionDir(web),file)),expected[i]);
+    await assert.rejects(readFile(join(decisionDir(work),file)),{code:'ENOENT'});
+  }
+  assert.deepEqual(await readFile(join(decisionDir(web),escapeName)),escapeBytes);
+  assert.equal(createDecisionStore(decisionDir(web)).view(root).answered.find(row=>row.id===ids[0]).delivery,'admitted');
 });
 
 test('prepared journal resumes after the original profile was renamed, with native flow patch and replay-safe rollback', async t=>{
@@ -149,7 +156,7 @@ test('prepared journal resumes after the original profile was renamed, with nati
   const applied=await applyProfileState(config,plan.id);
   assert.equal(applied.phase,'activated');
   assert.match(await readFile(join(work,patchName),'utf8'),/retained inline/);
-  const custom='- id: locale\n  config: {preference: en}\n';
+  const custom='- id: ui-layout\n  config: {}\n';
   await writeFile(join(web,patchName),custom);
   assert.equal((await applyProfileState(config,plan.id)).alreadyApplied,true);
   assert.equal(await readFile(join(web,patchName),'utf8'),custom);
@@ -166,8 +173,6 @@ test('rollback removes only unchanged imported UI rows and preserves other patch
   const plan=await planProfileState(config);
   await applyProfileState(config,plan.id);
   const target=join(work,patchName), installed=await readFile(target,'utf8');
-  await writeFile(target,installed.replace('"preference":"zh"','"preference":"en"'));
-  await assert.rejects(rollbackProfileState(config,plan.id),/approved UI row .*changed/i);
   const unrelated='\r\n# Added after cutover · 不变\r\n- id: another-row\r\n  config: {keep: true}\r\n';
   await writeFile(target,installed.replace('KEEP_TARGET_VALUE','NEW_TARGET_VALUE').replace('- {"id":"locale","config":{"preference":"zh"}}','- id: locale\r\n  config:\r\n    preference: zh')+unrelated);
   const offline=config.inspectOffline;
@@ -178,6 +183,53 @@ test('rollback removes only unchanged imported UI rows and preserves other patch
   config.inspectOffline=offline;
   assert.equal((await rollbackProfileState(config,plan.id)).phase,'rolled-back');
   assert.equal(await readFile(target,'utf8'),expected);
+});
+
+test('rollback carries current theme and locale, binds the dry run and refuses stale approval', async t=>{
+  const {planProfileState,applyProfileState,planProfileStateRollback,rollbackProfileState}=await methods();
+  const {config,home,work,web}=await fixture(t);
+  const activated=await planProfileState(config);
+  const applied=await applyProfileState(config,activated.id);
+  const journal=join(home,'hub','partition','profile-state.json'), originalJournal=await readFile(journal);
+  const target=join(work,patchName), installed=await readFile(target,'utf8');
+  const earlier=await planProfileStateRollback(config,activated.id);
+  await writeFile(target,installed.replace('preference: dark','preference: light').replace('"preference":"zh"','"preference":"en"'));
+  let mutationCalls=0;
+  config.beforeMutation=async()=>{mutationCalls++;};
+  const plan=await planProfileStateRollback(config,activated.id);
+  assert.equal(mutationCalls,0);
+  assert.notEqual(plan.id,earlier.id);
+  assert.deepEqual(await readFile(journal),originalJournal);
+  assert.equal(await readFile(join(applied.backup,patchName),'utf8'),sourcePatch);
+  await assert.rejects(rollbackProfileState(config,activated.id,earlier.id),/approval fingerprint changed/i);
+  assert.equal(mutationCalls,0);
+  await rollbackProfileState(config,activated.id,plan.id);
+  assert.equal(mutationCalls,1);
+  const restored=await readFile(join(web,patchName),'utf8');
+  assert.match(restored,/"preference":"light"/);
+  assert.match(restored,/"preference":"en"/);
+  assert.match(restored,/apiKey: DO_NOT_COPY_SOURCE_VALUE/);
+  assert.doesNotMatch(restored,/KEEP_TARGET_VALUE/);
+});
+
+test('independent escape edits collide in read-only rollback prepare', async t=>{
+  const {planProfileState,applyProfileState,planProfileStateRollback}=await methods();
+  const {config,home,web,work,root,name}=await fixture(t);
+  const plan=await planProfileState(config);
+  const applied=await applyProfileState(config,plan.id);
+  const journal=join(home,'hub','partition','profile-state.json');
+  const before=await readFile(journal);
+  await writeFile(join(web,patchName),'- id: locale\n  config: {preference: en}\n');
+  await assert.rejects(planProfileStateRollback(config,plan.id),/escape UI row collision: locale/i);
+  await writeFile(join(web,patchName),'[]\n');
+  const escape=createDecisionStore(decisionDir(web));
+  escape.post(root,{title:'Independent change',referenceMarkdown:'Details',kind:'single',allowCustom:true,options:[]});
+  const baseBytes=await readFile(join(decisionDir(work),name)), escapeBytes=await readFile(join(decisionDir(web),name));
+  await assert.rejects(planProfileStateRollback(config,plan.id),/Decision inbox collision/i);
+  assert.deepEqual(await readFile(journal),before);
+  assert.deepEqual(await readFile(join(decisionDir(work),name)),baseBytes);
+  assert.deepEqual(await readFile(join(decisionDir(web),name)),escapeBytes);
+  assert.equal(await readFile(join(applied.backup,patchName),'utf8'),sourcePatch);
 });
 
 test('stock stash collision refuses before moving any state', async t=>{
