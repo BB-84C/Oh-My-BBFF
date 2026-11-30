@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {mkdir,mkdtemp,readFile,writeFile,realpath,rename} from 'node:fs/promises';
@@ -55,11 +56,15 @@ async function assertLegacyHub(f,options={}){
   }finally{await server.close();}
 }
 
-test('Windows Hub ACL check runs from a PowerShell 7 parent without its module path', {skip:process.platform!=='win32'||!process.env.DSH_HUB_TEST_PS7_MODULE_PATH},async()=>{
-  await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'winps-'));
+test('Windows Hub ACL check runs from a PowerShell 7 parent without its module path', {skip:process.platform!=='win32'},async t=>{
   const before=process.env.PSModulePath;
-  process.env.PSModulePath=process.env.DSH_HUB_TEST_PS7_MODULE_PATH;
-  try{await windowsAdapter().privateDirectory(home);assert.equal(process.env.PSModulePath,process.env.DSH_HUB_TEST_PS7_MODULE_PATH);}
+  let ps7=before?.split(';').find(p=>/[\\/]PowerShell[\\/]7(?:-preview)?[\\/]Modules[\\/]?$/i.test(p));
+  if(!ps7)try{ps7=execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command','Join-Path $PSHOME Modules'],{encoding:'utf8',windowsHide:true,timeout:5000}).trim();}
+  catch(e){if(e.code==='ENOENT'){t.skip('PowerShell 7 is not installed');return;}throw e;}
+  assert.ok(ps7,'Could not derive the PowerShell 7 module path');
+  await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'winps-'));
+  process.env.PSModulePath=ps7;
+  try{await windowsAdapter().privateDirectory(home);assert.equal(process.env.PSModulePath,ps7);}
   finally{if(before===undefined)delete process.env.PSModulePath;else process.env.PSModulePath=before;}
 });
 
