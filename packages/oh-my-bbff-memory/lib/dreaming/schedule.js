@@ -54,7 +54,7 @@ export function createResidentSchedule({ getSchedule, kernel, ensureSession, now
     for (const row of rows) if (row.id !== winner.id) { try { await schedule.edit({ id: row.id, action: 'delete' });stop() } catch (failure) { if (!closed) error = 'duplicate-resident-schedule-delete-failed: ' + String(failure.message || failure) } }
     return winner
   }
-  async function configure() { return serial(async () => {
+  async function configure({ preserveActivation = false } = {}) { return serial(async () => {
     if (closed) return closedView()
     try {
       stop()
@@ -84,7 +84,7 @@ export function createResidentSchedule({ getSchedule, kernel, ensureSession, now
       if (targetId(task) !== sessionId) { if (!(kernel.readState().state.previousResidentSessionIds || []).includes(targetId(task))) throw new Error('Resident schedule target changed; refusing to replace the stored Resident identity.');patch.target = { kind: 'session', sessionId } }
       if (previous !== undefined && previous !== settings.wakeIntervalHours) patch.timing = timing
       if (task.title !== RESIDENT_TITLE) patch.title = RESIDENT_TITLE
-      if ((task.status === 'active') !== active) patch.active = active
+      if (!preserveActivation && (task.status === 'active') !== active) patch.active = active
       if (Object.keys(patch).length) { task = await schedule.edit({ id: task.id, action: 'update', patch, expectedUpdatedAt: task.updatedAt ?? null });stop();if (task.code) throw new Error(task.code) }
       stop()
       kernel.write({ ...kernel.readState().state, scheduleTaskId: task.id, scheduleIntervalHours: settings.wakeIntervalHours })

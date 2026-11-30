@@ -111,6 +111,13 @@ if (process.argv[2] === 'writer') {
     } finally { await cleanup() }
     assert.equal(disposed,true)
   })
+  const commissioningId='a'.repeat(64)
+  const workerConfig={commissioningId,commissioningResume:false}
+  const commissioningFile=paths=>join(paths.dreamingRoot,'worker-commissioning.json')
+  function fixtureArmed(paths, residentSessionId, taskId) {
+    mkdirSync(paths.dreamingRoot,{recursive:true})
+    writeFileSync(commissioningFile(paths),JSON.stringify({version:1,phase:'armed',id:commissioningId,taskId,residentSessionId,resume:false,route:{provider:'fixture-owner',model:'fixture-model',reasoningEffort:'high'}}))
+  }
   test('worker restricts schedule resolution and private control while registering no ordinary tools', async t => {
     const home=fixture(t), oldHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
@@ -118,7 +125,9 @@ if (process.argv[2] === 'writer') {
     const entry=await import('../dreaming.js'), listeners={}, roles=[], route={}
     const ctx={get(key){ return ({ sessionPersistence:{memoryProfileRole:'dreaming'},tools:{register(t){roles.push(t.name)}},webServer:{register(row){route.value=row;return()=>{}}},agentPresets:{register(){return()=>{}},mount(){},presetForSession(){}} })[key] }, logger:{warn(){}}, reflect:{trace:x=>x}, on(key,fn){listeners[key]=fn;return()=>{delete listeners[key]}}}
     assert.throws(()=>entry.apply({...ctx,get:key=>key==='sessionController'?{}:ctx.get(key)}),/private worker profile/)
-    const dispose=entry.apply(ctx,{dreamEnabled:false})
+    const paths=dreamingPaths({home})
+    fixtureArmed(paths,'fixture-resident','fixture-task');writeFileSync(paths.statePath,JSON.stringify({residentSessionId:'fixture-resident',scheduleTaskId:'fixture-task'}))
+    const dispose=entry.apply(ctx,{...workerConfig,dreamEnabled:false})
     try {
       const command={action:'wake',confirm:true}, fromLoopback={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
       assert.equal(process.env.BBFF_DREAMING_CONTROL_TOKEN,undefined)
@@ -130,6 +139,83 @@ if (process.argv[2] === 'writer') {
       assert.equal((await post(route.value,command,fromLoopback)).statusCode,409)
       await assert.rejects(listeners['schedule/resolve-agent']('ordinary',()=>assert.fail('native fallback called')),/foreign session/)
       assert.deepEqual(roles,[])
+    } finally { await dispose() }
+  })
+  test('uncommissioned worker stays inert even with owner auto-wake and rotation enabled', async t => {
+    const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
+    process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
+    t.after(()=>{ for(const [key,value] of [['DSH_HOME',previousHome],['BBFF_DREAMING_CONTROL_TOKEN',oldToken]]) { if(value===undefined) delete process.env[key];else process.env[key]=value } })
+    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), listeners={}, route={}
+    const id='fixture-resident', taskId='fixture-task', preset='oh-my-bbff-memory-dreaming', state=JSON.stringify({residentSessionId:id,scheduleTaskId:taskId,checkpoint:{at:42,sessions:{}}})
+    const settings=settingsPaths({home}).file, ownerSettings=JSON.stringify({dreamEnabled:true,dreamAutoWake:true,rotationEnabled:true,residentModelMode:'session'})
+    mkdirSync(paths.dreamingRoot,{recursive:true});writeFileSync(paths.statePath,state);mkdirSync(dirname(settings),{recursive:true});writeFileSync(settings,ownerSettings)
+    const ownedRoute={provider:'fixture-owner',model:'fixture-model',reasoningEffort:'high'}, agent={id,session:{id},model:{current:()=>ownedRoute}}
+    const counts={resume:0,dispose:0,create:0,edit:0,run:0,lookup:0,defaults:0}
+    let savedPreset='locked-old-preset', taskStatus='paused', routeAvailable=false, replyLost=false, updatedAt=1
+    const task=()=>({id:taskId,status:taskStatus,target:{kind:'session',sessionId:id},scheduledAt:null,updatedAt})
+    const schedule={view:async()=>task(),create(){counts.create++;throw Error('unexpected schedule creation')},async edit(request){
+      assert.equal(request.id,taskId);assert.equal(request.expectedUpdatedAt,updatedAt)
+      counts.edit++;taskStatus=request.patch.active?'active':'paused';updatedAt++
+      if(replyLost&&request.patch.active)throw Error('private schedule acknowledgement failure')
+      return task()
+    },run(){counts.run++;throw Error('unexpected review delivery')}}
+    const agents={get:()=>undefined,list:()=>[],create(){counts.create++;throw Error('replacement not permitted')},async resume({resumeSessionId,setup}){
+      assert.equal(resumeSessionId,id);counts.resume++;await setup({},agent);return {agent,async dispose(){counts.dispose++}}
+    }}
+    const presets={register(){return ()=>{}},mount(){},presetForSession(){return savedPreset},select(){throw Error('forbidden native preset rewrite')}}
+    const services={schedule,agents,agentPresets:presets,agentDefaultModel:{currentSelection(){counts.defaults++;throw Error('forbidden fallback')}},llm:{async resolveCallConfig(selected){counts.lookup++;assert.deepEqual(selected,ownedRoute);if(!routeAvailable)throw Error('private adapter diagnostic');return selected}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){route.value=row;return ()=>{}}}}
+    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){listeners[key]=fn;return()=>{delete listeners[key]}}}, local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+    const config={commissioningId,commissioningResume:true}
+    let dispose=entry.apply(ctx,config)
+    const restart = async next => { await dispose();process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,next) }
+    try {
+      await delay(20)
+      assert.equal(counts.resume,0,'paused migrated task must not be adopted on boot')
+      assert.equal(counts.edit,0);assert.equal(counts.create,0)
+      const view=await get(route.value,'',local)
+      assert.equal(view.data.commissioning.armed,false);assert.equal(view.data.schedule.status,'paused')
+      assert.deepEqual((await post(route.value,{action:'wake',confirm:true},local)).data,{ok:false,code:'commissioning-required'})
+      await assert.rejects(listeners['schedule/resolve-agent'](id,()=>assert.fail('must not use native fallback')),/commission/i)
+      assert.equal(counts.resume,0)
+      const arm={action:'arm',confirm:true,commissioningId,residentSessionId:id,taskId}
+      assert.equal((await post(route.value,arm)).statusCode,403)
+      const mismatched=await post(route.value,{...arm,commissioningId:'b'.repeat(64)},local)
+      assert.equal(mismatched.statusCode,409);assert.equal(mismatched.data.code,'commissioning-id-mismatch');assert.equal(taskStatus,'paused')
+      assert.equal((await post(route.value,{...arm,taskId:'other'},local)).statusCode,409)
+      taskStatus='active';assert.equal((await post(route.value,arm,local)).data.code,'commissioning-schedule-mismatch');taskStatus='paused'
+      assert.equal((await post(route.value,arm,local)).data.code,'commissioning-preset-mismatch')
+      savedPreset=preset
+      const noRoute=await post(route.value,arm,local)
+      assert.equal(noRoute.data.code,'commissioning-route-unavailable')
+      assert.equal(JSON.stringify(noRoute.data).includes('private adapter diagnostic'),false)
+      routeAvailable=true;replyLost=true
+      const lost=await post(route.value,arm,local)
+      assert.equal(lost.statusCode,409);assert.equal(lost.data.code,'commissioning-arm-failed')
+      assert.equal(taskStatus,'paused');assert.equal((await get(route.value,'',local)).data.commissioning.armed,false)
+      assert.equal(JSON.parse(readFileSync(commissioningFile(paths),'utf8')).phase,'prepared')
+      replyLost=false
+      // Simulate a restart after the adapter committed its native edit and never acknowledged it.
+      taskStatus='active';updatedAt++
+      const resumesBeforeRestart=counts.resume
+      await restart(config);await delay(10)
+      const interrupted=await get(route.value,'',local)
+      assert.equal(interrupted.data.health.code,'commissioning-recovery-required');assert.equal(interrupted.data.commissioning.armed,false)
+      assert.equal(counts.resume,resumesBeforeRestart)
+      await assert.rejects(listeners['schedule/resolve-agent'](id,()=>assert.fail('must not use native fallback')),/commission/i)
+      const accepted=await post(route.value,arm,local)
+      assert.equal(accepted.statusCode,200);assert.equal(accepted.data.commissioning.armed,true)
+      assert.equal(taskStatus,'active')
+      assert.deepEqual(accepted.data.commissioning.route,ownedRoute)
+      assert.equal(JSON.parse(readFileSync(commissioningFile(paths),'utf8')).phase,'armed')
+      assert.equal(counts.create,0);assert.equal(counts.edit,4);assert.equal(counts.run,0);assert.equal(counts.defaults,0)
+      assert.equal((await post(route.value,arm,local)).statusCode,200);assert.equal(counts.edit,4)
+      assert.equal(readFileSync(settings,'utf8'),ownerSettings);assert.equal(readFileSync(paths.statePath,'utf8'),state)
+      // Disable the native Schedule service in this composition-only restart, without changing the stored row.
+      services.schedule=undefined
+      await restart(config)
+      assert.equal((await get(route.value,'',local)).data.commissioning.armed,true)
+      await restart({...config,commissioningId:'c'.repeat(64)})
+      assert.equal((await get(route.value,'',local)).data.commissioning.armed,false)
     } finally { await dispose() }
   })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {
@@ -153,7 +239,8 @@ if (process.argv[2] === 'writer') {
     }}
     const services={schedule,agents,sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){route.value=row;return()=>{}}},agentPresets:{register(){return()=>{}},mount(){},presetForSession(){}}}
     const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){listeners[key]=fn;return()=>{delete listeners[key]}}}
-    const dispose=entry.apply(ctx,{dreamAutoWake:false})
+    fixtureArmed(paths,id,task.id)
+    const dispose=entry.apply(ctx,{...workerConfig,dreamAutoWake:false})
     try {
       const request={action:'wake',confirm:true}, local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
       const since=Date.now(), blocked=await post(route.value,request,local)

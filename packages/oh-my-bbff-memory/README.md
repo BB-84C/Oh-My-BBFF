@@ -55,7 +55,12 @@ bundle patch. These replace the legacy entry rather than load alongside it. The 
 entry has no Resident lifecycle or control path. The Dreaming entry runs the native scheduler
 and private review tools without the native Session controller. The role patches also put a
 role check in front of native JSONL write admission. Read-only corpus access still shares the
-normal session store.
+normal session store. A migrated worker starts fenced, even if the owner's auto-wake and
+rotation preferences are enabled. The Hub's confirmed local commissioning action verifies the
+existing session, its private preset and owner-selected route, and the paused native schedule.
+It then restores the previously recorded schedule state and records the approval. It neither
+changes the owner's preferences nor runs a make-up review. An incomplete transition remains
+fenced and needs recovery before the Hub exposes the worker as ready.
 
 Split profiles are **restart-only**. Do not apply or remove these role overlays through live reload.
 The persistence provider is shared by the native Workspace registry, Session controller and Schedule,

@@ -12,6 +12,7 @@ import { createSessionReadCache } from './lib/session-reads.js'
 import { dreamingPaths } from './lib/dreaming/state.js'
 import { createResidentRuntime } from './lib/resident-runtime.js'
 import { ResidentWriterHeldError } from './lib/dreaming/resident.js'
+import { CommissioningError, createWorkerCommissioning } from './lib/dreaming/commissioning.js'
 
 export const name = PACKAGE_NAME + '-worker'
 export const inject = ['webServer', 'tools', 'sessionPersistence']
@@ -33,9 +34,10 @@ export function apply(ctx, config = {}) {
   const root = createRootResolver({ getPersistence: () => get('sessionPersistence'), metadataOnly: true })
   const sessionBudget = createMemorySessionBudget({ home, getSettings: settings })
   const sessionReads = createSessionReadCache(ctx, { getSettings: settings, sessionBudget })
-  const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true })
-  const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
   let closed = false
+  const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true, isArmed: () => commissioning.armed() })
+  const commissioning = createWorkerCommissioning({ paths, id: config.commissioningId, resume: config.commissioningResume, readState: () => resident.kernel.readState().state, getSchedule: () => get('schedule'), verifyRoute: resident.verifyCommissioningRoute, isClosed: () => closed })
+  const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
   const web = get('webServer'), release = web.register({ kind:'exact', path:CONTROL_PATH, async handler(req, res) {
     function respond(code, value) { res.statusCode=code;res.setHeader('content-type','application/json; charset=utf-8');res.setHeader('cache-control','no-store');res.end(JSON.stringify(value)) }
     if (closed) return respond(503, { ok:false, code:'unavailable' })
@@ -43,9 +45,9 @@ export function apply(ctx, config = {}) {
     try {
       if (req.method === 'GET') {
         const schedule = await resident.scheduleView(), state = resident.kernel.readState().state, value = settings()
-        const heldAt = resident.writerHeldAt()
-        const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : { code:schedule.error ? 'schedule-unavailable' : null }
-        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, health })
+        const heldAt = resident.writerHeldAt(), commission = commissioning.view()
+        const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : { code:commission.recoveryRequired ? 'commissioning-recovery-required' : !commission.armed ? 'commissioning-required' : schedule.error ? 'schedule-unavailable' : null }
+        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, commissioning:commission, health })
       }
       if (req.method !== 'POST') return respond(405, { ok:false, code:'method-not-allowed' })
       const chunks=[];let total=0
@@ -54,6 +56,13 @@ export function apply(ctx, config = {}) {
       try { body=JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return respond(400,{ok:false,code:'invalid-json'}) }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(400,{ok:false,code:'invalid-request'})
       if (body.confirm !== true) return respond(400, { ok:false, code:'confirmation-required' })
+      if (body.action === 'arm') {
+        const keys = ['action','confirm','commissioningId','residentSessionId','taskId']
+        if (Object.keys(body).some(key => !keys.includes(key)) || keys.slice(2).some(key => typeof body[key] !== 'string' || !body[key])) return respond(400,{ok:false,code:'invalid-request'})
+        const commission = await commissioning.arm(body)
+        return respond(200,{ok:true,commissioning:commission})
+      }
+      if (!commissioning.armed()) return respond(409,{ok:false,code:'commissioning-required'})
       if (body.action === 'wake') {
         if (Object.keys(body).some(key => !['action','confirm'].includes(key))) return respond(400,{ok:false,code:'invalid-request'})
         try {
@@ -69,7 +78,7 @@ export function apply(ctx, config = {}) {
         if (!body.settings || Object.keys(body.settings).some(key => !['dreaming','model'].includes(DEFAULT_DATA.fields[key]?.group) && !key.startsWith('lease'))) return respond(400,{ok:false,code:'invalid-worker-settings'})
         try { await updateSharedSettings(file,body.settings,config) }
         catch (error) { if (error?.code === 'memory-settings-invalid') return respond(400,{ok:false,code:'invalid-worker-settings'});throw error }
-        try { await resident.configure() } catch { return respond(503,{ok:false,code:'saved-reconfigure-pending'}) }
+        try { await resident.configure({ updateActivation: Object.hasOwn(body.settings,'dreamEnabled') || Object.hasOwn(body.settings,'dreamAutoWake') }) } catch { return respond(503,{ok:false,code:'saved-reconfigure-pending'}) }
         return respond(200,{ok:true})
       }
       if (body.action === 'candidate-review') {
@@ -79,7 +88,11 @@ export function apply(ctx, config = {}) {
         catch (error) { if (error?.code === 'memory-candidate-unknown') return respond(400,{ok:false,code:'invalid-candidate-decision'});throw error }
       }
       return respond(400,{ok:false,code:'unknown-action'})
-    } catch { return respond(503,{ok:false,code:'worker-operation-failed'}) }
+    } catch (error) {
+      if (error instanceof ResidentWriterHeldError) return respond(409,{ok:false,code:'writer-held'})
+      if (error instanceof CommissioningError) return respond(409,{ok:false,code:error.code})
+      return respond(503,{ok:false,code:'worker-operation-failed'})
+    }
   } })
   async function dispose() {
     if (closed) return;closed=true
