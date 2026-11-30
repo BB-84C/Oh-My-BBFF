@@ -38,8 +38,14 @@ and private review tools without the native Session controller. The role patches
 role check in front of native JSONL write admission. Read-only corpus access still shares the
 normal session store.
 
+Split profiles are **restart-only**. Do not apply or remove these role overlays through live reload.
+The persistence provider is shared by the native Workspace registry, Session controller and Schedule,
+so unloading it can also unload those consumers. The split provider refuses replacement or reactivation
+in the same Cordis root. Recover from an accidental reload by restarting the affected profile.
+
 Use these roles only after both profiles have separate native storage roots and the old Resident
-has shut down. Move its exact native task to the worker profile while paused and preserve its
+has shut down. Before upgrading the Memory writer, quiesce all old Memory writers. The lock path is
+unchanged, but a new writer uses a PID record and deliberately refuses the old JSON lock format. Move its exact native task to the worker profile while paused and preserve its
 session, model selection, and review checkpoint. Do not run the composite and split profiles
 against the same home. Markdown, change history and archives stay shared, along with locked
 settings and toggles. Interactive sessions can propose candidates, but the worker alone records

@@ -17,17 +17,22 @@ export const inject = ['webServer', 'tools', 'sessionPersistence']
 export const CONTROL_PATH = '/' + PACKAGE_NAME + '/dreaming/control'
 const hash = text => createHash('sha256').update(text).digest()
 const loopback = address => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address)
+function takeControlToken() {
+  const token = process.env.BBFF_DREAMING_CONTROL_TOKEN
+  delete process.env.BBFF_DREAMING_CONTROL_TOKEN
+  return token ? hash('Bearer ' + token) : null
+}
 
 export function apply(ctx, config = {}) {
   const get = key => ctx.get(key), home = process.env.DSH_HOME || join(homedir(), DEFAULT_DATA.storage.homeDefaultDirectory), paths = dreamingPaths({ home }), { file } = settingsPaths({ home })
   if (get('sessionController') || get('sessionPersistence')?.memoryProfileRole !== 'dreaming') throw new Error('Dreaming requires the private worker profile and guarded Session persistence, without the native Session controller.')
+  const expected = takeControlToken()
   const settings = () => loadSettings({ file, legacy: config })
   const warn = text => ctx.logger?.warn?.(name + ': ' + text)
   const root = createRootResolver({ getPersistence: () => get('sessionPersistence'), metadataOnly: true })
   const sessionBudget = createMemorySessionBudget({ home, getSettings: settings })
   const sessionReads = createSessionReadCache(ctx, { getSettings: settings, sessionBudget })
   const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true })
-  const token = process.env.BBFF_DREAMING_CONTROL_TOKEN, expected = token ? hash('Bearer ' + token) : null
   const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
   let closed = false
   const web = get('webServer'), release = web.register({ kind:'exact', path:CONTROL_PATH, async handler(req, res) {
@@ -42,22 +47,28 @@ export function apply(ctx, config = {}) {
       if (req.method !== 'POST') return respond(405, { ok:false, code:'method-not-allowed' })
       const chunks=[];let total=0
       for await (const chunk of req) { const bytes=Buffer.from(chunk);total+=bytes.length;if (total > settings().httpBodyMaxBytes) return respond(413,{ok:false,code:'body-limit'});chunks.push(bytes) }
-      const body=JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      if (body?.confirm !== true) return respond(400, { ok:false, code:'confirmation-required' })
+      let body
+      try { body=JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return respond(400,{ok:false,code:'invalid-json'}) }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(400,{ok:false,code:'invalid-request'})
+      if (body.confirm !== true) return respond(400, { ok:false, code:'confirmation-required' })
       if (body.action === 'wake') {
+        if (Object.keys(body).some(key => !['action','confirm'].includes(key))) return respond(400,{ok:false,code:'invalid-request'})
         const result = await resident.wake()
         return respond(result.ran ? 202 : 409, {ok:result.ran,code:result.reason})
       }
       if (body.action === 'configure') {
         // The worker is the only operator path which can apply Resident schedule/model settings.
         if (!body.settings || Object.keys(body.settings).some(key => !['dreaming','model'].includes(DEFAULT_DATA.fields[key]?.group) && !key.startsWith('lease'))) return respond(400,{ok:false,code:'invalid-worker-settings'})
-        await updateSharedSettings(file,body.settings,config)
+        try { await updateSharedSettings(file,body.settings,config) }
+        catch (error) { if (error?.code === 'memory-settings-invalid') return respond(400,{ok:false,code:'invalid-worker-settings'});throw error }
         try { await resident.configure() } catch { return respond(503,{ok:false,code:'saved-reconfigure-pending'}) }
         return respond(200,{ok:true})
       }
       if (body.action === 'candidate-review') {
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > settings().candidatePageSize || !['reviewed','rejected'].includes(body.status) || typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > settings().stageReasonMaxChars) return respond(400,{ok:false,code:'invalid-candidate-decision'})
-        return respond(200, {ok:true,result:resident.kernel.decideCandidate({ids:body.ids,status:body.status,reason:body.reason})})
+        if (body.ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) return respond(400,{ok:false,code:'invalid-candidate-decision'})
+        try { return respond(200, {ok:true,result:resident.kernel.decideCandidate({ids:body.ids,status:body.status,reason:body.reason})}) }
+        catch (error) { if (error?.code === 'memory-candidate-unknown') return respond(400,{ok:false,code:'invalid-candidate-decision'});throw error }
       }
       return respond(400,{ok:false,code:'unknown-action'})
     } catch { return respond(503,{ok:false,code:'worker-operation-failed'}) }

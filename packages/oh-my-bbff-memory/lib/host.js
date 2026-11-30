@@ -69,7 +69,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
   const native = createNativeInstructionReader(ctx, { tokenCounter }), skill = createManagedSkill({ home, paths, getSettings: settings })
   const presetBudget = createPresetBudgetManager({ getProfile: () => get('profileContext') })
   const startupBudget = presetBudget.status();if (startupBudget.drift === true) warn(logText(startupBudget.reason))
-  skill.ensure()
+  const skillReady = skill.ensure()
   const agentFor = id => id ? get('agents')?.get?.(id) || null : null
   const actorFs = id => { try { return agentFor(id)?.ctx?.get?.('fs') || get('fs') } catch { return undefined } }
   const publicRoot = root => { const { header, ...value } = root;return value }
@@ -86,7 +86,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
   }
   async function fullSettings(sessionId, measure = async (_name, fn) => fn(), signal) {
     let managed, effectiveBudgetView = null
-    try { managed = await measure('managed-skill-metadata', () => skill.status()) } catch (error) { managed = { error: String(error.message), source: 'managed-skill-preview' } }
+    try { managed = await measure('managed-skill-metadata', async () => { await skillReady;return skill.status() }) } catch (error) { managed = { error: String(error.message), source: 'managed-skill-preview' } }
     try { const planned = await measure('effective-budget', () => injection.plan({ sessionId, agent: agentFor(sessionId), measure, signal }));effectiveBudgetView = planned.budget } catch (error) { effectiveBudgetView = { error: String(error?.message || error), diagnostics: [{ code: 'budget-preview-unavailable', reason: msg('diag.budget.previewUnavailable', { error: String(error?.message || error) }) }] } }
     return { ok: true, moduleId: MODULE_ID, ...settingsView(), paths: { settings: settingPath.file, activation: togglePath.file, ...paths }, managedSkill: managed, budget: effectiveBudgetView, nativePresetBudget: presetBudget.status(), capabilities: await measure('operator-authority', () => controlCapabilities(sessionId)) }
   }
@@ -154,7 +154,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
     if (action === 'dream-wake') { await requireActor(body.sessionId);if (body.confirm !== true) throw localeError(msg('error.wakeConfirmRequired'));return { ok: true, result: await resident.wake({ kind: 'manual-user', force: true }), dreaming: await dreamingStatus(body.sessionId) } }
     if (action === 'dream-rotate') { await requireActor(body.sessionId);if (body.confirm !== true) throw localeError(msg('error.rotateConfirmRequired'));const result = await serial(() => resident.rotate({ trigger: 'manual', reason: typeof body.reason === 'string' ? body.reason : null }));polledReads.invalidate();return { ok: true, result, dreaming: await dreamingStatus(body.sessionId) } }
     if (action === 'dream-revert-preview') return { ok: true, preview: kernel.previewRevert({ id: body.id }), applied: false }
-    if (action === 'dream-revert-apply') { await requireActor(body.sessionId);if (body.confirm !== true) throw localeError(msg('error.revertConfirmRequired'));return serial(() => { const response = { ok: true, result: kernel.revert(body), applied: true };polledReads.invalidate();return response }) }
+    if (action === 'dream-revert-apply') { await requireActor(body.sessionId);if (body.confirm !== true) throw localeError(msg('error.revertConfirmRequired'));return serial(async () => { const response = { ok: true, result: await kernel.revert(body), applied: true };polledReads.invalidate();return response }) }
     if (action === 'candidate-review') { await requireActor(body.sessionId);if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > settings().stageReasonMaxChars) throw localeError(msg('error.reviewReasonRequired'));return { ok: true, result: kernel.decideCandidate({ ids: body.ids, status: body.status, reason: body.reason }) } }
     throw localeError(msg('error.unknownAction'))
   }
@@ -211,6 +211,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
     // Stop schedule adoption before the Resident generation: no new adoption may start
     // while the adapter, setup and dream work are being torn down.
     try { await resident?.dispose() } catch { warn('Resident disposal failed; remaining resources are still released.') }
+    await skillReady
     polledReads.dispose()
     try { await injection.dispose() } catch { warn('Injection disposal failed.') }
     sessionReads.dispose()

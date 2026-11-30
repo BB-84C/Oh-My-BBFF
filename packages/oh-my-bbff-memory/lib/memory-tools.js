@@ -109,7 +109,7 @@ export function registerMemoryTools(ctx, options) {
     if (!args.apply || !result.changed) return result
     if (args.previewToken !== token) throw new Error('Write preview is missing/stale or its actor/target/content changed; inspect a new diff.')
     const runId = 'tool-' + randomUUID();stageChange({ paths, runId, now: Date.now(), scope: value.scope, file: value.file, directory: value.directory, workspaceDir: current.cwd, workspaceDirs: current.settings.workspaceMemoryDirs, settings: current.settings, actor: current.id, content, reason: 'Explicit root memory_write apply after preview confirmation.', evidence: 'Root user confirmed the exact target/content diff.' })
-    const committed = commitStage({ paths, runId, now: Date.now(), workspaceDirs: current.settings.workspaceMemoryDirs, settings: current.settings })
+    const committed = await commitStage({ paths, runId, now: Date.now(), workspaceDirs: current.settings.workspaceMemoryDirs, settings: current.settings })
     return { ...result, applied: true, backup: committed.applied[0]?.backup || null, transactionId: committed.transactionId, warnings: committed.warnings }
   })
   add('memory_delete', 'Preview archive-and-remove first. Root-only application requires explicit user confirmation and its exact previewToken. Files are archived, not silently deleted. Legacy workspace sources stay untouched; a .dsh/memory shadow suppresses archived names.', { scope, file, directory, key, apply: { type: 'boolean', description: 'Apply the confirmed preview; otherwise read-only.' }, previewToken }, async (args, exec) => {
@@ -118,7 +118,7 @@ export function registerMemoryTools(ctx, options) {
     if (!args.apply || !before.exists) return result
     if (args.previewToken !== token) throw new Error('Archive preview is missing/stale; inspect the current target first.')
     const runId = 'tool-' + randomUUID();stageChange({ paths, runId, now: Date.now(), scope: value.scope, file: value.file, directory: value.directory, workspaceDir: current.cwd, workspaceDirs: current.settings.workspaceMemoryDirs, settings: current.settings, actor: current.id, content: null, reason: 'Explicit root memory_delete apply after preview confirmation.', evidence: 'Root user confirmed archive-and-remove.' })
-    const committed = commitStage({ paths, runId, now: Date.now(), workspaceDirs: current.settings.workspaceMemoryDirs, settings: current.settings })
+    const committed = await commitStage({ paths, runId, now: Date.now(), workspaceDirs: current.settings.workspaceMemoryDirs, settings: current.settings })
     return { ...result, applied: true, archivedTo: committed.archived[0]?.archivedTo || null, transactionId: committed.transactionId }
   })
   function instructionPath(selectedScope, current) {

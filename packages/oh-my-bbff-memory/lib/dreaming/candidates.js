@@ -51,7 +51,7 @@ export function readCandidate({ paths, id, maxBytes = DEFAULT_DATA.fields.toolRe
 export function recordCandidateDecision({ paths, ids = [], status, runId, reason, now }) {
   if (!['reviewed', 'accepted', 'rejected'].includes(status)) throw new Error('Unknown candidate decision status.')
   const known = new Set(candidates(paths).map(file => file.id)), ledger = decisions(paths)
-  for (const id of ids) if (!known.has(id)) throw new Error('Candidate id is not present in this store.')
+  for (const id of ids) if (!known.has(id)) throw Object.assign(new Error('Candidate id is not present in this store.'), { code: 'memory-candidate-unknown' })
   for (const id of ids) ledger[id] = { status, runId: runId || null, reason: String(reason || ''), at: now }
   const root = rootFor(paths), file = join(root, 'decisions.json'), temporary = file + '.' + randomUUID() + '.tmp'
   mkdirSync(root, { recursive: true });writeFileSync(temporary, JSON.stringify(ledger, null, 2) + '\n', 'utf8');renameSync(temporary, file)

@@ -15,7 +15,7 @@ import { readUtf8Bounded } from '../lib/io.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const base = resolve(process.env.BBFF_TEST_ARTIFACTS || join(repo, '.dsh', 'artifacts', 'memory-fs-fix'))
-assert(base.includes(join('.dsh', 'artifacts', 'memory-fs-fix')) && base !== parse(base).root, 'Use a task-owned artifact tree.')
+assert([join('.dsh', 'artifacts', 'memory-fs-fix'), join('.dsh', 'artifacts', 'next-gen-hub', 'p3-memory')].some(path => base.endsWith(path)) && base !== parse(base).root, 'Use a task-owned artifact tree.')
 function fixture(t) {
   fs.mkdirSync(base, { recursive: true })
   const scratch = fs.mkdtempSync(join(base, 'fixture-'))
@@ -71,16 +71,16 @@ test('memory_delete applies across volumes and its history restores exact bytes'
   assert.ok(row.revertible)
   assert.deepEqual(fs.readFileSync(row.backup), original)
   const revert = previewRevert({ paths: f.paths, id: row.id })
-  applyRevert({ paths: f.paths, id: row.id, now: 3000, expectedCurrentSha: revert.expectedCurrentSha, expectedRestoreSha: revert.expectedRestoreSha })
+  await applyRevert({ paths: f.paths, id: row.id, now: 3000, expectedCurrentSha: revert.expectedCurrentSha, expectedRestoreSha: revert.expectedRestoreSha })
   assert.deepEqual(fs.readFileSync(target), original)
 })
 
-test('Dreaming-style commit rolls back an already cross-volume archived file on a later rename failure', t => {
+test('Dreaming-style commit rolls back an already cross-volume archived file on a later rename failure', async t => {
   const f = fixture(t), rename = splitVolumes(f), target = f.local('original.md'), second = f.local('second.md')
   fs.writeFileSync(target, original); fs.writeFileSync(second, 'second before')
   f.stage('rollback', 'original.md', null);f.stage('rollback', 'second.md', 'second after')
   const ops = { renameSync(from, to) { if (to === second) throw fault('EPERM');return rename(from, to) } }
-  assert.throws(() => commitStage({ paths: f.paths, runId: 'rollback', now: 2000, fsOps: ops }), error => {
+  await assert.rejects(() => commitStage({ paths: f.paths, runId: 'rollback', now: 2000, fsOps: ops }), error => {
     assert.deepEqual(error.recovery?.rollback, [{ file: 'original.md', restored: true }])
     const journal = JSON.parse(fs.readFileSync(error.recovery.journalPath, 'utf8'))
     assert.equal(journal.status, 'rolled-back')
@@ -91,46 +91,46 @@ test('Dreaming-style commit rolls back an already cross-volume archived file on 
   assert.equal(fs.readFileSync(second, 'utf8'), 'second before')
   assert.equal(readStageManifest({ paths: f.paths, runId: 'rollback' }).ops.length, 2)
   assert.equal(historyPage({ paths: f.paths }).items.length, 0)
-  assert.equal(commitStage({ paths: f.paths, runId: 'rollback', now: 3000, fsOps: { renameSync: rename } }).archived.length, 1)
+  assert.equal((await commitStage({ paths: f.paths, runId: 'rollback', now: 3000, fsOps: { renameSync: rename } })).archived.length, 1)
 })
 
-test('archive fallback detects corrupt bytes before source unlink', t => {
+test('archive fallback detects corrupt bytes before source unlink', async t => {
   const f = fixture(t), target = f.local('original.md'), rename = splitVolumes(f)
   fs.writeFileSync(target, original);f.stage('corruption', 'original.md', null)
   const ops = { renameSync: rename, fsyncSync(fd) { fs.writeSync(fd, Buffer.from('!'), 0, 1, 0);fs.fsyncSync(fd) }, unlinkSync(path) { assert.notEqual(path, target, 'never unlink original on verification failure');fs.unlinkSync(path) } }
-  assert.throws(() => commitStage({ paths: f.paths, runId: 'corruption', now: 2000, fsOps: ops }), /archive copy verification failed/i)
+  await assert.rejects(() => commitStage({ paths: f.paths, runId: 'corruption', now: 2000, fsOps: ops }), /archive copy verification failed/i)
   assert.deepEqual(fs.readFileSync(target), original)
   assert.equal(readStageManifest({ paths: f.paths, runId: 'corruption' }).ops.length, 1)
   assert.equal(historyPage({ paths: f.paths }).items.length, 0)
   assert.equal(fs.readdirSync(f.paths.archiveRoot, { recursive: true }).some(entry => /\.md$|\.tmp$/.test(entry)), false)
 })
 
-test('archive fallback refuses to unlink a source edited during the copy', t => {
+test('archive fallback refuses to unlink a source edited during the copy', async t => {
   const f = fixture(t), target = f.local('original.md'), rename = splitVolumes(f)
   fs.writeFileSync(target, original);f.stage('changed', 'original.md', null)
   const ops = { renameSync: rename, fsyncSync(fd) { fs.fsyncSync(fd);fs.writeFileSync(target, 'external edit') } }
-  assert.throws(() => commitStage({ paths: f.paths, runId: 'changed', now: 2000, fsOps: ops }), /source changed during archive copy/)
+  await assert.rejects(() => commitStage({ paths: f.paths, runId: 'changed', now: 2000, fsOps: ops }), /source changed during archive copy/)
   assert.equal(fs.readFileSync(target, 'utf8'), 'external edit')
   assert.equal(readStageManifest({ paths: f.paths, runId: 'changed' }).ops.length, 1)
   assert.equal(historyPage({ paths: f.paths }).items.length, 0)
 })
 
-test('archiving a read-only legacy workspace file preserves its bytes and writes a canonical shadow', t => {
+test('archiving a read-only legacy workspace file preserves its bytes and writes a canonical shadow', async t => {
   const f = fixture(t), legacy = join(f.cwd, '.agent', 'memory'), target = join(legacy, 'legacy.md')
   fs.mkdirSync(legacy, { recursive: true });fs.writeFileSync(target, original)
   f.stage('compatibility', 'legacy.md', null)
-  const result = commitStage({ paths: f.paths, runId: 'compatibility', now: 2000, fsOps: { renameSync: splitVolumes(f) } })
+  const result = await commitStage({ paths: f.paths, runId: 'compatibility', now: 2000, fsOps: { renameSync: splitVolumes(f) } })
   assert.equal(result.archived[0].shadowArchive, true)
   assert.deepEqual(fs.readFileSync(target), original)
   assert.deepEqual(fs.readFileSync(result.archived[0].archivedTo), original)
   assert.ok(fs.existsSync(f.local('legacy.md')))
 })
 
-test('archive fallback leaves live source intact when Windows refuses unlink after verified copy', t => {
+test('archive fallback leaves live source intact when Windows refuses unlink after verified copy', async t => {
   const f = fixture(t), target = f.local('original.md'), rename = splitVolumes(f)
   fs.writeFileSync(target, original);f.stage('locked', 'original.md', null)
   const ops = { renameSync: rename, unlinkSync(path) { if (path === target) throw fault('EPERM', 'unlink');fs.unlinkSync(path) } }
-  assert.throws(() => commitStage({ paths: f.paths, runId: 'locked', now: 2000, fsOps: ops }), error => {
+  await assert.rejects(() => commitStage({ paths: f.paths, runId: 'locked', now: 2000, fsOps: ops }), error => {
     const journal = JSON.parse(fs.readFileSync(error.recovery.journalPath, 'utf8'))
     assert.equal(journal.status, 'rolled-back')
     assert.deepEqual(fs.readFileSync(journal.operations[0].archivedTo), original)

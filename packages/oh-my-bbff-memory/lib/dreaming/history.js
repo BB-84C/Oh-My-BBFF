@@ -74,12 +74,12 @@ export function previewRevert({ paths, id, settings, workspaceDirs }) {
   const currentSha = beforeBytes === null ? null : sha1(beforeBytes), restoreSha = target.content === null ? null : sha1(target.content)
   return { id, entry: row, targetPath: target.targetPath, scope: target.scope, file: target.file, directory: target.directory, workspaceDir: target.workspaceDir, operation: target.restoreCanonicalAbsence ? 'remove-canonical-override' : target.content === null ? 'remove' : 'restore', restoreCanonicalAbsence: target.restoreCanonicalAbsence, expectedCurrentSha: currentSha, expectedRestoreSha: restoreSha, bytesBefore: beforeBytes?.length || 0, bytesAfter: target.content === null ? 0 : Buffer.byteLength(target.content, 'utf8'), diff: simpleDiff(before, target.content || ''), changed: currentSha !== restoreSha, content: target.content, outOfOrder: row.sha1After !== undefined && row.sha1After !== currentSha, diagnostics: all.diagnostics }
 }
-export function applyRevert({ paths, id, expectedCurrentSha, expectedRestoreSha, settings, workspaceDirs, now, verifyLease }) {
+export async function applyRevert({ paths, id, expectedCurrentSha, expectedRestoreSha, settings, workspaceDirs, now, verifyLease }) {
   const preview = previewRevert({ paths, id, settings, workspaceDirs })
   if (preview.expectedCurrentSha !== expectedCurrentSha || preview.expectedRestoreSha !== expectedRestoreSha) throw new Error('Revert preview is stale; inspect a new diff before applying.')
   if (!preview.changed) return { id, changed: false, applied: [], archived: [], skipped: [] }
   verifyLease?.()
   const runId = 'revert-' + randomUUID()
   stageChange({ paths, runId, now, scope: preview.scope, file: preview.file, directory: preview.directory, workspaceDir: preview.workspaceDir, workspaceDirs, settings, content: preview.content, restoreCanonicalAbsence: preview.restoreCanonicalAbsence, reason: 'Explicit restore of history entry ' + id, evidence: 'Root-session user inspected and confirmed this version diff.' })
-  return { id, ...commitStage({ paths, runId, now, workspaceDirs, settings, verifyLease, extra: { reverts: id } }) }
+  return { id, ...await commitStage({ paths, runId, now, workspaceDirs, settings, verifyLease, extra: { reverts: id } }) }
 }

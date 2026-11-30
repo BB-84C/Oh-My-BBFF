@@ -1,7 +1,7 @@
 /** Per-root activation. V1 basename bans remain fail-closed until explicit path overrides. */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeFileAtomic } from './storage-atomic.js'
 import { DEFAULT_DATA } from './defaults.js'
 import { fileIdentity, validWorkspaceMemoryDirectory } from './directories.js'
 import { ensureMemoryFile } from './dreaming/changes.js'
@@ -49,8 +49,7 @@ export function loadToggles({ file, strict = false }) {
   } catch (error) { if (strict) throw new Error('Activation state is unreadable; preserved file must be repaired before mutation/injection.');return emptyToggles() }
 }
 export function saveToggles({ file, toggles }) {
-  mkdirSync(dirname(file), { recursive: true });const temporary = file + '.' + process.pid + '.' + randomUUID() + '.tmp'
-  writeFileSync(temporary, JSON.stringify(normalize(toggles), null, 2) + '\n', 'utf8');renameSync(temporary, file)
+  return writeFileAtomic(file, JSON.stringify(normalize(toggles), null, 2) + '\n')
 }
 export function disabledKeysFor(toggles, rootSessionId) {
   const entry = toggles?.sessions?.[rootSessionId], keys = new Set(entry?.disabled || [])

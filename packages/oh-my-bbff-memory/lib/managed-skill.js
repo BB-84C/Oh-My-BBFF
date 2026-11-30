@@ -21,11 +21,11 @@ export function createManagedSkill({ home, paths, packagedBytes, releaseManifest
   const classify = before => !before.exists ? 'installed' : before.currentHash === desiredHash ? 'current' : before.complete && published.has(before.currentHash) ? 'updated' : 'local-modified'
   const note = status => msg('skill.note.' + NOTE_KEYS[status])
   function status() { const before = read(), current = classify(before);return { path, exists: before.exists, currentHash: before.currentHash, desiredHash, bytes: before.bytes, packagedBytes: content.length, status: current === 'current' && outcome ? outcome.status : current, autoUpdated: outcome?.status === 'updated', note: note(current === 'current' && outcome ? outcome.status : current), source: 'packaged skills/update-memory/SKILL.md', nativeRegistrationKnown: false, ...(outcome?.backup ? { backup: outcome.backup } : {}) } }
-  function ensure() {
+  async function ensure() {
     try {
       const before = read(), decision = classify(before)
       if (decision === 'current' || decision === 'local-modified') { outcome = { status: decision };return status() }
-      return withMutationLock(paths, () => {
+      return await withMutationLock(paths, () => {
         const current = read(), next = classify(current)
         if (next === 'current' || next === 'local-modified') { outcome = { status: next };return status() }
         if (existsSync(path) && lstatSync(path).isSymbolicLink()) { outcome = { status: 'local-modified' };return { ...status(),status:outcome.status,note:note(outcome.status) } }

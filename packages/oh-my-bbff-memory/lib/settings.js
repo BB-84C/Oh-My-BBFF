@@ -1,7 +1,7 @@
 /** Versioned Memory settings. One data source supplies effective values, defaults and limits. */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeFileAtomic } from './storage-atomic.js'
 import { DEFAULT_DATA, PROMPT_DEFAULTS, SETTINGS_DEFINITIONS, SETTING_KEYS, cloneData, shippedSettings } from './defaults.js'
 import { validWorkspaceMemoryDirectory } from './directories.js'
 import { MODULE_ID } from './identity.js'
@@ -146,14 +146,10 @@ export function saveSettingsPatch({ file, patch, settings }) {
     if (key === 'prompts') document.prompts = { ...(document.prompts || {}), ...cloneData(patch.prompts) }
     else document[key] = cloneData(settings[key])
   }
-  mkdirSync(dirname(file), { recursive: true });const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8');renameSync(temporary, file)
+  return writeFileAtomic(file, `${JSON.stringify(document, null, 2)}\n`)
 }
 export function saveSettings({ file, settings }) {
-  mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(normalize(settings), null, 2)}\n`, 'utf8')
-  renameSync(temporary, file)
+  return writeFileAtomic(file, `${JSON.stringify(normalize(settings), null, 2)}\n`)
 }
 export function publicSettings(settings) {
   return Object.fromEntries(SETTINGS_KEYS.map(key => [key, cloneData(settings[key] ?? defaultSettings()[key])]))

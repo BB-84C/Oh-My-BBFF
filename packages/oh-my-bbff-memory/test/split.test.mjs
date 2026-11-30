@@ -27,24 +27,23 @@ if (process.argv[2] === 'writer') {
   for (let i = 0; !existsSync(join(home, 'go')); i++) { if (i > 300) throw Error('barrier timeout');await delay(10) }
   if (process.env.BBFF_SPLIT_RED) {
     // Existing host behavior: separate read and whole-file replace through only an in-process queue.
-    saveToggles({ file: toggles.file, toggles: setSessionMode({ toggles: previous, rootSessionId: label, mode: 'routed' }) })
+    await saveToggles({ file: toggles.file, toggles: setSessionMode({ toggles: previous, rootSessionId: label, mode: 'routed' }) })
   } else {
     const { updateSharedSettings, updateSharedToggles } = await import('../lib/shared-settings.js')
     await updateSharedSettings(settings.file, patch)
     await updateSharedToggles(toggles.file, previous => setSessionMode({ toggles: previous, rootSessionId: label, mode: 'routed' }))
   }
-  for (let i = 0;; i++) {
-    try { commitStage({ paths, runId: label, now: 2 });break }
-    catch (error) { if (i >= 300 || !/writer lock is busy/.test(error.message)) throw error;await delay(5) }
-  }
+  writeFileSync(join(home, label + '.committing'), '')
+  await commitStage({ paths, runId: label, now: 2 })
   void before;void saveSettingsPatch
 } else {
   function fixture(t) {
     mkdirSync(base, { recursive: true });const home = mkdtempSync(join(base,'fixture-'))
     t.after(() => { assert.equal(dirname(home), base);rmSync(home, { recursive:true, force:true }) });return home
   }
-  function stub({ root, state, registrations, route }) {
+  function stub({ root, state, registrations, route, persistence }) {
     return { get(name) {
+      if (name === 'sessionPersistence') return persistence
       if (name === 'tools') return { register(tool) { registrations.tools.push(tool.name);return () => {} } }
       if (name === 'webServer') return { getOrigin: () => 'http://fixture.invalid', register(value) { route.value=value;return () => {} } }
       if (name === 'profileContext') return { dir: join(root, 'profiles', 'test') }
@@ -54,8 +53,8 @@ if (process.argv[2] === 'writer') {
       if (name === 'schedule') return { view() { registrations.resident++;throw Error('unexpected schedule view') } }
     }, reflect:{trace:x=>x}, inject(names, fn) { registrations.inject.push(...names);return () => {} }, on(name, fn) { registrations.events.push(name);return () => {} }, logger: { warn() {} } }
   }
-  async function post(route, body, properties = {}) {
-    const req = Readable.from([JSON.stringify(body)]);req.url=route.path;req.method='POST';Object.assign(req,properties)
+  async function post(route, body, properties = {}, raw = false) {
+    const req = Readable.from([raw ? body : JSON.stringify(body)]);req.url=route.path;req.method='POST';Object.assign(req,properties)
     const res={setHeader(){},end(body){this.data=JSON.parse(body)}};await route.handler(req,res);return res
   }
   async function get(route, query) {
@@ -67,7 +66,7 @@ if (process.argv[2] === 'writer') {
     t.after(() => { if (oldHome === undefined) delete process.env.DSH_HOME;else process.env.DSH_HOME = oldHome })
     const regs={ tools:[], inject:[], events:[], resident:0 }, route={}, paths=dreamingPaths({home}), state={residentSessionId:'saved-resident',scheduleTaskId:'scheduled-away'}
     mkdirSync(paths.dreamingRoot,{recursive:true});writeFileSync(paths.statePath,JSON.stringify(state))
-    const ctx=stub({root:home,state,registrations:regs,route})
+    const ctx=stub({root:home,state,registrations:regs,route,persistence:{memoryProfileRole:'interactive'}})
     const entry = process.env.BBFF_SPLIT_RED ? legacy : await import('../interactive.js')
     const dispose=entry.apply(ctx,{dreamEnabled:true,dreamAutoWake:true})
     try {
@@ -82,6 +81,18 @@ if (process.argv[2] === 'writer') {
     } finally { await dispose() }
     assert.ok(legacy.FAMILY_DESCRIPTOR.tools.includes('dream_commit'))
   })
+  test('wrong split layering refuses role mismatches before registering any hooks', async t => {
+    const home=fixture(t), interactive=await import('../interactive.js'), oldHome=process.env.DSH_HOME
+    process.env.DSH_HOME=home
+    t.after(()=>{ if(oldHome===undefined) delete process.env.DSH_HOME;else process.env.DSH_HOME=oldHome })
+    for(const [entry,persistence] of [[interactive,{}],[interactive,{memoryProfileRole:'dreaming'}],[legacy,{memoryProfileRole:'interactive'}],[legacy,{memoryProfileRole:'dreaming'}]]) {
+      const registrations={tools:[],events:[],inject:[],resident:0},route={}
+      const ctx=stub({root:home,registrations,route,persistence})
+      try { const dispose=entry.apply(ctx);await dispose();assert.fail('unexpected activation') }
+      catch (error) { assert.match(error.message,/role|split profile/i) }
+      assert.deepEqual(registrations.events,[]);assert.equal(registrations.resident,0);assert.equal(route.value,undefined)
+    }
+  })
   test('worker restricts schedule resolution and private control while registering no ordinary tools', async t => {
     const home=fixture(t), oldHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
@@ -92,6 +103,9 @@ if (process.argv[2] === 'writer') {
     const dispose=entry.apply(ctx,{dreamEnabled:false})
     try {
       const command={action:'wake',confirm:true}, fromLoopback={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+      assert.equal(process.env.BBFF_DREAMING_CONTROL_TOKEN,undefined)
+      assert.equal((await post(route.value,'{',fromLoopback,true)).statusCode,400)
+      assert.equal((await post(route.value,{action:'configure',confirm:true,settings:{wakeIntervalHours:'not a duration'}},fromLoopback)).statusCode,400)
       assert.equal((await post(route.value,command)).statusCode,403)
       assert.equal((await post(route.value,command,{...fromLoopback,headers:{...fromLoopback.headers,origin:'http://fixture.invalid'}})).statusCode,403)
       assert.equal((await post(route.value,{action:'wake'},fromLoopback)).statusCode,400)
@@ -109,7 +123,8 @@ if (process.argv[2] === 'writer') {
     const paths=dreamingPaths({home}), root=join(home,'sessions'), interactive=new Context(), worker=new Context();mkdirSync(paths.dreamingRoot,{recursive:true})
     const resident='native-resident', ordinary='native-ordinary';writeFileSync(paths.statePath, JSON.stringify({residentSessionId:resident}))
     try {
-      await interactive.plugin(nativePersistence,{role:'interactive',root}).await()
+      const interactiveFiber=interactive.plugin(nativePersistence,{role:'interactive',root})
+      await interactiveFiber.await()
       await worker.plugin(nativePersistence,{role:'dreaming',root}).await()
       const a=interactive.get('sessionPersistence'), b=worker.get('sessionPersistence')
       assert.ok(a&&b)
@@ -127,7 +142,52 @@ if (process.argv[2] === 'writer') {
       // The dedicated session is cold and no worker writer holds it.
       await assert.rejects(a.open(resident,'write'), { code:'bbff/session-profile-mismatch' })
       const resumed=await b.open(resident,'write');await resumed.close()
+      await interactiveFiber.dispose()
+      assert.equal(interactive.get('sessionPersistence'),undefined)
+      await assert.rejects(nativePersistence.apply(interactive,{role:'interactive',root}),/restart-only/)
     } finally { await worker.fiber.dispose();await interactive.fiber.dispose();process.env.DSH_HOME=old }
+  })
+  test('legacy composite applies settings, session mode and memory writes through dead PID locks', async t => {
+    const home=fixture(t), old=process.env.DSH_HOME, paths=dreamingPaths({home})
+    process.env.DSH_HOME=home
+    t.after(()=>{ if(old===undefined) delete process.env.DSH_HOME;else process.env.DSH_HOME=old })
+    const exited=spawn(process.execPath,['-e',''],{windowsHide:true,stdio:'ignore',env:{...process.env,DSH_HOME:home}})
+    const pid=exited.pid
+    await new Promise((resolve,reject)=>{exited.once('error',reject);exited.once('exit',code=>code===0?resolve():reject(Error('fixture exit '+code)))})
+    const settings=settingsPaths({home}),toggles=togglesPaths({home}),mutation=join(paths.dreamingRoot,'mutation.lock')
+    mkdirSync(settings.root,{recursive:true});mkdirSync(paths.dreamingRoot,{recursive:true})
+    for(const path of [settings.file+'.lock',toggles.file+'.lock',mutation]) writeFileSync(path,pid+'\n')
+    const route={}, defs=new Map(), root={id:'root',session:{header:{id:'root',cwd:home,isSeeded:false}}}, registration={events:[],tools:[],inject:[],resident:0}
+    const base=stub({root:home,route,registrations:registration,persistence:{}})
+    const ctx={...base,get(key){if(key==='tools')return {register(d){defs.set(d.name,d);return()=>{}}};if(key==='agents')return {get:id=>id===root.id?root:undefined,list:()=>[]};return base.get(key)}}
+    const dispose=legacy.apply(ctx,{dreamEnabled:false})
+    try {
+      assert(legacy.FAMILY_DESCRIPTOR.tools.includes('dream_commit'))
+      assert.equal((await post(route.value,{action:'memory-settings',sessionId:'root',settings:{routeTopK:5}})).statusCode,200)
+      assert.equal((await post(route.value,{action:'memory-mode',sessionId:'root',mode:'routed'})).statusCode,200)
+      const tool=defs.get('memory_write'),args={scope:'global',file:'hello.md',content:'fixture'},exec={agent:root}
+      const preview=await tool.execute(args,exec)
+      assert.equal((await tool.execute({...args,apply:true,previewToken:preview.previewToken},exec)).applied,true)
+      assert.equal(readFileSync(join(paths.memoryRoot,'hello.md'),'utf8'),'fixture')
+      assert.equal(settingsSnapshot(settings).settings.routeTopK,5)
+      assert.equal(loadToggles(toggles).sessions.root.mode,'routed')
+      for(const path of [settings.file+'.lock',toggles.file+'.lock',mutation]) assert.equal(existsSync(path),false)
+    } finally { await dispose() }
+  })
+  test('malformed lock records block the shared domains without modifying them', {timeout:10000}, async t => {
+    const home=fixture(t),paths=dreamingPaths({home}),settings=settingsPaths({home}),toggles=togglesPaths({home}),mutation=join(paths.dreamingRoot,'mutation.lock')
+    mkdirSync(settings.root,{recursive:true});mkdirSync(paths.dreamingRoot,{recursive:true})
+    const bad='{"pid":123,"token":"legacy"}'
+    for(const path of [settings.file+'.lock',toggles.file+'.lock',mutation]) writeFileSync(path,bad)
+    const {updateSharedSettings,updateSharedToggles}=await import('../lib/shared-settings.js')
+    stageChange({paths,runId:'blocked',file:'blocked.md',content:'never',now:1,reason:'test',evidence:'fixture'})
+    await Promise.all([
+      assert.rejects(updateSharedSettings(settings.file,{routeTopK:5}),/timed out acquiring lock/i),
+      assert.rejects(updateSharedToggles(toggles.file,()=>assert.fail('lock never acquired')),/timed out acquiring lock/i),
+      assert.rejects(commitStage({paths,runId:'blocked',now:2}),/timed out acquiring lock/i),
+    ])
+    for(const path of [settings.file+'.lock',toggles.file+'.lock',mutation]) assert.equal(readFileSync(path,'utf8'),bad)
+    for(const path of [settings.file,toggles.file,paths.changelogPath,join(paths.memoryRoot,'blocked.md')]) assert.equal(existsSync(path),false)
   })
   test('two real writers preserve both changes in shared toggles, settings and history', { timeout: 15000 }, async t => {
     const home=fixture(t), own=fileURLToPath(import.meta.url), children=['a','b'].map(label => {
@@ -135,11 +195,17 @@ if (process.argv[2] === 'writer') {
       return new Promise((done,reject)=>{proc.once('error',reject);proc.once('exit',(code,signal) => done({code,signal}))})
     })
     for(let i=0;!['a','b'].every(label=>existsSync(join(home,label+'.ready')));i++){if(i>300)break;await delay(10)}
-    writeFileSync(join(home,'go'),'')
+    const paths=dreamingPaths({home}), {withFileLock}=await import('../lib/storage-atomic.js')
+    await withFileLock(join(paths.dreamingRoot,'mutation'),async()=>{
+      writeFileSync(join(home,'go'),'')
+      for (let i=0; !['a','b'].every(label=>existsSync(join(home,label+'.committing')));i++) { if(i>100) throw Error('writers did not reach commit');await delay(10) }
+      await delay(100)
+      assert.equal(existsSync(paths.changelogPath),false,'neither writer crosses the held transaction lock')
+    })
     for(const result of await Promise.all(children)) assert.deepEqual(result,{code:0,signal:null})
     const toggles=loadToggles(togglesPaths({home}));assert.deepEqual(Object.keys(toggles.sessions).sort(),['a','b'])
     const effective=settingsSnapshot(settingsPaths({home})).settings;assert.equal(effective.routeTopK,5);assert.equal(effective.wakeIntervalHours,15)
-    const paths=dreamingPaths({home}), log=readFileSync(paths.changelogPath,'utf8').trim().split('\n').map(JSON.parse)
+    const log=readFileSync(paths.changelogPath,'utf8').trim().split('\n').map(JSON.parse)
     assert.deepEqual(log.filter(row=>row.kind==='create').map(row=>row.file).sort(),['a.md','b.md'])
     assert.equal(log.filter(row=>row.kind==='transaction-commit').length,2)
     for(const label of ['a','b']) assert.equal(readFileSync(join(paths.memoryRoot,label+'.md'),'utf8'),'# '+label)

@@ -52,18 +52,26 @@ export function createProfilePersistence(backend, { paths, role }) {
 }
 
 export const name = 'oh-my-bbff-memory-profile-persistence'
+// An ESM hot reload can replace this module, but not the root context or the realm.
+const restartFence = Symbol.for('oh-my-bbff.memory.profile-persistence-mounted')
+const mountedRoots = globalThis[restartFence] ||= new WeakSet()
 export async function apply(ctx, config) {
   const { role, ...nativeConfig } = config
   const allowedRole = role === 'interactive' || role === 'dreaming'
   if (!allowedRole) throw new Error('Memory persistence requires a fixed interactive/dreaming profile role.')
-  // Both services ship with DSH. Resolve JSONL beside the host's DSH tools rather than install a second runtime copy.
-  const native = createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))
-  const backendPlugin = await import(pathToFileURL(native.resolve('@deepseek-ai/dsh-session-persistence-jsonl')).href)
-  const paths = dreamingPaths({ home: process.env.DSH_HOME || join(homedir(), DEFAULT_DATA.storage.homeDefaultDirectory) })
-  const isolated = ctx.isolate('sessionPersistence')
-  const backend = isolated.plugin(backendPlugin, nativeConfig)
-  await backend.await()
-  const raw = isolated.get('sessionPersistence')
-  if (!raw?.stat || !raw?.open || !raw?.create || !raw?.list || !raw?.flush) throw new Error('The guarded DSH persistence backend is unavailable.')
-  ctx.provide('sessionPersistence', createProfilePersistence(raw, { paths, role }))
+  const root = ctx.root
+  if (mountedRoots.has(root) || ctx.get('sessionPersistence')) throw new Error('Split Memory persistence is restart-only; do not replace a live Session provider.')
+  mountedRoots.add(root)
+  try {
+    // Both services ship with DSH. Resolve JSONL beside the host's DSH tools rather than install a second runtime copy.
+    const native = createRequire(import.meta.resolve('@deepseek-ai/dsh-tools'))
+    const backendPlugin = await import(pathToFileURL(native.resolve('@deepseek-ai/dsh-session-persistence-jsonl')).href)
+    const paths = dreamingPaths({ home: process.env.DSH_HOME || join(homedir(), DEFAULT_DATA.storage.homeDefaultDirectory) })
+    const isolated = ctx.isolate('sessionPersistence')
+    const backend = isolated.plugin(backendPlugin, nativeConfig)
+    await backend.await()
+    const raw = isolated.get('sessionPersistence')
+    if (!raw?.stat || !raw?.open || !raw?.create || !raw?.list || !raw?.flush) throw new Error('The guarded DSH persistence backend is unavailable.')
+    ctx.provide('sessionPersistence', createProfilePersistence(raw, { paths, role }))
+  } catch (error) { mountedRoots.delete(root);throw error }
 }

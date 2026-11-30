@@ -18,7 +18,7 @@
 #
 # `inject` must stay identical to `export const inject` in index.js. Only services
 # whose absence would make the plugin inert are required; the resident's own
-# services (agents, agentPresets, sessionQuery, sessionPersistence,
+# services (agents, agentPresets, sessionQuery,
 # agentDefaultModel, sessionTitle, systemPrompt) are read through `ctx.get()` and
 # stay optional so the resident can degrade without disabling M1/M2.
 # The native `schedule` service is adopted through an optional child fiber

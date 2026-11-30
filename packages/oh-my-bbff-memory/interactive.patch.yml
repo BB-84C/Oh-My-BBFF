@@ -6,7 +6,7 @@
 - insert:
     - id: bbff-memory-interactive
       name: oh-my-bbff-memory/interactive
-      inject: [workingDirectory, webServer, tools]
+      inject: [workingDirectory, webServer, tools, sessionPersistence]
     - id: bbff-memory-interactive-persistence
       name: oh-my-bbff-memory/profile-persistence
       config:
