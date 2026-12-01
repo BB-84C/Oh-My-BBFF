@@ -1,5 +1,6 @@
 // Versioned offline format adapter; no DSH imports and no scheduler side effects.
-import {isAbsolute,parse,relative,resolve,sep} from 'node:path';
+import {pathKey,containsPath,workspaceOwner} from './workspace-routing.js';
+export {pathKey,containsPath};
 
 export const WORKER_PROFILE='bbff-dreaming';
 export const WORKSPACE_FILE='workspace.json', SCHEDULE_FILE='schedule.json';
@@ -11,13 +12,6 @@ const object=v=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const identity=v=>typeof v==='string'&&v.length>0&&v.trim()===v;
 const bytes=v=>Buffer.from(JSON.stringify(v,null,2)+'\n');
 const profileName=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(v)&&!reserved.has(v)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(v);
-export function pathKey(value){
-  if(!identity(value)||!isAbsolute(value)||resolve(value)===parse(resolve(value)).root)throw Error('Invalid absolute workspace ownership path');
-  const p=resolve(value);return process.platform==='win32'?p.toLowerCase():p;
-}
-export function containsPath(base,path){
-  const rel=relative(base,path);return rel===''||(!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep));
-}
 function sequence(value,label){
   if(!Array.isArray(value)||value.some(v=>!identity(v))||new Set(value).size!==value.length)throw Error(`Invalid ${label} sequence`);
   return value;
@@ -78,7 +72,8 @@ export function ownershipSpec(spec){
 }
 function owners(spec,workspaces){
   const p=ownershipSpec(spec), memberships=new Map(), seenPaths=new Set(), reservedIds=new Set([p.residentSessionId,...p.previousResidentSessionIds]);
-  const byCwd=path=>{const key=pathKey(path);return key===p.dreamingCwd?WORKER_PROFILE:p.workspaceRules.find(row=>containsPath(row.path,key))?.profile??p.defaultProfile;};
+  const policy={...p,privateWorkspace:{path:p.dreamingCwd,profile:WORKER_PROFILE}};
+  const byCwd=path=>workspaceOwner(policy,pathKey(path));
   for(const row of Object.values(workspaces)){
     const key=pathKey(row.path), owner=byCwd(key);
     if(seenPaths.has(key))throw Error('Duplicate workspace path');seenPaths.add(key);

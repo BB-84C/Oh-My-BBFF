@@ -32,6 +32,7 @@
       "default": "./dsh-adapter.js"
     },
     "./storage-ownership": "./storage-ownership.js",
+    "./workspace-routing": "./workspace-routing.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
@@ -44,6 +45,7 @@
     "DSH_ADAPTER.md",
     "storage-ownership.js",
     "storage-atomic.js",
+    "workspace-routing.js",
     "STORAGE_OWNERSHIP.md",
     "NATIVE_TOOL_EFFECTS.md",
     "NATIVE_TOOL_SOURCE_BASELINE.json",

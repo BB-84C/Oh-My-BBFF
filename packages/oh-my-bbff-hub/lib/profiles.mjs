@@ -8,6 +8,7 @@ import {promisify} from 'node:util';
 import {writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
+import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
 
 const exec=promisify(execFile);
 const error=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -123,7 +124,8 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       };
       await Promise.all([exported(`./${role}`,2**20),exported('./profile-persistence',2**20),...(worker?[exported('./resident-boundary',2**20)]:[])]);
       const patch=await readFile(await exported(`./${role}.patch.yml`,65536),'utf8');
-      return JSON.stringify({sharedHome:manifest['oh-my-bbff']?.sharedHome===1,abi:manifest['oh-my-bbff']?.memoryRoleContract,patch});
+      return JSON.stringify({sharedHome:manifest['oh-my-bbff']?.sharedHome===1,abi:manifest['oh-my-bbff']?.memoryRoleContract,patch,
+        widgetsRouting:!worker&&widgetsSupportsRouting(profile.bundles.find(row=>row.id===WIDGETS_ROW))});
     }
     if(argv[0]==='profiles'&&argv[1]==='derivative-root'&&argv.length===4){
       const target=await profileDir(n,argv[2]);await profileDir(n,argv[3]);

@@ -6,6 +6,7 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
 import {parseDocument} from 'yaml';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
+import {WIDGETS_ROW,assertForeignRouting} from './foreign-routing.mjs';
 import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionArchivePending,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
 export const WORKER=WORKER_PROFILE;
@@ -191,7 +192,7 @@ export function verifyMemoryRole(profile,installed){
   return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${id}-persistence\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
-export function overlayFor(p,{armSchedules=p.armSchedules??false}={}){
+export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting}={}){
   if(!p?.rolePatch||!['interactive','dreaming'].includes(p.role)||armSchedules&&p.armSchedules!==true)throw Error('A verified partition role and arming proof are required');
   let rolePatch=p.rolePatch.trimEnd();
   if(p.name===WORKER){
@@ -201,9 +202,13 @@ export function overlayFor(p,{armSchedules=p.armSchedules??false}={}){
   }
   const blocks=[rolePatch,`- id: storage-json\n  config:\n    root: !!js ${STORAGE}`,`- id: schedule\n  disabled: ${!armSchedules}`];
   if(p.name===WORKER)for(const id of disabledRows)if(id!=='session-controller')blocks.push(`- id: ${id}\n  disabled: true`);
+  if(foreignSessionRouting){
+    if(p.role!=='interactive'||!armSchedules||!foreignSessionRouting.workProfiles.includes(p.name))throw Error('Foreign-session routing requires a verified work profile');
+    blocks.push(`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(foreignSessionRouting)}`);
+  }
   return blocks.join('\n')+'\n';
 }
-export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false}={}){
+export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false,foreignSessionRouting}={}){
   if(typeof dump!=='string'||dump.length>16*1024*1024)throw Error('Invalid native composition readback');
   const sections=new Map();let current;
   for(const line of dump.split(/\r?\n/)){
@@ -217,7 +222,8 @@ export function assertComposition(dump,profile,{armSchedules=profile.armSchedule
   if(!sections.get('storage-json')?.includes('    root: !!js '+STORAGE)||down('storage-json'))throw Error('Wrong effective storage root for profile');
   if(!named('schedule','@deepseek-ai/dsh-schedule')||!!down('schedule')===armSchedules)throw Error('Wrong native Schedule arming state');
   if(!named(`bbff-memory-${role}`,`oh-my-bbff-memory/${worker?'dreaming':'interactive'}`)||down(`bbff-memory-${role}`)||!named(`bbff-memory-${role}-persistence`,'oh-my-bbff-memory/profile-persistence')||down(`bbff-memory-${role}-persistence`)||!sections.get(`bbff-memory-${role}-persistence`)?.includes(`    role: ${worker?'dreaming':'interactive'}`)||!down('session-persistence-jsonl')||!down('oh-my-bbff-memory')||sections.has(`bbff-memory-${other}`)||sections.has(`bbff-memory-${other}-persistence`))throw Error('Wrong effective Memory composition or persistence role');
-  for(const [id,lines] of sections)if(named(id,'oh-my-bbff-scope')&&!down(id))throw Error('Scope must be inactive in the partitioned topology');
+  for(const id of sections.keys())if(named(id,'oh-my-bbff-scope')&&!down(id))throw Error('Scope must be inactive in the partitioned topology');
+  if(foreignSessionRouting)assertForeignRouting(dump,foreignSessionRouting);
   if(worker){
     if(!down('session-controller'))throw Error('Unsafe enabled worker Session controller');
     for(const id of disabledRows)if(sections.has(id)&&!down(id))throw Error(`Unsafe enabled worker row: ${id}`);

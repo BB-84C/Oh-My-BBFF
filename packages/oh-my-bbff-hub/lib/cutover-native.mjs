@@ -12,7 +12,8 @@ import {isV2,managedRows,runtimeStamp,validateState,zeroRetry,DREAMING_PROFILE} 
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {createLaunchOps,redactLog} from './launch.mjs';
 import {nativeProfileRunner,recordProfileLineage} from './profiles.mjs';
-import {readStorages,pathKey,containsPath,ownershipSpec,splitStorages,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
+import {readStorages,pathKey,ownershipSpec,splitStorages,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
+import {workspaceOwner} from './workspace-routing.js';
 import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending,archiveRolledBackPartition,inspectTerminalUndoStorage} from './migrate-storages.mjs';
 import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
 import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
@@ -414,11 +415,12 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const expected=name=>forward?activated?.outputs[name]:rolledBack?.output;
     const fieldMatches=(files,id,approval)=>storageApprovalHashes(files)[id]===approval?.[id];
     await check('workspace-ownership','Native workspace IDs, paths and memberships are under their approved owners.',()=>{
-      const ids=new Set(), seenPaths=new Set(), sessions=new Set();
+      const ids=new Set(), seenPaths=new Set(), sessions=new Set(), routed=ownershipSpec(b.own);
+      const policy={...routed,privateWorkspace:{path:routed.dreamingCwd,profile:DREAMING_PROFILE}};
       for(const {name,files,doc} of allRows()){
         if(exact)must(expected(name)&&fieldMatches(files,WORKSPACE_FILE,expected(name)),`${name} workspace bytes differ from the approval.`);
         for(const [id,row] of Object.entries(doc.ws)){
-          const key=pathKey(row.path), owner=key===pathKey(b.own.dreamingCwd)?DREAMING_PROFILE:[...b.own.workspaceRules].sort((a,z)=>z.path.length-a.path.length).find(r=>containsPath(r.path,key))?.profile??b.own.defaultProfile;
+          const key=pathKey(row.path), owner=workspaceOwner(policy,key);
           must(!ids.has(id)&&!seenPaths.has(key)&&(!forward||owner===name),`Duplicate or misowned workspace ${id}.`);
           ids.add(id);seenPaths.add(key);
           for(const sid of row.sessionIds){must(!sessions.has(sid),`Duplicate workspace membership ${sid}.`);sessions.add(sid);}

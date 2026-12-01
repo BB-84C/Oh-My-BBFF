@@ -2,12 +2,14 @@ import {once} from 'node:events';
 import {createServer as reserveSocket} from 'node:net';
 import {readDoorRegistration} from './door-control.mjs';
 import {doorLink} from './door-link.mjs';
+import {routingForVerifiedWork} from './foreign-routing.mjs';
+import {containsPath} from './workspace-routing.js';
 import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hubPaths,resolveDshHome,HUB_PORT,PROFILE,isHubProfile} from './hub-paths.js';
 import {DREAMING_PROFILE,emptyInstance,isPort,isV2,isInstanceProfile,managedRows,openState,runtimeStamp,validateState} from './state.mjs';
-import {join,isAbsolute,relative,resolve} from 'node:path';
+import {join,isAbsolute,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as partition from './partition-launch.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
@@ -117,9 +119,11 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
     catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
     const p=partition.verifyMemoryRole(partitionRow(key),installed);
-    return {...binding,overlay:partition.overlayFor(p,{armSchedules:true}),assertComposition:stdout=>{
-      try{partition.assertComposition(stdout,p,{armSchedules:true});}
-      catch{throw partition.memoryRoleFailure(`Cannot start ${key}: the effective profile does not provide the required Memory role and storage configuration.`);}
+    const foreignSessionRouting=installed.widgetsRouting===true?routingForVerifiedWork(p,proof?.approval.ownership):null;
+    const overlayOptions={armSchedules:true,foreignSessionRouting};
+    return {...binding,overlay:partition.overlayFor(p,overlayOptions),assertComposition:stdout=>{
+      try{partition.assertComposition(stdout,p,overlayOptions);}
+      catch{throw partition.memoryRoleFailure(`Cannot start ${key}: live composition does not match the verified storage, Memory, or Widgets overlay.`);}
     }};
   }
   const exactReady=key=>routes.get(key)?.current()??null;
@@ -295,7 +299,6 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
   async function workspaces(){
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
-    const owns=(dir,p)=>{const r=relative(resolve(dir),resolve(p));return !r||!isAbsolute(r)&&r!=='..'&&!r.startsWith('..\\')&&!r.startsWith('../');};
     for(const key of Object.keys(s.instances)){
       if(key===s.escapeProfile)continue;
       const p=partitionRow(key);
@@ -314,7 +317,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         const r=native.tables.workspaces[id];
         if(typeof id!=='string'||seen.has(id)||typeof r?.path!=='string'||!isAbsolute(r.path))throw failure('WORKSPACES_UNAVAILABLE',503);
         seen.add(id);
-        const explicit=rules.find(x=>owns(x.path,r.path));
+        const explicit=rules.find(x=>containsPath(x.path,r.path));
         items.push({workspaceId:id,name:typeof r.name==='string'?r.name:r.path,path:r.path,profile:key,source:explicit?.profile===key?'explicit':'default'});
       }
     }
