@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.15 — open Hub workspace and session links
+
+- Work instances launched by the Hub can open a verified workspace or session link through native DSH navigation. The authenticated instance checks the target against its current ownership policy before opening it. Wrong-instance links do not open a session or redirect automatically.
+
 ## 1.0.13 — recover incomplete skills and preserve strict permissions
 
 - After a transient failure or partial skills result, the next explicit read retries only the selected skill view. A successful idle view remains event-cached.

@@ -16,6 +16,7 @@
 import ROOT_PACKAGE from './package.json' with {type:'json'}
 import { join } from 'node:path'
 import { createForeignSessions, parseRouting } from './lib/foreign-sessions.js'
+import { createNavigationRoute, parseHubNavigation } from './lib/deep-link.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage, resolveForeignPolicyStorage } from './lib/storage.js'
 import { transactShared } from './lib/storage-ownership.js'
@@ -48,7 +49,17 @@ export function apply(ctx,config={}) {
   const storage=resolveWidgetsStorage(profileContext)
   const home=()=>storage.notes.root
   const foreignPolicy=parseRouting(config?.foreignSessionRouting,profileContext.name)
-  let foreignSessions
+  const hubNavigation=parseHubNavigation(config?.hubNavigation)
+  let navigationScope,foreignSessions
+  if(foreignPolicy&&hubNavigation&&typeof ctx.inject==='function')ctx.inject(['connection','workspaceRegistry','sessionPersistence'],scope=>{
+    scope.effect(()=>{
+      const lifetime=new AbortController()
+      const route=createNavigationRoute({profile:profileContext.name,policy:foreignPolicy,config:hubNavigation,get:name=>scope.get(name),signal:lifetime.signal})
+      const dispose=scope.get('connection').fetch.register(route)
+      navigationScope=scope
+      return async()=>{lifetime.abort();if(navigationScope===scope)navigationScope=undefined;await dispose()}
+    },'oh-my-bbff-widgets: authenticated Hub navigation')
+  })
   if(foreignPolicy){
     const stateFile=resolveForeignPolicyStorage(profileContext).path
     const activate=scope=>{
@@ -319,7 +330,7 @@ export function apply(ctx,config={}) {
             }
             // 0.14.0 — family diagnostics (registered modules, no session needed).
             if (action === 'family') {
-              sendJson(res, {...familyPayload(family),foreignSessionsEnabled:!!foreignPolicy})
+              sendJson(res, {...familyPayload(family),foreignSessionsEnabled:!!foreignPolicy,hubNavigationEnabled:navigationScope!==undefined})
               return
             }
             if (action === 'foreign-sessions') {

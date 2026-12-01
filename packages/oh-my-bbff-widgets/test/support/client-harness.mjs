@@ -151,11 +151,11 @@ const EXPOSE = ['kitFor', 'renderSettingsLayout', 'SettingsLayout', 'SettingHelp
  * Load the real bundle and apply it with the services a browser host provides.
  * `modules` populates the family registry view the client keys namespaces from.
  */
-export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modules = [], getResponse, clientPath, contextFactory } = {}) {
+export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modules = [], getResponse, clientPath, contextFactory, windowInit, globals } = {}) {
   const runtime = createRuntime()
   const warnings = []
   const sandbox = {
-    window: {}, fetch: null, setInterval, clearInterval, setTimeout, clearTimeout,
+    window: windowInit || {}, fetch: null, setInterval, clearInterval, setTimeout, clearTimeout, ...globals,
     console: { warn: (...parts) => warnings.push(parts.join(' ')), log: () => {}, error: (...parts) => warnings.push(parts.join(' ')) },
   }
   sandbox.globalThis = sandbox
@@ -196,7 +196,7 @@ export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modu
   sandbox.fetch = async (url, options) => {
     let body = {}
     try { body = JSON.parse((options && options.body) || '{}') } catch {}
-    const value = (getResponse && getResponse(body)) || settingsResponse
+    const value = (getResponse && await getResponse(body, url, options)) || settingsResponse
     return { ok: true, status: 200, json: async () => value }
   }
   const ctx = contextFactory ? contextFactory(baseCtx, services) : baseCtx

@@ -6,6 +6,10 @@
   "ui": {
     "notesTitle": "笔记",
     "foreignSession.belongs": "属于 {profile}",
+    "hubNavigation.wrongOwner": "这条链接属于另一个工作实例，请从 Hub 打开。",
+    "hubNavigation.unavailable": "无法打开这条链接，请在 Hub 重新选择会话或工作区。",
+    "hubNavigation.openHub": "打开 Hub",
+    "hubNavigation.dismiss": "关闭",
     "notesSub": "全局备忘 · 不进会话、不进模型请求",
     "settingsTitle": "BBFF 设置",
     "settingsSub": "全局设置 · 已注册模块与诊断",

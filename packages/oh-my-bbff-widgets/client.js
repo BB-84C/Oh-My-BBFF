@@ -935,6 +935,7 @@ window.__ModuleLoader__.load({
         if (!value || value.ok === false || !Array.isArray(value.modules)) return
         UI_REGISTRY.root = value.root || null
         UI_REGISTRY.foreignSessionsEnabled = value.foreignSessionsEnabled === true
+        UI_REGISTRY.hubNavigationEnabled = value.hubNavigationEnabled === true
         UI_REGISTRY.diagnostics = value.diagnostics || []
         UI_REGISTRY.familyModules = value.modules.filter((module) => module && typeof module.id === 'string')
         syncModuleNamespaces({ root: value.root, modules: UI_REGISTRY.familyModules })
@@ -3543,6 +3544,86 @@ window.__ModuleLoader__.load({
       return h('span', { 'data-bbff-foreign-session': 'true' }, rootT('foreignSession.belongs', { profile: foreignLabels[sessionId] }))
     }
 
+    // One navigation per Hub-supplied fragment. The authenticated Host validates the
+    // canonical intent before the native UI can retain or create any Session.
+    const HUB_OPEN_PREFIX = '#bbff-open='
+    const HUB_NAVIGATION_PATH = '/api/bbff/hub-navigation'
+    function startHubNavigation(ctx, hash) {
+      const lifetime = new AbortController()
+      const sources = ['workspaces', 'sessions'].map(key => ctx.get(key).list)
+      const unsubscribe = []
+      let notice, started = false, navigation
+      const current = () => !lifetime.signal.aborted && !navigation?.aborted && window.location.hash === hash
+      const consume = () => window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+      const stopWaiting = () => { for (const stop of unsubscribe.splice(0)) stop() }
+      function safeReturnUrl(value) {
+        if (typeof value !== 'string') return null
+        try {
+          const url = new URL(value)
+          return (url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1') && url.origin !== window.location.origin && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash ? url.href : null
+        } catch { return null }
+      }
+      function showFailure(response) {
+        if (lifetime.signal.aborted) return
+        const card = document.createElement('div')
+        card.setAttribute('role', 'alert')
+        card.setAttribute('data-bbff-hub-navigation', 'failed')
+        card.setAttribute('style', 'position:fixed;inset:auto 16px 16px auto;z-index:1000;max-width:min(360px,calc(100vw - 32px));padding:12px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1)')
+        const message = document.createElement('div')
+        message.textContent = rootT(response?.code === 'wrong-owner' ? 'hubNavigation.wrongOwner' : 'hubNavigation.unavailable')
+        card.append(message)
+        const href = response?.code === 'wrong-owner' ? safeReturnUrl(response.returnUrl) : null
+        if (href) {
+          const link = document.createElement('a')
+          link.href = href; link.rel = 'noreferrer'; link.textContent = rootT('hubNavigation.openHub'); card.append(link)
+        }
+        const dismiss = document.createElement('button')
+        dismiss.type = 'button'; dismiss.textContent = rootT('hubNavigation.dismiss'); dismiss.onclick = () => card.remove()
+        card.append(dismiss); document.body.append(card); notice = card
+      }
+      const timer = setTimeout(() => {
+        if (current()) { consume(); showFailure() }
+        lifetime.abort(); stopWaiting()
+      }, 8000)
+      const moved = () => { if (window.location.hash !== hash) { lifetime.abort(); clearTimeout(timer); stopWaiting() } }
+      const superseded = () => { if (!lifetime.signal.aborted && window.location.hash === hash) consume() }
+      window.addEventListener('hashchange', moved)
+      window.addEventListener('popstate', moved)
+      async function navigate() {
+        if (!current()) return
+        try {
+          const encoded = hash.slice(HUB_OPEN_PREFIX.length)
+          if (!encoded || encoded.length > 768) throw Error('Invalid Hub link')
+          const raw = decodeURIComponent(encoded)
+          navigation = ctx.get('layout').beginNavigation()
+          navigation.addEventListener('abort', superseded, { once: true })
+          const response = await fetch(HUB_NAVIGATION_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw, signal: AbortSignal.any([lifetime.signal, navigation]) })
+          const result = await response.json()
+          if (!current()) return
+          const target = result?.target
+          if (!response.ok || result?.ok !== true || JSON.stringify(target) !== raw || !['session', 'workspace'].includes(target?.kind)) {
+            consume(); showFailure(result); return
+          }
+          // Consume before committing navigation so a bundle reload cannot repeat native creation.
+          consume()
+          const ui = ctx.get('uiWorkspace')
+          try {
+            if (target.kind === 'session') ui.openSession(target.sessionId)
+            else await ui.openWorkspace(target.workspaceId)
+          } catch { showFailure() }
+        } catch {
+          if (current()) { consume(); showFailure() }
+        } finally { clearTimeout(timer); navigation?.removeEventListener('abort', superseded) }
+      }
+      function ready() {
+        if (started || !current() || sources.some(source => source.getSnapshot().phase !== 'ready')) return
+        started = true; stopWaiting(); void Promise.resolve().then(navigate)
+      }
+      for (const source of sources) unsubscribe.push(source.subscribe(() => { void Promise.resolve().then(ready) }))
+      ready()
+      return () => { lifetime.abort(); clearTimeout(timer); stopWaiting(); navigation?.removeEventListener('abort', superseded); window.removeEventListener('hashchange', moved); window.removeEventListener('popstate', moved); notice?.remove() }
+    }
+
     function GoalTabTitle(props) {
       const t = rootT
       return h('span', null, t('statusTab'))
@@ -3590,6 +3671,13 @@ window.__ModuleLoader__.load({
         } catch (error) {
           recordServiceFailure('client-call-threw', { service: 'locale', method: 'register', phase: 'registration', error: errorMessage(error) })
           return
+        }
+
+        const hubHash = window.location?.hash
+        if (UI_REGISTRY.hubNavigationEnabled && hubHash?.startsWith(HUB_OPEN_PREFIX)) {
+          ctx.inject(['workspaces', 'sessions', 'uiWorkspace', 'layout'], scope => {
+            scope.effect(() => startHubNavigation(scope, hubHash), 'oh-my-bbff: verified Hub open link')
+          })
         }
 
         if (UI_REGISTRY.foreignSessionsEnabled) registerSlots('foreign session row label', () => {

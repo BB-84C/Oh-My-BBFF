@@ -6,6 +6,10 @@
   "ui": {
     "notesTitle": "Notes",
     "foreignSession.belongs": "Belongs to {profile}",
+    "hubNavigation.wrongOwner": "This link belongs to a different work instance. Open it from the Hub.",
+    "hubNavigation.unavailable": "This link could not be opened. Choose the session or workspace again in the Hub.",
+    "hubNavigation.openHub": "Open the Hub",
+    "hubNavigation.dismiss": "Dismiss",
     "notesSub": "Global notes · never enters a session or a model request",
     "settingsTitle": "BBFF settings",
     "settingsSub": "Global settings · registered modules and diagnostics",
