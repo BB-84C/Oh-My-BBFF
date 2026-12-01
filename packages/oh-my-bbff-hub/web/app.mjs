@@ -7,7 +7,7 @@ let viewer=null, roster=null, remoteInfo=null, rosterKey='', reachKey='', reachB
 const noteTimers=new Map();
 const can=name=>viewer?.can?.[name]!==false;
 // A Hub that manages several profiles says so with schemaVersion 2. Without it none of the newer controls are mounted.
-let v2=false, defaultProfile=null, unmanaged=false, registry=null, atlas=null, dream=null, slowAt=0, shelfKey='', atlasKey='', dreamBusy=false;
+let v2=false, defaultProfile=null, unmanaged=false, unmanagedMessage=null, registry=null, atlas=null, dream=null, slowAt=0, shelfKey='', atlasKey='', dreamBusy=false;
 const plans=new Map(), shelves=new Map(), inventories=new Map(), busyProfiles=new Set();
 // The newer capabilities must be granted in so many words; a Hub that does not mention one has not granted it.
 const may=name=>v2&&viewer?.can?.[name]===true;
@@ -1149,6 +1149,7 @@ function paint(){
   for(const row of rows)paintUnit(row);
   rows.forEach((row,index)=>{const root=units.get(row.profile).root;if(unitsEl.children[index]!==root)unitsEl.insertBefore(root,unitsEl.children[index]??null);});
   $('unmanaged').hidden=!(unmanaged&&listed);
+  put($('unmanagedDetail'),unmanagedMessage??'A DSH process outside Hub may hold sessions or storage that these profiles need. Check it on the local Hub before starting another instance.');
   const answer=verdict();
   app.dataset.tone=answer.tone;
   put($('verdictText'),answer.title);
@@ -1221,6 +1222,7 @@ async function refresh(){
     if(v2){const rank=row=>row.role==='escape'?2:row.profile===body.defaultWorkProfile?0:1;rows.sort((a,b)=>rank(a)-rank(b));}
     defaultProfile=v2&&typeof body.defaultWorkProfile==='string'?body.defaultWorkProfile:null;
     unmanaged=v2&&body.unmanaged?.detected===true;
+    unmanagedMessage=typeof body.unmanaged?.message==='string'?body.unmanaged.message:null;
     online=true;lastContact=new Date();
     await loadManaged();
     show('live');

@@ -10,6 +10,7 @@ import {setTimeout as nap} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {serveHub} from '../lib/hub.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
+import {nativeFixtureActors} from './native-fixture-actors.mjs';
 import {windowsAdapter,sameIdentity} from '../lib/windows.mjs';
 import {parseLaunchToken} from '../lib/launch.mjs';
 const cap=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
@@ -27,7 +28,7 @@ Object.assign(process.env,{TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:env.
 assert.ok(process.argv[3],'Usage: node test/e2e.mjs <artifact-directory> <DSH entry> [exact baseline receipt]');
 const entry=await realpath(resolve(process.argv[3]));
 const preload=fileURLToPath(new URL('../lib/no-console-window.cjs',import.meta.url));
-const native=windowsAdapter(), created=[];
+const native=windowsAdapter(), actors=nativeFixtureActors(native), created=[];
 const adapter={...native,async inventory(){
   const result=await native.inventory();
   // This exemption exists only in the owned, virgin-home harness. The live producer is unchanged
@@ -45,7 +46,7 @@ const state=()=>JSON.parse(readFileSync(hubPaths(home).state,'utf8')).instances.
 try {
   assert.equal(existsSync(home),false);
   assert.ok(!baseline||sameIdentity(await native.inspect(baseline.pid),baseline),'Production identity changed before test');
-  hub=await serveHub({home,port,entry,dshNode:process.execPath,env,adapter,onError:e=>{hubErrors.push(e.message);record('hub-error',{message:e.message});}});
+  hub=await serveHub({home,port,entry,dshNode:process.execPath,env,adapter,launchOps:actors.launchOps,onError:e=>{hubErrors.push(e.message);record('hub-error',{message:e.message});}});
   const paths=hub.paths;for(const d of paths.directories)assert.ok(existsSync(d),d);
   assert.equal(hub.supervisor.view().status,'STOPPED');assert.equal(state().process,null);
   await assert.rejects(serveHub({home,port,adapter,entry,env}),{code:'EADDRINUSE'});
@@ -74,7 +75,7 @@ try {
     record('auto-relaunch',{oldPid:initial.process.pid,newPid:replacement.process.pid,failures:replacement.retry.consecutiveFailures});
     await hub.close();
     const still=await native.inspect(replacement.process.pid);assert.ok(sameIdentity(still,replacement.process));
-    hub=await serveHub({home,port,entry,dshNode:process.execPath,env,adapter});await wait(()=>hub.supervisor.view().status==='READY');
+    hub=await serveHub({home,port,entry,dshNode:process.execPath,env,adapter,launchOps:actors.launchOps});await wait(()=>hub.supervisor.view().status==='READY');
     assert.ok(sameIdentity(state().process,replacement.process));record('adopt',{pid:replacement.process.pid,creationKey:replacement.process.creationKey});
     file('recovery-ready.json',{pid:replacement.process.pid,port});
     if(automatic){
@@ -90,8 +91,8 @@ try {
 }catch(e){record('failure',{message:e.message,stack:e.stack});process.exitCode=1;}
 finally {
   try {
-    if(hub){const row=state();if(row.process&&!created.some(x=>sameIdentity(row.process,x)))created.push(row.process);if(row.launch)await go('stop');await hub.close();}
-    for(const p of created){const current=await native.inspect(p.pid);if(sameIdentity(current,p))await adapter.terminate(p);assert.ok(!sameIdentity(await native.inspect(p.pid),p));}
+    try{await hub?.close();}finally{await actors.dispose();}
+    for(const p of created)assert.ok(!sameIdentity(await native.inspect(p.pid),p));
     const inventory=await native.inventory();const remaining=inventory.processes.filter(p=>p.commandLine?.includes(home));
     assert.deepEqual(remaining,[]);assert.ok(!baseline||sameIdentity(await native.inspect(baseline.pid),baseline));
     file('finished.json',{exit:process.exitCode??0,productionUnchanged:true,remaining,created:created.map(({pid,creationKey})=>({pid,creationKey})),hubErrors});

@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hubPaths} from '../lib/hub-paths.js';
 import {createLaunchOps} from '../lib/launch.mjs';
-import {makeHandleAdapter} from '../lib/native-handle.mjs';
+import {makeHandleAdapter,waitProcessExit} from '../lib/native-handle.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from '../lib/native-stop.mjs';
 const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
 const preload=fileURLToPath(new URL('../lib/no-console-window.cjs',import.meta.url));
@@ -79,7 +79,10 @@ test('failed capture terminates only the ChildProcess the Hub spawned',opts,asyn
   for(const d of [paths.run,paths.cwd,paths.logs])await mkdir(d,{recursive:true});
   const real=makeHandleAdapter();let child;
   const ops=createLaunchOps({paths,adapter:{handles:{open(pid){child=real.open(pid);throw Error('injected capture failure');}}}});
-  t.after(async()=>{if(child?.active()){const stop=real.open(child.pid,{filetime:child.filetime,signal:true});try{stop?.terminate();}finally{stop?.close();}}child?.close();});
+  t.after(async()=>{try{
+    if(child?.active()){const stop=real.open(child.pid,{filetime:child.filetime,signal:true});
+      try{stop?.terminate();if(stop)assert.ok(await waitProcessExit(stop,5000));}finally{stop?.close();}}
+  }finally{child?.close();}});
   await assert.rejects(ops.spawn({generation,exe:process.execPath,args:['-e','setTimeout(()=>{},6000)']}),/injected capture failure/);
   assert.ok(child);
   const until=Date.now()+2000;while(child.active()&&Date.now()<until)await delay(25);

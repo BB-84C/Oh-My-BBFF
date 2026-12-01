@@ -1,3 +1,4 @@
+import {competingWritersMessage} from './writer-diagnostics.mjs';
 import {once} from 'node:events';
 import manifest from '../package.json' with {type:'json'};
 import {makeProfileSetup} from './profile-setup.mjs';
@@ -50,7 +51,7 @@ async function selectPublicPort(wanted,excluded){
 }
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local});
 
-export function fleetWriterStatus(sample,rows,hasHandle){
+function fleetWriters(sample,rows,hasHandle){
   if(!sample)return null;
   const owned=new Map();
   for(const [key,row] of rows){
@@ -58,8 +59,10 @@ export function fleetWriterStatus(sample,rows,hasHandle){
     if(p?.ownerId===sample.ownerId&&p?.sessionId===sample.sessionId&&hasHandle(key,row))owned.set(p.pid,p);
   }
   const descendant=ownedDescendants(sample,owned);
-  return sample.processes.some(x=>(!x.ownerId||x.ownerId===sample.ownerId)&&!sameIdentity(x,owned.get(x.pid))&&!descendant(x))||(sample.uninspectablePids?.length??0)>0;
+  return {rows:sample.processes.filter(x=>(!x.ownerId||x.ownerId===sample.ownerId)&&!sameIdentity(x,owned.get(x.pid))&&!descendant(x)),pids:sample.uninspectablePids??[]};
 }
+const writersDetected=writers=>writers?!!(writers.rows.length||writers.pids.length):null;
+export const fleetWriterStatus=(sample,rows,hasHandle)=>writersDetected(fleetWriters(sample,rows,hasHandle));
 async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
   const scans=advisoryScan(()=>adapter.inventory('advisory')), routes=new Map();
   const supervisors=new Map(), opsByName=new Map(), gates=new Map(), receipts=new Map(), pending=new Map();
@@ -286,7 +289,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const {backendPort,competingPids,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
-    const competing=expected&&unmanaged?'WARNING: another serving DSH could share this storage. Inspect ownership before starting another instance.':null;
+    const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
     return {...safe,status,lastError:needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
       sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
@@ -498,7 +501,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }
     await options.door?.sync(snapshot());
     await workerSupervisor?.tick();await routes.get(DREAMING_PROFILE)?.verify();
-    unmanaged=fleetWriterStatus(await scans.read(),managedRows(snapshot()),(key,r)=>{
+    unmanaged=fleetWriters(await scans.read(),managedRows(snapshot()),(key,r)=>{
       try{return opsByName.get(key)?.handle(r)?.active()===true;}catch{return false;}
     });
   };
@@ -526,7 +529,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>{const detected=writerStatus();return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local,detected))};},
+    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,cookie){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};
@@ -674,7 +677,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(servePlan)addRoutes(servePlan.hub,{...servePlan.web,scheme:'https',origin:`https://${servePlan.web.authority}`});
     tailControl=tailscaleControl(servePlan,{snapshotDir:paths.run,run:tailscaleRunner});
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
-    ops=createLaunchOps({paths,hubPort:port,adapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
+    ops=(options.launchOps??createLaunchOps)({paths,hubPort:port,adapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
     supervisor=makeSupervisor({store,ops,profile,memoryLimit:options.memoryLimit});
     startLegacy=()=>{
       if(registered)tunnels=startRelayRoutes(relay,registered,{hub:port,web:gatePort},(p,on)=>relayState.set(p,on));

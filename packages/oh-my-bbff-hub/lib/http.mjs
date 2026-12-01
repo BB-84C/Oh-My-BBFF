@@ -131,7 +131,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       }
       if(extended)return send(res,404,{code:'NOT_FOUND'});
       if(method==='GET'&&path==='/api/v1/instances'){
-        const row=ctl.view(), direct=local&&directAvailability?.();
+        const detail=ctl.view(), row=local?detail:{...detail,lastError:detail.lastError?'Instance needs local attention':null,competingPids:[]}, direct=local&&directAvailability?.();
         return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[direct?{...row,can:{...row.can,openDirect:direct.openDirect},directOpenUnavailableReason:direct.reason}:row]});
       }
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){

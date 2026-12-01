@@ -16,6 +16,7 @@ import {newInstance,openState} from '../lib/state.mjs';
 import {openAuth} from '../lib/auth.mjs';
 import {nativeProfileRunner} from '../lib/profiles.mjs';
 import {windowsAdapter} from '../lib/windows.mjs';
+import {nativeFixtureActors} from './native-fixture-actors.mjs';
 
 const exec=promisify(execFile),native=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
 const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootstrap-ui/backend/',import.meta.url));
@@ -37,14 +38,16 @@ async function fixture(t){
   assert.match(home,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]bootstrap-ui[\\/]backend[\\/]/i);
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(SYSTEMROOT|WINDIR|PATH|PATHEXT|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|USERNAME|USERDOMAIN|NUMBER_OF_PROCESSORS)$/i.test(key))), DSH_HOME:home,HOME:home,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(home,'store'),npm_config_cache:join(home,'npm-cache'),DSH_TELEMETRY_DISABLED:'1',NO_COLOR:'1'};
   const hubPort=await port(), escapePort=await port(), paths=hubPaths(home), origin=`http://127.0.0.1:${hubPort}`;
-  const raw=windowsAdapter(), owned=x=>x.commandLine?.toLowerCase().includes(home.toLowerCase());
+  const raw=windowsAdapter(), actors=nativeFixtureActors(raw), owned=x=>actors.owns(x)||x.commandLine?.toLowerCase().includes(home.toLowerCase());
   const adapter={...raw,async inventory(reason){const s=await raw.inventory(reason);return {...s,processes:s.processes.filter(owned),uninspectablePids:[]};}};
   let hub, reloaded=false, closing;
   const cli=(args,patch={})=>exec(process.execPath,[native,...args],{cwd:home,env:{...env,...patch},windowsHide:true,timeout:85000,maxBuffer:4*1024*1024});
   const run=nativeProfileRunner({home,entry:native,env});
-  const restart=async()=>{await closing;reloaded=false;hub=await serveHub({home,port:hubPort,publicPort:escapePort,entry:native,adapter,env,bootstrapReload:()=>{const previous=hub;closing=previous.close().then(()=>{reloaded=true;});}});};
-  t.after(async()=>{await hub?.close();const state=await read(paths.state).catch(()=>null);for(const r of Object.values(state?.instances??{})){if(!r.process)continue;
-    const h=raw.handles.open(r.process.pid,{creationKey:r.process.creationKey,signal:true});try{if(h?.active()&&owned(h.metadata()))await raw.terminate(r.process);}finally{h?.close();}}});
+  const restart=async()=>{await closing;reloaded=false;hub=await serveHub({home,port:hubPort,publicPort:escapePort,entry:native,adapter,env,launchOps:actors.launchOps,bootstrapReload:()=>{const previous=hub;closing=previous.close().then(()=>{reloaded=true;});}});};
+  t.after(async()=>{
+    try{await hub?.close();}finally{await actors.dispose();}
+    assert.equal((await adapter.inventory()).processes.length,0,'bootstrap fixture left a DSH process alive');
+  });
   let cookie;
   async function start(){await restart();if(!cookie)cookie=(await openAuth(paths,new URL(origin).host,{initialize:false})).localSession().split(';',1)[0];}
   async function req(endpoint,payload){const r=await fetch(origin+endpoint,{method:payload===undefined?'GET':'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(6000)});return {status:r.status,value:await r.json()};}
@@ -55,7 +58,7 @@ async function fixture(t){
     if(reload){await wait('durable setup followed by reload',()=>reloaded);await restart();}
     return wait('final operation receipt',async()=>{const s=await get();const op=s.lastOperation;return op?.id===receipt.value.operationId&&op.state!=='pending'?op:null;});
   }
-  return {home,paths,run,cli,hubPort,escapePort,get,req,start,result,wait};
+  return {home,paths,run,cli,hubPort,escapePort,get,req,start,result,wait,actors};
 }
 
 async function stageWeb(f){
@@ -108,6 +111,7 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
     if(['FAILED','CONFLICT','BLOCKED'].includes(x.status))throw Error(x.lastError??x.status);
     return x.status==='READY'&&x.can.open;
   },45_000);
+  assert.equal(f.actors.count(),1,'retain recovery handle even though stock argv has no home path');
   assert.equal((await read(f.paths.state)).instances.web.publicPort,f.escapePort);
   assert.equal((await read(f.paths.state)).instances.web.process,null);
   assert.equal((await f.req('/api/v1/instances/web/actions',{action:'start'})).status,202);

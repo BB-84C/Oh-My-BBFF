@@ -54,8 +54,14 @@ test('owned handles observe detached exit, distinguish a wrong birth, and close 
   assert.equal(typeof makeHandleAdapter,'function','handle adapter is missing');
   const fixture=code=>spawn(process.execPath,['-e',`setTimeout(()=>process.exit(${code}),12000)`],{windowsHide:true,detached:true,stdio:'ignore'});
   const adapter=makeHandleAdapter(), children=[fixture(259),fixture(17)], handles=[];
-  t.after(()=>{for(const h of handles)h.close();for(const child of children)if(child.exitCode===null&&child.signalCode===null)child.kill();});
   const exits=children.map(child=>once(child,'exit'));
+  t.after(async()=>{
+    try{
+      // ChildProcess owns libuv's exact actor, even in the failed-open case.
+      for(const child of children)if(child.exitCode===null&&child.signalCode===null)child.kill();
+      await Promise.all(exits);
+    }finally{for(const h of handles)h.close();}
+  });
   for(const child of children){child.unref();const h=adapter.open(child.pid);assert.ok(h);handles.push(h);assert.equal(h.active(),true);}
   const [first,second]=handles;
   assert.notEqual(first.filetime,second.filetime);

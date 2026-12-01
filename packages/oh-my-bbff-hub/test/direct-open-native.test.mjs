@@ -10,6 +10,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {serveHub} from '../lib/hub.mjs';
 import {windowsAdapter,sameIdentity} from '../lib/windows.mjs';
+import {nativeFixtureActors} from './native-fixture-actors.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {readSettings} from '../lib/hub.mjs';
 const enabled=process.platform==='win32'&&process.env.DSH_HUB_NATIVE_TEST_ENTRY&&process.env.DSH_HUB_NATIVE_TEST_SCRATCH;
@@ -26,11 +27,11 @@ test('protected native startup log enables Direct Open after Hub restart, but th
   const reserve=createServer().listen(0,'127.0.0.1');await once(reserve,'listening');const port=reserve.address().port;assert.ok(![3079,3080,3081,3082,3083,3084].includes(port));await new Promise(r=>reserve.close(r));
   const origin=`http://127.0.0.1:${port}`, paths=hubPaths(home), native=windowsAdapter();
   // Only the run-owned fixture is in scope for offline mutation or signaling.
-  const ours=id=>id.commandLine?.toLowerCase().includes(home.toLowerCase());
+  const actors=nativeFixtureActors(native), ours=id=>actors.owns(id)||id.commandLine?.toLowerCase().includes(home.toLowerCase());
   const scoped=s=>({...s,processes:s.processes.filter(ours),uninspectablePids:[]});
   const adapter={...native,inventory:async reason=>scoped(await native.inventory(reason)),async terminate(id){assert.ok(ours(id));await native.terminate(id);}};
   let hub,cookie;
-  const boot=()=>serveHub({home,port,entry,env,adapter});
+  const boot=()=>serveHub({home,port,entry,env,adapter,launchOps:actors.launchOps});
   const request=(p,method='GET')=>fetch(origin+'/api/v1/instances'+p,{method,redirect:'manual',headers:{Origin:origin,Cookie:cookie},signal:AbortSignal.timeout(5000)});
   const ready=()=>wait(async()=>{const r=await request('');return r.ok&&(await r.json()).instances[0].can?.openDirect===true;});
   async function link(){const r=await request('/web/open-direct','POST');assert.equal(r.status,200);const u=new URL((await r.json()).url);assert.equal(u.hostname,'127.0.0.1');assert.ok(/^[A-Za-z0-9_-]{43}$/.test(u.searchParams.get('token')??''));return u;}
@@ -53,9 +54,7 @@ test('protected native startup log enables Direct Open after Hub restart, but th
     assert.notEqual(await use(newer),303,'retired credential must fail against the new process even at its authoritative address');
     await safeRead(secret);await action('stop');assert.equal((await request('/web/open-direct','POST')).status,409);
   }finally{
-    if(hub)try{if((await readSettings(home)).instances.web.launch)await action('stop');}catch{/* reconcile the owned identity below */}finally{await hub.close();}
-    const final=(await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;}))?.instances.web?.process;
-    if(final&&sameIdentity(await native.inspect(final.pid),final))await adapter.terminate(final);
+    try{await hub?.close();}finally{await actors.dispose();}
     assert.equal((await adapter.inventory()).processes.length,0,'fixture left an owned DSH alive');
     for(const [d,names] of drives)assert.deepEqual(readdirSync(d).sort(),names,'Drive root changed');
   }

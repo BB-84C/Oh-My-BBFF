@@ -1,3 +1,4 @@
+import {competingWritersMessage} from './writer-diagnostics.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -82,7 +83,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   }
   const occupied=async reason=>{
     const list=await adapter.inventory(reason);
-    if(list.uninspectablePids?.length||(await unverified(list)).length)throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
+    const competing=await unverified(list);
+    if(list.uninspectablePids?.length||competing.length)throw Object.assign(Error(competingWritersMessage(competing,list.uninspectablePids)),{code:'CONFLICT'});
     return list;
   };
   async function receipt(row){
