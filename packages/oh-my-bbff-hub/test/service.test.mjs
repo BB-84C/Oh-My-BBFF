@@ -17,6 +17,17 @@ test('a positively acknowledged old Hub drain hands off a stuck exact Hub but ne
     if(foreign)assert.deepEqual(stopped,[]);
   }
 });
+test('native takeover waits on one exact root handle and checks post-drain port freedom',async()=>{
+  for(const foreign of [false,true]){
+    let now=0, ack=false, alive=true, stops=0, closes=0, opens=0;
+    const h={pid:fixture.id.pid,active:()=>alive,terminate:()=>{stops++;alive=false;},close:()=>closes++};
+    const adapter={handles:{open:(pid,proof)=>{opens++;assert.equal(pid,fixture.id.pid);assert.equal(proof.creationKey,fixture.id.creationKey);assert.equal(proof.signal,true);return h;}}};
+    const deps={adapter,readReceipt:async()=>fixture,sessionCookie:()=> 'fixture',now:()=>now,sleep:async n=>{now+=n;},free:async()=>ack&&!foreign,request:async()=>{ack=true;return {status:202};}};
+    if(foreign)await assert.rejects(mod.controlService('drain',fixture.serviceId,fixture.port,deps),/did not finish/);
+    else assert.equal((await mod.controlService('drain',fixture.serviceId,fixture.port,deps)).completedBySignal,true);
+    assert.equal(opens,1);assert.equal(closes,1);assert.equal(stops,foreign?0:1);
+  }
+});
 test('drain refuses a reused PID and a foreign listener without sending HTTP',async()=>{
   let called=0;const request=()=>{called++;};
   for(const adapter of [{inspect:async()=>({...fixture.id,creationKey:'wrong'}),listener:async()=>fixture.id.pid},{inspect:async()=>fixture.id,listener:async()=>24680}]){

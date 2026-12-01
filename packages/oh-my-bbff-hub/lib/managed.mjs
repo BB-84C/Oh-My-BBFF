@@ -14,7 +14,16 @@ import {armPartition,openPartitionV2,partitionFence} from './partition-launch.mj
 import {applyMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {windowsPowerShell} from './windows-powershell.mjs';
-import {readServiceReceipt,lastServiceError} from './service.mjs';
+import {readServiceReceipt,lastServiceError,portIsFree} from './service.mjs';
+const freePort=(adapter,port)=>adapter.handles?portIsFree(port):Promise.resolve(adapter.listener(port)).then(x=>x===null);
+function actorLive(adapter,id){
+  if(!adapter.handles)return Promise.resolve(adapter.inspect(id.pid)).then(observed=>sameIdentity(observed,id));
+  const h=adapter.handles.open(id.pid,{creationKey:id.creationKey});try{return !!h?.active();}finally{h?.close();}
+}
+function ownActor(adapter){
+  if(!adapter.handles)return adapter.inspect(process.pid);
+  const h=adapter.handles.open(process.pid);if(!h)throw Error('Cannot open current process');try{return h.metadata();}finally{h.close();}
+}
 import {openAuth} from './auth.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {readSettings} from './hub.mjs';
@@ -115,10 +124,10 @@ export async function stopOfflineGeneration(ops,adapter,row){
  if(!row?.launch)return;
  const stopped={...row,desired:'stopped'};
  const found=await ops.reconcile(stopped);
- if(found.state==='gone')return;
+ if(found.state==='gone'){await ops.retire?.(row);return;}
  if(found.state==='owned'){
-   await adapter.terminate(found.identity);
-   if((await ops.reconcile(stopped)).state==='gone')return;
+   if(ops.terminate)await ops.terminate(found.identity,row);else await adapter.terminate(found.identity);
+   if((await ops.reconcile(stopped)).state==='gone'){await ops.retire?.(row);return;}
  }
  throw Error(`Saved DSH generation cannot be stopped safely${row.process?.pid?` (saved PID ${row.process.pid})`:''}. ${waitWarning}`);
 }
@@ -135,7 +144,7 @@ async function currentProcesses(home,adapter,profile){
  const record=await readServiceReceipt(home).catch(()=>null), row=(await readSettings(home).catch(()=>null))?.instances?.[profile];
  const items=[];
  for(const [label,id] of [['Hub',record?.id],['DSH',row?.process]]){
-   if(id&&sameIdentity(await adapter.inspect(id.pid).catch(()=>null),id))items.push(`${label} PID ${id.pid}`);
+   if(id&&await Promise.resolve().then(()=>actorLive(adapter,id)).catch(()=>false))items.push(`${label} PID ${id.pid}`);
  }
  return items.length?'Still running: '+items.join(', ')+'.':'No live identity could be confirmed; check status.';
 }
@@ -231,7 +240,7 @@ export async function managedCommand(command,options={},deps={}){
     let cutover;
     if(pending?.accepted&&pending.mutated){
       const {cutoverNative}=await import('./cutover-native.mjs');
-      const caller=await adapter.inspect(process.pid);
+      const caller=await ownActor(adapter);
       const report=await cutoverNative({home,port:saved.config.hubPort,registration:saved,adapter}).checkTarget({caller});
       cutover={phase:pending.phase,...report};
     }
@@ -256,10 +265,10 @@ export async function managedCommand(command,options={},deps={}){
       const upgrade=await restartHub(saved,service,adapter,web,live);
       return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade};
     }
-    const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await adapter.inspect(process.pid);
+    const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await ownActor(adapter);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
     await refuseForeignDsh(adapter,[caller]);
-    for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(await adapter.listener(port)!==null)throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
+    for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(!await freePort(adapter,port))throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
     const native=await (deps.dshInvocation??dshInvocation)();
     // Verify the DSH loader accepts this profile and declared overlays before starting any service.
     try{await (deps.compose??compose)(native,home,config);}
@@ -287,7 +296,7 @@ export async function managedCommand(command,options={},deps={}){
       const staged=await service('install');if(!staged.installed||staged.enabled!==false)throw Error('Hub task did not install disabled');
       const started=await service('start');
       const id=(await readServiceReceipt(home))?.id;
-      if(!started?.running||started.pid!==id?.pid||started.creationKey!==id.creationKey||!sameIdentity(await adapter.inspect(id.pid),id))throw Error('Hub task does not own its listener');
+      if(!started?.running||started.pid!==id?.pid||started.creationKey!==id.creationKey||!await actorLive(adapter,id))throw Error('Hub task does not own its listener');
       const v2Boot=factoryFresh||isV2(prior);
       const bootState=v2Boot?await readSettings(home):null;
       await refuseForeignDsh(adapter,[caller,id,...(v2Boot?await confirmedProcesses(bootState,home,adapter):[])]);
@@ -329,7 +338,9 @@ async function restartHub(saved,service,adapter,web,task){
     for(const [name,row] of managedRows(state)){
       if(!row.process)continue;
       const ops=createLaunchOps({paths:hubPaths(home,name),adapter}), found=await ops.reconcile(row);
-      if(found.state!=='owned'||!sameIdentity(found.identity,row.process)||await adapter.listener(row.backendPort)!==row.process.pid)throw Error(`The saved DSH generation and its listener could not be verified by identity (${name})`);
+      if(found.state!=='owned'||!sameIdentity(found.identity,row.process))throw Error(`The saved DSH generation could not be verified by identity (${name})`);
+     const listener=adapter.handles?name===DREAMING_PROFILE||(await ops.handshake(row)).state==='verified':await adapter.listener(row.backendPort)===row.process.pid;
+     if(!listener)throw Error(`The saved DSH generation's endpoint could not be verified (${name})`);
     }
   };
   await attest(before);
@@ -340,11 +351,13 @@ async function restartHub(saved,service,adapter,web,task){
     if(isV2(before))await writeFileAtomic(join(hubPaths(home,profile).run,'adopt-only.json'),JSON.stringify({stamp:runtimeStamp(before)})+'\n');
     stopAttempted=true;
     const stopped=await service('stop');
-    if(stopped.running!==false||await adapter.listener(hubPort)!==null)throw Error('The old Hub did not drain');
+    if(stopped.running!==false||!await freePort(adapter,hubPort))throw Error('The old Hub did not drain');
     await attest(await readRow());
     startAttempted=true;
     const started=await service('start');
-    if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey||await adapter.listener(hubPort)!==started.pid)throw Error('The new Hub listener could not be verified');
+    if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey)throw Error('The new Hub listener could not be verified');
+   const serviceId=(await readServiceReceipt(home))?.id;
+   if(started.pid!==serviceId?.pid||(!adapter.handles&&await adapter.listener(hubPort)!==started.pid)||!await actorLive(adapter,serviceId))throw Error('The new Hub identity could not be verified');
     const result=await wait('Timed out waiting for the new Hub to adopt DSH',async()=>{
       const data=await web.instances();
       if(data.version!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);
@@ -389,7 +402,7 @@ async function removeManaged(saved,service,adapter,web){
     }
   }else for(const [name,row] of managedRows(prior))if(row?.launch)await stopOfflineGeneration(createLaunchOps({paths:hubPaths(saved.home,name),adapter}),adapter,row);
   const off=await service('uninstall');
-  if(off.installed!==false||await adapter.listener(saved.config.hubPort)!==null)throw Error('Hub task or listener did not disappear');
+  if(off.installed!==false||!await freePort(adapter,saved.config.hubPort))throw Error('Hub task or listener did not disappear');
   // An already-dispatched trigger can leave a newer child before the Hub
   // drains. Now that the task and Hub listener are gone, attest the final row.
   const state=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});

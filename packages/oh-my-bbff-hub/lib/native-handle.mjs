@@ -102,9 +102,11 @@ export function makeHandleAdapter({platform=process.platform,load=loadWin32}={})
     if(platform!=='win32')throw fault('WIN32_UNAVAILABLE','Windows process handles require Windows');
     try{return native??=load();}catch(e){throw fault('WIN32_UNAVAILABLE','Cannot load Windows process handle ABI',e);}
   }
-  function open(pid){
+  function open(pid,{filetime:expected,creationKey,signal=false}={}){
     if(!Number.isInteger(pid)||pid<1||pid>0xffffffff)throw fault('INVALID_PID','Invalid Windows PID');
-    const api=bindings(), {handle,error}=api.open(pid);
+    if(signal&&!expected&&!creationKey)throw fault('INVALID_CREATION_TIME','A stop handle requires a recorded birth');
+    if(expected!==undefined)ticks(expected);if(creationKey!==undefined)ticks(creationKey);
+    const api=bindings(), {handle,error}=api.open(pid,signal);
     if(invalid(handle)){
       if(error===ERROR_INVALID_PARAMETER)return null;
       if(error===ERROR_ACCESS_DENIED)throw fault('PROCESS_ACCESS_DENIED','Cannot open process handle');
@@ -112,14 +114,26 @@ export function makeHandleAdapter({platform=process.platform,load=loadWin32}={})
     }
     let filetime;
     try{filetime=api.filetime(handle);ticks(filetime);}catch(e){api.close(handle);throw e;}
+    if(expected!==undefined&&filetime!==expected||expected===undefined&&creationKey!==undefined&&!legacyBirthMatches(filetime,creationKey)){api.close(handle);return null;}
     let closed=false;
     const check=()=>{if(closed)throw fault('HANDLE_CLOSED','Windows process handle has been closed');};
     return Object.freeze({pid,filetime,
       active(){check();const status=api.wait(handle);if(status===WAIT_OBJECT_0)return false;if(status===WAIT_TIMEOUT)return true;throw fault('PROCESS_QUERY_FAILED','Could not read process wait state');},
       rss(){check();return api.rss(handle);},
       metadata(){check();return {pid,creationKey:legacyTicks(filetime),...api.metadata(handle,pid)};},
+      ...(signal?{terminate(){check();if(!api.terminate(handle)&&api.wait(handle)!==WAIT_OBJECT_0)throw fault('PROCESS_STOP_FAILED','Cannot terminate verified process');}}:{}),
       close(){if(!closed){closed=true;if(!api.close(handle))throw fault('PROCESS_QUERY_FAILED','Could not close process handle');}}
     });
   }
-  return {open};
+  return {open,scan(reason){channel('bbff.hub.identity.scan').publish({reason});return bindings().scan();}};
+}
+
+/** Do not block the Node event loop or reopen by PID while waiting. */
+export async function waitProcessExit(handle,timeout,{now=Date.now,delay=pause}={}){
+  const stop=now()+timeout;
+  while(handle.active()){
+    const remaining=stop-now();if(remaining<=0)return false;
+    await delay(Math.min(50,remaining));
+  }
+  return true;
 }

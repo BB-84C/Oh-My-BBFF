@@ -3,14 +3,14 @@ import {zeroRetry} from './state.mjs';
 
 export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh=fn=>fn(),now=Date.now,memoryLimit=0,startupMs=45_000,stableMs=60_000}={}) {
   const row=()=>store.snapshot().instances[profile];
-  let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false, verificationFailures=0, competingPids=[];
+  let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false, verificationFailures=0, competingPids=[],lastStop=null;
   const iso=n=>new Date(n).toISOString();
   const update=fn=>store.update(fn,profile);
   const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;verificationFailures=0;competingPids=[];};
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
-  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation};}
+  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation,lastStop};}
   async function fail(msg){
     await retire(row());
     await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
@@ -37,12 +37,13 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
   const stopGeneration=kind=>fresh(async()=>{
     const r=row();
     await update(x=>{x.desired='stopped';x.retry=zeroRetry();if(x.launch)x.operation={id:randomUUID(),kind,phase:'stopping',targetGeneration:x.launch.generation};});
-    status='STOPPING';lastError=null;
+    status='STOPPING';lastError=null;lastStop=null;
     if(r.launch){
       const result=await reconcile(r);
       if(!['gone','owned'].includes(result.state)){conflict(result.reason??'Cannot verify DSH ownership');return false;}
+      lastStop={mode:'gone'};
       if(result.state==='owned'){
-        try{await ops.terminate(result.identity);if((await reconcile(row())).state!=='gone')throw Error('STOP_UNVERIFIED: DSH identity has not disappeared');}
+        try{lastStop=await ops.terminate(result.identity,r)??{mode:'legacy-forced'};if((await reconcile(row())).state!=='gone')throw Error('STOP_UNVERIFIED: DSH identity has not disappeared');}
         catch(e){conflict(e.message);return false;}
       }
     }

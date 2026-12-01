@@ -11,6 +11,7 @@ import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { sameIdentity } from './windows.mjs';
 import {generationHandles} from './generation-handle.mjs';
 import {nativeHandshake,nativeSigningKey} from './native-handshake.mjs';
+import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from './native-stop.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
@@ -107,7 +108,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
   return {
     handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),
-    async retire(row){await actors?.retire(row);await retireGeneration?.(row.launch.generation);},
+    async retire(row){await actors?.retire(row);if(actors)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
       // Raw startup logs remain in the ACL-protected Hub directory. Only this
@@ -155,7 +156,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async spawn(spec){
       const fd=await open(paths.generation(spec.generation).log,'wx',0o600);
       try{
-        const env=spawnEnv?{...childEnv,...await spawnEnv(spec)}:childEnv;
+        const env={...childEnv,...(spawnEnv?await spawnEnv(spec):{}),...(actors?await initShutdown(paths,spec.generation):{})};
         const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
         await once(child,'spawn');
         try{const found=actors?await actors.recordSpawn(spec,child.pid):await adapter.inspect(child.pid);
@@ -192,7 +193,11 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(ours.length)return conflict('Unverified process still matches the saved launch');
       return {state:'gone'};
     },
-    terminate:expected=>adapter.terminate(expected),
+    async terminate(expected,row){
+      if(!actors)return adapter.terminate(expected);
+      if(!sameIdentity(expected,row?.process))throw Error('DSH stop no longer matches the saved generation');
+      return stopDshHandle({handles:adapter.handles,row,filetime:await actors.birth(row),requestGrace:()=>requestDshShutdown(paths,row)});
+    },
     async probe(row,identity){
       const gen=row.launch.generation,origin=`http://127.0.0.1:${row.backendPort}`;
       const sample={rss:Number.isFinite(identity.rss)?identity.rss:null,healthy:false};

@@ -29,6 +29,7 @@ if (process.platform !== 'win32') {
   module.exports = {};
 } else {
   const cp = require('node:child_process');
+  if(process.env.BBFF_SHUTDOWN_ENDPOINT)require('./dsh-shutdown.cjs');
 
   /** Mark an options object as already forced, so a double wrap is a no-op. */
   const FORCED = Symbol.for('dsh.mobile.noConsoleWindow');

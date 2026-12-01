@@ -65,6 +65,7 @@ export function generationHandles({paths,handles,prove=async()=>({state:'retry'}
     }
   }
   return {recordSpawn,adopt,held:row=>current?.key===key(row)?current.handle:null,
+    async birth(row){return current?.key===key(row)?current.handle.filetime:(await readActor(paths,row))?.filetime;},
     retire(row){if(current?.key===key(row))drop();},
     close(){ended=true;drop();}};
 }
