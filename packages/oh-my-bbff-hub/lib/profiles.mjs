@@ -11,6 +11,7 @@ import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
 import {ADMIN_BUNDLE,verifyAdminPackage} from './admin-provision.mjs';
 import {readNpmArchive} from './upgrade-impact.mjs';
+import {profilePackageEnv,pnpmFailure} from './profile-package-store.mjs';
 import {bootstrapEscrowSeal,bootstrapSourceStamp,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
 
 const exec=promisify(execFile);
@@ -40,7 +41,12 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     const boot=await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-app-boot')).href);
     const {PROFILE_TEMPLATES}=await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-official-bundles')).href);
     const registry=join(home,boot.PROFILES_DIR);await direct(registry,'dir').catch(e=>{if(e.code!=='ENOENT')throw e;});
-    const launcher=async args=>(await exec(dshNode,[bin,...args],{env:{...env,DSH_HOME:home},cwd:home,windowsHide:true,timeout:100_000,maxBuffer:4*1024*1024})).stdout;
+    const launcher=async args=>{
+      const mutatesPackage=args[0]==='plugin'&&args[1]==='--profile'&&['add','remove'].includes(args[3]);
+      const childEnv=mutatesPackage?await profilePackageEnv(home,boot.resolveProfileDir(args[2],home),env):env;
+      try{return (await exec(dshNode,[bin,...args],{env:{...childEnv,DSH_HOME:home},cwd:home,windowsHide:true,timeout:100_000,maxBuffer:4*1024*1024})).stdout;}
+      catch(e){if(mutatesPackage)throw pnpmFailure(e);throw e;}
+    };
     return {bin,boot,registry,launcher,templates:PROFILE_TEMPLATES,installAnchor:()=>req.resolve('@deepseek-ai/dsh/package.json')};
   }
   const profileDir=async(n,profile,privateWorker=false)=>{

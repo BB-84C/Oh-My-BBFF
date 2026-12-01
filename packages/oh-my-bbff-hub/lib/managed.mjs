@@ -29,7 +29,7 @@ import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
-import {ADMIN_BUNDLE,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,removeAdminGrant} from './admin-provision.mjs';
+import {ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -266,15 +266,27 @@ export async function managedCommand(command,options={},deps={}){
       if(['applying','rolling-back'].includes(cutover?.phase)||cutover?.phase==='held'&&cutover.mutated)throw Error('Finish cutover recovery in the local Hub before uninstalling. No service was stopped.');
       try{
         const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
-        await removeManaged(saved,serviceFor(saved),adapter,useClient(saved),door);
-        if(deps.adminCredentials){
-          await removeAdminGrant(hubPaths(home),deps.adminCredentials);
-          const key=prior?.escapeProfile;if(key){
-            const run=deps.profileRunner??nativeProfileRunner({home,entry:saved.entry,dshNode:saved.exe}), kind=prior.profiles[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
-            const before=JSON.parse(await run(['profiles',kind,key]));
-            if(before.adminInstalled){await run(['plugin','--profile',key,'remove',ADMIN_BUNDLE]);if(JSON.parse(await run(['profiles',kind,key])).adminInstalled)throw Error('Admin bundle removal could not be verified');}
-          }
-        }
+        const web=useClient(saved), svc=serviceFor(saved), paths=hubPaths(home), key=prior?.escapeProfile;
+        const run=deps.profileRunner??nativeProfileRunner({home,entry:saved.entry,dshNode:saved.exe});
+        await uninstallEscapeAdmin({paths,profile:key,kind:prior?.profiles?.[key]?.bootstrapRecovery?'bootstrap-recovery':'stock',run,credentials:deps.adminCredentials,
+          async stopAndProve(profile){
+            const live=await svc('status');
+            if(live.runtime?.running){
+              const v=await web.status(profile);
+              if(v.status!=='STOPPED'||v.desired!=='stopped'||v.pid!==null){await web.action('stop',profile);await wait('Escape did not stop before removing its management bundle',async()=>{
+                const r=await web.status(profile);return r.status==='STOPPED'&&r.desired==='stopped'&&r.pid===null;
+              });}
+            }else{
+              const r=(await readSettings(home)).instances[profile];
+              if(r.launch)await stopOfflineGeneration(createLaunchOps({paths:hubPaths(home,profile),adapter}),adapter,r);
+            }
+            const current=await readSettings(home), durable=current.instances[profile];
+            if(live.runtime?.running&&(durable.launch||durable.process||durable.operation||durable.desired!=='stopped'))throw Error('Escape writer is not verified stopped. Hub and Door are still installed.');
+            await refuseForeignDsh(adapter,[await ownActor(adapter),...(await confirmedProcesses(current,home,adapter)),(await readServiceReceipt(home))?.id].filter(x=>x&&x.pid!==durable.process?.pid));
+          }});
+        // Only after native admin removal verifies may uninstall disable Hub
+        // or cut the independent Door. Failure above retains registration.
+        await removeManaged(saved,svc,adapter,web,door);
         await unlink(path);return {installed:false};
       }
       catch(e){throw Error(`${e.message} ${await currentProcesses(home,adapter,saved.config.profile)} ${waitWarning}`,{cause:e});}

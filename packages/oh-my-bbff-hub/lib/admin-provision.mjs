@@ -81,6 +81,18 @@ export async function provisionAdminEscape({paths,profile,kind='stock',run}){
   return true;
 }
 
+export async function uninstallEscapeAdmin({paths,profile,kind,run,credentials,stopAndProve}){
+  const present=profile?JSON.parse(await run(['profiles',kind,profile])).adminInstalled:false;
+  if(!present&&!await adminGrant(paths))return false;
+  if(!credentials?.resolve||!credentials?.unset)throw fault();
+  if(present){
+    await stopAndProve(profile);
+    await run(['plugin','--profile',profile,'remove',ADMIN_BUNDLE]);
+    if(JSON.parse(await run(['profiles',kind,profile])).adminInstalled)throw fault();
+  }
+  await removeAdminGrant(paths,credentials);return true;
+}
+
 // Only used on the verified escape bundle. Native row config is whole-value.
 export async function adminPortOverride({paths,profile,kind,run,port}){
   if(port===3079||!await adminGrant(paths))return null;

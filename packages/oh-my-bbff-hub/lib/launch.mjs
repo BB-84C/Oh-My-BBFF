@@ -1,3 +1,4 @@
+import {profilePackageEnv} from './profile-package-store.mjs';
 import {competingWritersMessage} from './writer-diagnostics.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -166,7 +167,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async spawn(spec){
       const fd=await open(paths.generation(spec.generation).log,'wx',0o600);
       try{
-        const env={...childEnv,...(spawnEnv?await spawnEnv(spec):{}),...await initShutdown(paths,spec.generation)};
+        const env={...await profilePackageEnv(paths.home,paths.profileDir,childEnv),...(spawnEnv?await spawnEnv(spec):{}),...await initShutdown(paths,spec.generation)};
         const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
         await once(child,'spawn');
         try{return await actors.recordSpawn(spec,child.pid,identity=>matchesSpec(identity,spec));}
