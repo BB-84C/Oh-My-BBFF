@@ -5,6 +5,7 @@
   },
   "ui": {
     "notesTitle": "Notes",
+    "foreignSession.belongs": "Belongs to {profile}",
     "notesSub": "Global notes · never enters a session or a model request",
     "settingsTitle": "BBFF settings",
     "settingsSub": "Global settings · registered modules and diagnostics",

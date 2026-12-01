@@ -44,7 +44,7 @@
     "check": "node packages/oh-my-bbff-widgets/scripts/check-package.mjs && node packages/oh-my-bbff-team/scripts/check-package.mjs && node packages/oh-my-bbff-team/scripts/check-prompt-stability.mjs && node packages/oh-my-bbff-memory/scripts/check-package.mjs && node packages/oh-my-bbff-scope/scripts/check-package.mjs && node packages/oh-my-bbff-superpowers/scripts/dsh-runtime.mjs && node packages/oh-my-bbff/scripts/check-package.mjs && node scripts/check-root-bundle.mjs"
   },
   "dependencies": {
-    "oh-my-bbff-widgets": "1.0.8",
+    "oh-my-bbff-widgets": "1.0.9",
     "oh-my-bbff-team": "1.0.8",
     "oh-my-bbff-memory": "1.0.8",
     "oh-my-bbff-scope": "1.0.1",
