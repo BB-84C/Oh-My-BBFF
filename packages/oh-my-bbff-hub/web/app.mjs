@@ -1389,7 +1389,7 @@ function paintProfileSetup(){
   const first=data.state==='first-run', ready=data.state==='ready', busy=bootLocked();
   put($('bootstrapTitle'),first?'Set up profiles':ready?'Profiles are ready':'Profile setup needs attention');
   put($('bootstrapSummary'),first?setupSummary(bootChoice(),data.existingWeb):ready?
-    `${data.templateProfile?`${data.templateProfile} is your template. `:''}${data.undo?.backupVerified?'A verified backup is kept for Undo setup.':'Create a profile, then assign it a workspace.'}`:
+    `${data.templateProfile?`${data.templateProfile} is your template. `:''}${data.undo?.backupVerified?'Undo setup is available until first use.':'Create a profile, then assign it a workspace.'}`:
     'The Hub could not verify the finished setup. Keep your backup and review the error before continuing.');
   const action=$('bootstrapReview');action.hidden=!(first&&data.can?.preview||ready&&data.undo?.canPreview);
   action.disabled=busy||(first&&!bootChoice()?.canPreview);put(action,ready?'Undo setup':'Review setup');
@@ -1439,7 +1439,7 @@ async function readProfileSetup(force=false){
       if(receipt.kind==='create'&&!bootstrap.error){
         $('profileName').value='';
         const drift=data.lastOperation.warning?.code==='SOURCE_COMPOSITION_DRIFT'?` ${data.lastOperation.warning.message}`:'';
-        bootText($('profileFlash'),`${receipt.name} was created, stopped, with no workspaces assigned.${drift}`);
+        bootText($('profileFlash'),`${receipt.name} was created with no workspaces assigned. Copies stay stopped until storage isolation is available.${drift}`);
       }
       if(bootstrap.error&&receipt.kind==='create'){rememberSourceError(data.lastOperation.error,receipt.source);bootText($('profileFlash'),sourceIds(data.lastOperation.error).length?'':bootstrap.error);}
       slowAt=0;
@@ -1516,7 +1516,7 @@ function paintSourceCreate(){
     else if(marks.some(row=>row.name===mark))template.value=mark;
     bootstrap.catalogKey=key;
   }
-  put($('profileNewLine'),'Copy the source profile as it is, or start clean. No workspaces move.');
+  put($('profileNewLine'),'Copies stay stopped until storage isolation is available. Copy an existing profile or start clean. No workspaces move.');
   const chosen=sourceState(data,source.value), late=bootstrap.sourceError?.key===source.value?bootstrap.sourceError.error:null;
   const issues=[...new Set([...chosen.ids,...sourceIds(late)])];
   const showIssue=!!source.value&&(!chosen.allowed||issues.length);

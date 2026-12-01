@@ -1,40 +1,11 @@
 import {lstat,readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {hubPaths,isHubProfile,BACKEND_RESERVED_PORTS} from './hub-paths.js';
-import {isPort} from './state.mjs';
+import {hubPaths} from './hub-paths.js';
+import {isPort} from './door-contract.mjs';
 import {persistedGenerationBirth} from './generation-handle.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
-import {privateSnapshot} from './private-snapshot.mjs';
-
-const limit=128*1024, schema=1;
-const generationId=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const remoteAuthority=/^[a-z0-9][a-z0-9.-]*(?::\d{1,5})?$/;
-export const doorRoutesPath=paths=>join(paths.run,'routes.json');
+import {doorRoutesPath,parseDoorRoutes,doorRouteLimit as limit,doorRouteSchema as schema,doorIdentityKeys as identityKeys,invalidDoorRoutes as invalid} from './door-route-reader.mjs';
+export {doorRoutesPath,parseDoorRoutes,openDoorRoutes} from './door-route-reader.mjs';
 const authority=(hostname,port)=>port===443?hostname:`${hostname}:${port}`;
-const identityKeys=['pid','generation','filetime','logPath','backendPort'];
-const invalid=()=>Error('Invalid or unsupported door route snapshot');
-export function parseDoorRoutes(value,paths){
-  const {revision,hubPort,remoteEntry,routes}=value??{};
-  if(value?.schema!==schema||!Number.isSafeInteger(revision)||revision<1||!isPort(hubPort)||!Array.isArray(routes)||routes.length>128)throw invalid();
-  let host=null;
-  if(remoteEntry!==null){
-    const address=new URL(remoteEntry);host=address.hostname;
-    if(address.protocol!=='https:'||!remoteAuthority.test(address.host)||remoteEntry!==address.origin+'/')throw invalid();
-  }
-  const local=`http://127.0.0.1:${hubPort}/`, ports=new Set([hubPort]), profiles=new Set(), claims=new Set();
-  for(const r of routes){
-    if(!isHubProfile(r?.profile)||profiles.has(r.profile)||!isPort(r.publicBind)||ports.has(r.publicBind)||r.entryUrl!==local||!Array.isArray(r.authorities)||r.authorities.length>1)throw invalid();
-    ports.add(r.publicBind);profiles.add(r.profile);
-    for(const auth of r.authorities){
-      if(typeof auth!=='string'||!remoteAuthority.test(auth)||claims.has(auth)||auth===new URL(remoteEntry??local).host||new URL('https://'+auth).hostname!==host||new URL('https://'+auth).host!==auth)throw invalid();
-      claims.add(auth);
-    }
-    if(identityKeys.every(key=>r[key]===null))continue;
-    if(!Number.isSafeInteger(r.pid)||r.pid<1||r.pid>0xffffffff||!generationId.test(r.generation??'')||typeof r.filetime!=='string'||!/^[1-9]\d{0,19}$/.test(r.filetime)||BigInt(r.filetime)>(1n<<64n)-1n||!isPort(r.backendPort)||BACKEND_RESERVED_PORTS.includes(r.backendPort)||r.logPath!==hubPaths(paths.home,r.profile).generation(r.generation).log)throw invalid();
-  }
-  for(const r of routes)if(r.backendPort!==null){if(ports.has(r.backendPort))throw invalid();ports.add(r.backendPort);}
-  return value;
-}
 
 /** Boot or health alone cannot change a route revision. Call with a read-back store snapshot. */
 export async function publishDoorRoutes(paths,state,{tailscale}={}){
@@ -73,16 +44,4 @@ export async function publishDoorRoutes(paths,state,{tailscale}={}){
     if(result===next)await writeFileAtomic(file,JSON.stringify(next)+'\n');
     return pendingBirth?{...result,pendingBirth}:result;
   });
-}
-
-export function openDoorRoutes(paths,options={}){
-  let accepted;
-  const source=privateSnapshot(doorRoutesPath(paths),{...options,limit,parse:raw=>parseDoorRoutes(raw,paths),accept(next){
-    if(accepted&&next.revision<=accepted.revision){
-      if(next.revision<accepted.revision||JSON.stringify(next)!==JSON.stringify(accepted))throw invalid();
-      return;
-    }
-    accepted=next;options.accept?.(next);
-  }});
-  return source;
 }

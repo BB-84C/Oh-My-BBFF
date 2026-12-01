@@ -1,5 +1,5 @@
-import {directLoopback} from './auth.mjs';
-import {openDoorRoutes} from './door-routes.mjs';
+import {directLoopback} from './door-contract.mjs';
+import {openDoorRoutes} from './door-route-reader.mjs';
 import {makeHandleAdapter} from './native-handle.mjs';
 import {nativeHandshake,nativeSigningKey,privateLaunchToken} from './native-handshake.mjs';
 import {nativeRoute} from './native-route.mjs';

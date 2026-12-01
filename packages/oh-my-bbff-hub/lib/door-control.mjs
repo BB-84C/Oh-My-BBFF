@@ -3,11 +3,10 @@ import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {lstat,readFile,realpath} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
-import {directLoopback} from './auth.mjs';
+import {directLoopback,isPort} from './door-contract.mjs';
 import {writeFileAtomic} from './atomic.mjs';
 import {hubPaths} from './hub-paths.js';
 import {makeHandleAdapter,waitProcessExit} from './native-handle.mjs';
-import {isPort} from './state.mjs';
 import {openInstanceDoor} from './door-runtime.mjs';
 
 const hashRx=/^[a-f0-9]{64}$/, tokenRx=/^[A-Za-z0-9_-]{43}$/, idRx=/^[a-f0-9]{32}$/;

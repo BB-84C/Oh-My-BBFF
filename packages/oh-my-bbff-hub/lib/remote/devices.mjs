@@ -4,21 +4,11 @@ import {lstat,readFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-import {browserCookieAge} from '../auth.mjs';
+import {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
+export {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
 const pairingMs=5*60_000;
-// Never re-enable an expired legacy local grant. New local grants omit expiry.
-export const currentDeviceSession=(session,t)=>session.id!=='local-owner'||session.expiresAt===undefined||session.expiresAt>t;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
 const view=({id,name,access,createdAt=null,lastSeenAt,revokedAt})=>({id,name,access,createdAt,lastSeenAt,revokedAt});
-export function deviceCookies(home){
-  const cookieName=`bbff-device-${hash(home).slice(0,18)}`;
-  const cookieValue=header=>{
-    const found=String(header??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
-    const sid=found[0]?.slice(cookieName.length+1);return found.length===1&&/^[\w-]{43}$/.test(sid??'')?sid:null;
-  };
-  const cookie=(sid,secure=false)=>`${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${browserCookieAge}${secure?'; Secure':''}`;
-  return {cookieName,cookieValue,cookie,renew(header,secure){const sid=cookieValue(header);return sid?cookie(sid,secure):null;}};
-}
 export async function openDevices(paths,{now=Date.now}={}){
   const file=paths.deviceState, events=new EventEmitter();
   async function read(){

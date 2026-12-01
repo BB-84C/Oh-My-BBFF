@@ -5,11 +5,8 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const tokenRx=/^[A-Za-z0-9_-]{43}$/;
 const random=()=>randomBytes(32).toString('base64url');
 const TTL=60_000;
-export const browserCookieAge=400*86400;
-export function directLoopback(req,port){
-  return req.socket.remoteAddress==='127.0.0.1'&&req.headers.host===`127.0.0.1:${port}`&&
-    !Object.keys(req.headers).some(k=>k==='forwarded'||k.startsWith('x-forwarded-')||k.startsWith('tailscale-'));
-}
+import {browserCookieAge} from './door-contract.mjs';
+export {browserCookieAge,directLoopback} from './door-contract.mjs';
 async function readPrivate(path){
   try{const s=await lstat(path);if(!s.isFile()||s.isSymbolicLink())throw Error('Unsafe Hub auth file');if(s.size>32768)throw Error('Invalid Hub auth file size');return await readFile(path,'utf8');}
   catch(e){if(e.code==='ENOENT')return;throw e;}

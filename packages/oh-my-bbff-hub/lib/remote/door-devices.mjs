@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {privateSnapshot} from '../private-snapshot.mjs';
-import {currentDeviceSession,deviceCookies} from './devices.mjs';
+import {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
 
 const isId=id=>id==='local-owner'||typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 const timestamp=value=>Number.isSafeInteger(value)&&value>=0;

@@ -4,7 +4,8 @@ import {isAbsolute} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {BACKEND_RESERVED_PORTS,PROFILE,isHubProfile} from './hub-paths.js';
 
-export const isPort = n=>Number.isInteger(n)&&n>0&&n<65536;
+import {isPort} from './door-contract.mjs';
+export {isPort};
 const stamp = v => typeof v==='string' && Number.isFinite(Date.parse(v));
 const integer = v => Number.isSafeInteger(v) && v>=0;
 const nonempty = v => typeof v === 'string' && v.length>0;

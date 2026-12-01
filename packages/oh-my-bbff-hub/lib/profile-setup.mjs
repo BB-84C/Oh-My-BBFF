@@ -94,7 +94,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
     if(canApply)plans.set(planId,{action:input.action,choice:p,revision:f.revision,session:hash(viewer.session),expiresAt});
     return {planId,action:input.action,...(p.id?{choice:p.id}:{}),template:p.template,escape:p.escape,existingWeb:f.existingWeb,
       disposition:input.action==='undo'?'restore-backup':'unchanged',backups:input.action==='undo'?[{purpose:'undo-setup',profile:p.escape,verified:true}]:[],
-      changes:input.action==='undo'?[{label:'Previous setup',text:'Restore the earlier Hub profile markings and escrow the new unused profiles.'}]:[{label:'Existing Web',text:'Keep the original profile and its data unchanged.'},{label:'Recovery',text:'Create a separate clean recovery profile.'}],
+      changes:input.action==='undo'?[{label:'Previous setup',text:'Restore the earlier Hub profile markings and escrow the new unused profiles.'}]:[{label:'Existing Web',text:'Web stays on its current address; start it when ready. Its profile and data are unchanged.'},{label:'Recovery',text:'Create a separate clean recovery profile.'}],
       blockers:blocks,canApply,expiresAtUtc:new Date(expiresAt).toISOString()};
   }
   function queue(kind,fn,profile){
