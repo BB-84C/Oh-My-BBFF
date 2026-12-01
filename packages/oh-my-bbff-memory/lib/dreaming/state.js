@@ -207,7 +207,7 @@ export function finishRun(state, { runId, endedAt, kind }) {
     : kind === 'completed' ? (committed ? null : 'uncommitted')
       : kind === 'interrupted' ? 'interrupted'
         : ['aborted', 'blocked', 'max-tokens'].includes(kind) ? 'turn-' + kind : 'turn-error'
-  const lastRun = lastRunView({ startedAt, endedAt, outcome: reasonCode ? 'failed' : 'ok', reasonCode, wakeBudget })
+  const lastRun = lastRunView({ startedAt, endedAt: Math.max(startedAt, endedAt), outcome: reasonCode ? 'failed' : 'ok', reasonCode, wakeBudget })
   return lastRun ? { ...state, wakeBudget, lastRun } : state
 }
 

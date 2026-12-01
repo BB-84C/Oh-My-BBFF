@@ -87,14 +87,23 @@ export function readLease({ lockPath, now, staleMs }) {
  * @param {{lockPath: string, now: number, staleMs: number, pid?: number, host?: string, token?: string}} input
  * @returns {{acquired: boolean, reason: string, token: string, holder: object|null, takeover: boolean}}
  */
-export function acquireLease({ lockPath, now, staleMs, pid = process.pid, host = hostname(), token = randomUUID() }) {
+export function acquireLease({ lockPath, now, staleMs, pid = process.pid, host = hostname(), token = randomUUID(), recoverDead = false }) {
   const fresh = buildLock({ pid, host, now, token, previous: null })
   if (writeExclusive(lockPath, fresh)) {
     return { acquired: true, reason: 'created', token, holder: fresh, takeover: false }
   }
 
   const current = readLease({ lockPath, now, staleMs })
-  if (current.present && !current.stale && current.holder && current.holder.pid !== pid) {
+  if (recoverDead) {
+    // Startup reporting must not take a live or ambiguous lease, even if its heartbeat is stale.
+    const other = current.holder
+    let gone = false
+    if (other?.host === host && Number.isInteger(other.pid) && other.pid > 0 && other.pid <= 0x7fffffff) {
+      try { process.kill(other.pid, 0) } catch (error) { gone = error.code === 'ESRCH' }
+    }
+    if (!gone) return { acquired: false, reason: 'predecessor-not-proved-dead', token, holder: other, takeover: false }
+  }
+  if (!recoverDead && current.present && !current.stale && current.holder && current.holder.pid !== pid) {
     return { acquired: false, reason: 'held', token, holder: current.holder, takeover: false }
   }
   if (current.present && !current.stale && current.holder && current.holder.pid === pid && current.holder.token === token) {
@@ -205,11 +214,11 @@ export function createLeaseHandle({ lockPath, staleMs, heartbeatMs, now = () => 
     get lastHeartbeatAt() { return lastHeartbeatAt },
     get takeover() { return takeover },
     isHolder,
-    acquire() {
+    acquire({ recoverDead = false } = {}) {
       if (token !== null && isHolder()) {
         return { acquired: true, reason: 'held', token, takeover }
       }
-      const result = acquireLease({ lockPath, now: now(), staleMs, ...(pid === undefined ? {} : { pid }), ...(host === undefined ? {} : { host }) })
+      const result = acquireLease({ lockPath, now: now(), staleMs, recoverDead, ...(pid === undefined ? {} : { pid }), ...(host === undefined ? {} : { host }) })
       token = result.acquired ? result.token : null
       if (!result.acquired) stopHeartbeat()
       if (result.acquired) {

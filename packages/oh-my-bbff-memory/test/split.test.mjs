@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
+import { hostname } from 'node:os'
 import * as legacy from '../index.js'
 import { saveSettingsPatch, settingsPaths, settingsSnapshot } from '../lib/settings.js'
 import { saveToggles, loadToggles, setSessionMode, togglesPaths } from '../lib/toggles.js'
@@ -254,9 +255,8 @@ if (process.argv[2] === 'writer') {
     const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false,maxWakeAdmissions:3}
     let dispose=entry.apply(ctx,config)
     const lastRun=async()=>(await get(http.value,'',local)).data.lastRun
-    const turnEnd=(turn,reason)=>{
-      const endedAt=Date.now()
-      events['session/event'](agent.session,{type:'turn/end',time:endedAt,data:{turn,reason}})
+    const turnEnd=(turn,reason,endedAt=Date.now())=>{
+      events['session/event'](agent.session,{type:'turn/end',...(endedAt===null?{}:{time:endedAt}),data:{turn,reason}})
       return endedAt
     }
     const message=(receipt)=>({id:receipt,source:{kind:'schedule'},content:[{type:'text',text:`[SCHEDULE REMINDER]\nschedule_id_json: ${JSON.stringify(taskId)}`}]})
@@ -338,6 +338,34 @@ if (process.argv[2] === 'writer') {
       const interrupted=await lastRun()
       assert.deepEqual(interrupted.wakeBudget,{used:1,limit:3})
       assert.equal(interrupted.reasonCode,'interrupted');assert.equal(interrupted.outcome,'failed')
+      await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
+      assert.equal((await step(9,1,'receipt-clock')).kind,'enter')
+      await definitions.get('dream_commit').execute({note:'Clock moved back'})
+      const started=JSON.parse(readFileSync(paths.statePath,'utf8')).lastWakeAt
+      turnEnd(9,{kind:'completed'},started-1)
+      assert.deepEqual(await lastRun(),{startedAt:started,endedAt:started,outcome:'ok',wakeBudget:{used:1,limit:3}})
+      assert.equal((await step(10,1,'receipt-no-event-time')).kind,'enter')
+      await definitions.get('dream_commit').execute({note:'Native event has no time'})
+      turnEnd(10,{kind:'completed'},null)
+      assert.equal((await lastRun()).outcome,'ok')
+      await dispose()
+      const predecessor=JSON.parse(readFileSync(paths.statePath,'utf8')), startedAt=Date.now()-1000, interruptedId='fixture-interrupted'
+      const marker={...predecessor,activeRun:{runId:interruptedId,startedAt},wakeBudget:{runId:interruptedId,messageId:'fixture-hard-stop',startedAt,used:2,limit:3}}
+      writeFileSync(paths.statePath,JSON.stringify(marker))
+      const foreignLock={version:1,pid:process.pid,host:hostname(),token:'not-this-holder',heartbeatAt:Date.now()}
+      writeFileSync(paths.lockPath,JSON.stringify(foreignLock))
+      process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,config)
+      await delay(10)
+      assert.deepEqual(await lastRun(),predecessor.lastRun,'a fresh foreign lease prevents recovery writes')
+      assert.deepEqual(JSON.parse(readFileSync(paths.lockPath,'utf8')),foreignLock)
+      await dispose()
+      // Simulate the previous worker's lock no longer being present, with its unfinished marker on disk.
+      rmSync(paths.lockPath);process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,config)
+      await delay(10)
+      const recovered=await lastRun()
+      assert.equal(recovered.reasonCode,'interrupted');assert.equal(recovered.startedAt,startedAt)
+      assert.deepEqual(recovered.wakeBudget,{used:2,limit:3});assert.ok(recovered.endedAt>=startedAt)
+      assert.deepEqual(JSON.parse(readFileSync(paths.statePath,'utf8')).activeRun,marker.activeRun,'evidence remains available')
     } finally { await dispose() }
   })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {

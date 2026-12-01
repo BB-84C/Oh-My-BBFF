@@ -3,6 +3,7 @@
 ## 1.0.12 — record the last Dreaming review
 
 - The private worker records the start, end, outcome and request admissions of each review, and provides the most recent result to Hub across worker restarts. A no-change commit is a valid successful review. Previous versions' timestamps are not treated as results.
+- A restarted worker closes unfinished reporting from a predecessor only after it owns the review lease. The end time is when the interruption was detected. Rolling back to 1.0.11 during a review can leave an unfinished marker, which 1.0.12 may report as interrupted on re-upgrade.
 
 ## 1.0.11 — scope Memory web routes to their owner
 

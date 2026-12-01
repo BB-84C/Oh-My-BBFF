@@ -134,9 +134,17 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (missing.length) throw new Error('Resident private definitions unavailable: ' + missing.join(', '))
   }
   function closeTrackedRun(runId, kind, endedAt) {
-    if (!lease.isHolder()) return
+    if (!lease.isHolder()) return false
     const state = kernel.readState().state, next = finishRun(state, { runId, kind, endedAt })
-    if (next !== state) kernel.write(next)
+    if (next === state) return false
+    kernel.write(next)
+    return true
+  }
+  function recoverInterruptedRun() {
+    const unfinished = kernel.readState().state.wakeBudget
+    if (!worker || !unfinished?.startedAt || !lease.acquire({ recoverDead: true }).acquired) return
+    try { closeTrackedRun(unfinished.runId, 'interrupted', now()) }
+    finally { lease.release() }
   }
   // Reserve durably before a main-loop step or genuine retry. Recovery can
   // conservatively charge a cancelled reservation, but never replay it for free.
@@ -248,7 +256,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       if (worker && event.type === 'turn/end' && trackedWake) {
         const { value: end } = activityEventFacts(event)
         if (end?.turn !== trackedWake.turn || String(session.id) !== trackedWake.sessionId) return
-        try { closeTrackedRun(trackedWake.runId, end.reason.kind, end.time);trackedWake = null }
+        try {
+          const endedAt = Number.isSafeInteger(end.time) && end.time > 0 ? end.time : now()
+          if (closeTrackedRun(trackedWake.runId, end.reason.kind, endedAt)) trackedWake = null
+        }
         catch { warn('Review outcome could not be persisted; the unfinished marker was preserved.') }
         return
       }
@@ -718,6 +729,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
         if (loaded.state.stateUnavailable) return
         await ensurePreset();alive()
         if (!allowed()) return
+        try { recoverInterruptedRun() } catch { warn('Interrupted review could not be recorded; the unfinished marker was preserved.') }
         residentId()
         for (const agent of service('agents')?.list?.() || []) if (String(agent.id) === residentId() && service('agentPresets')?.presetForSession?.(agent.session) === RESIDENT_PRESET) install(agent)
         if (disposed) return
