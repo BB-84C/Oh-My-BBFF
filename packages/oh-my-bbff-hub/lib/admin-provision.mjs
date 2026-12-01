@@ -6,10 +6,10 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {ADMIN_CREDENTIAL,ADMIN_GRANT_FILE,authenticateAdminGrant,issueAdminGrant} from './mcp/index.mjs';
 
 export const ADMIN_BUNDLE='oh-my-bbff-hub-admin';
-export const ADMIN_VERSION='0.1.0';
+export const ADMIN_VERSION='0.1.1';
 const basename=`${ADMIN_BUNDLE}-${ADMIN_VERSION}.tgz`;
-const digest='0c3481bff9f0cb561d6c4ad33c860446f745cfcb13fe9458c67e0c1dba71fad4';
-const members={'package.json':'873eeeb0f429fdc7ce0db9e1813f8228ffbadebeac4d9ce53062d3b480ec3202','cordis.patch.yml':'8ef9bfd3683c98835ae46b7bcf840932b93d7c349046db1aebeea97d9b2f0974'};
+const digest='47d67ca26184b10a3f536eab1e2695e28228a2e85d3d7563ef3de43c1e0c40f5';
+const members={'package.json':'a77444170fbd4381ed6bd7d41090d248c275b9d88ab57dae702ea1ddc603b364','cordis.patch.yml':'cdcf9f5794105e51ad19b4aeeb9ceaec8936500916091c57095833a0a3fa72fc'};
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const packaged=fileURLToPath(new URL(`../admin-dist/${basename}`,import.meta.url));
 const installFile=paths=>join(paths.auth,'admin-escape-v1.json');

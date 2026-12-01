@@ -20,7 +20,7 @@ test('admin setup is exact and idempotent, and opt-out removes only its native c
   const run=async argv=>{
     if(argv[0]==='profiles'){assert.deepEqual(argv,['profiles','stock','web']);return JSON.stringify({adminInstalled:enabled});}
     assert.deepEqual(argv.slice(0,4),['plugin','--profile','web','add']);
-    const data=await readFile(argv[4].slice(5));assert.equal(createHash('sha256').update(data).digest('hex'),'0c3481bff9f0cb561d6c4ad33c860446f745cfcb13fe9458c67e0c1dba71fad4');
+    const data=await readFile(argv[4].slice(5));assert.equal(createHash('sha256').update(data).digest('hex'),'47d67ca26184b10a3f536eab1e2695e28228a2e85d3d7563ef3de43c1e0c40f5');
     enabled=true;install++;
   };
   const setup={paths,profile:'web',run};await provisionAdminEscape(setup);await provisionAdminEscape(setup);assert.equal(install,1);
