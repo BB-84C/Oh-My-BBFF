@@ -109,21 +109,29 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       if(patch)await writeFileAtomic(join(dest,n.boot.PROFILE_PATCH_FILENAME),patch);
       return '';
     }
-    if(argv[0]==='profiles'&&argv[1]==='derivative-root'&&argv.length===4){
-      const target=await profileDir(n,argv[2]), base=await profileDir(n,argv[3]);
-      const pinned='oh-my-bbff-memory';
-      const dep=dir=>{const m=n.boot.readProfileManifest('Hub',dir), spec=m.dependencies?.[pinned];
-        if(!m.dsh?.profile?.bundles?.includes(pinned)||!spec?.startsWith('file:'))throw error('PARTITION_UNVERIFIED');
-        return comparable(resolve(dir,spec.slice(5)));
+    if(argv[0]==='profiles'&&argv[1]==='memory-role'&&argv.length===3){
+      const name=argv[2], dir=await profileDir(n,name,true), profile=await describe(n,name,true), worker=name===DREAMING_PROFILE;
+      const id='oh-my-bbff-memory', role=worker?'dreaming':'interactive';
+      if(!profile.isWeb||!profile.bundles.some(row=>row.id===id&&row.enabled)||profile.bundles.some(row=>row.id==='oh-my-bbff-scope'||worker&&!officialBundle(row.id)&&row.id!==id))throw error('MEMORY_ROLE_INCOMPATIBLE');
+      const pkg=n.boot.resolveBundleDir('Hub',id,n.bin,dir), manifest=n.boot.readProfileManifest('Hub',pkg);
+      const resolved=await realpath(pkg), exported=async (key,limit)=>{
+        const spec=manifest.exports?.[key];
+        if(typeof spec!=='string'||!/^\.\/(?:[\w-]+\/)*[\w.-]+$/.test(spec)||spec.split('/').some((p,i)=>i&&['.','..'].includes(p)))throw error('MEMORY_ROLE_INCOMPATIBLE');
+        const path=join(resolved,spec), st=await lstat(path);
+        if(!st.isFile()||st.isSymbolicLink()||st.size>limit||comparable(await realpath(path))!==comparable(path))throw error('MEMORY_ROLE_INCOMPATIBLE');
+        return path;
       };
-      if(dep(target)!==dep(base))throw error('PARTITION_UNVERIFIED');
-      const patch=async dir=>{const file=join(n.boot.resolveBundleDir('Hub',pinned,n.bin,dir),'interactive.patch.yml'), st=await lstat(file);
-        if(!st.isFile()||st.isSymbolicLink()||st.size>1024*1024)throw error('PARTITION_UNVERIFIED');return await readFile(file,'utf8');};
-      const rolePatch=await patch(target);if(rolePatch!==await patch(base))throw error('PARTITION_UNVERIFIED');
+      await Promise.all([exported(`./${role}`,2**20),exported('./profile-persistence',2**20),...(worker?[exported('./resident-boundary',2**20)]:[])]);
+      const patch=await readFile(await exported(`./${role}.patch.yml`,65536),'utf8');
+      return JSON.stringify({sharedHome:manifest['oh-my-bbff']?.sharedHome===1,abi:manifest['oh-my-bbff']?.memoryRoleContract,patch});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='derivative-root'&&argv.length===4){
+      const target=await profileDir(n,argv[2]);await profileDir(n,argv[3]);
       const storageRoot=join(target,'storages');
       await mkdir(storageRoot,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await direct(storageRoot,'dir');
-      return JSON.stringify({storageRoot,rolePatch,profileDir:target});
+      return JSON.stringify({storageRoot,profileDir:target});
     }
+    if(argv[0]==='profiles'&&argv[1]==='worker'&&argv.length===2)return JSON.stringify(await describe(n,DREAMING_PROFILE,true));
     if(argv[0]==='profiles'&&argv[1]==='stock'&&argv.length===3){
       const dir=await profileDir(n,argv[2]), manifest=n.boot.readProfileManifest('Hub',dir);
       if(JSON.stringify(manifest.dsh?.profile?.bundles)!==JSON.stringify(n.templates.web.bundles)||Object.keys(manifest.dependencies??{}).length)throw error('STOCK_NOT_PRISTINE');
@@ -136,7 +144,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       return '';
     }
     if(argv[0]==='plugin'&&argv[1]==='--profile'&&argv.length===5&&['add','remove'].includes(argv[3])){
-      await profileDir(n,argv[2]);
+      await profileDir(n,argv[2],true);
       if(argv[3]==='add'){
         if(!validatedSpec(argv[4]))throw error('INVALID_SPEC',400);
         if(argv[4].startsWith('file:'))await direct(resolve(argv[4].slice(5)),'file');
@@ -175,7 +183,7 @@ export function recordProfileLineage(base,derived){
   return {derivedFrom:base.name,baseRevision:revision(base),baseBundles:base.bundles.map(b=>b.id),delta:deltaOf(derived.bundles,base.bundles)};
 }
 
-export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},busy=()=>false,exclusive=fn=>fn()}){
+export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},workerStatus=()=>null,busy=()=>false,exclusive=fn=>fn()}){
   const plans=new Map(), snapshot=store.snapshot;
   const baseName=()=>snapshot().defaultWorkProfile;
   const inventory=async()=>{
@@ -185,7 +193,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   const current=(d,profile)=>d.profiles.find(x=>x.name===profile&&x.isWeb);
   const metaOf=key=>snapshot().profiles[key]??{};
   const publicRecord=(p,base)=>{
-    const meta=metaOf(p.name), ownRevision=revision(p), role=p.name===snapshot().escapeProfile?'escape':'work';
+    const meta=metaOf(p.name), ownRevision=revision(p), role=p.name===DREAMING_PROFILE?'dreaming':p.name===snapshot().escapeProfile?'escape':'work';
     const derived=base&&meta.derivedFrom===base.name&&p.name!==base.name?base:null;
     const tracked=derived&&typeof meta.baseRevision==='string'&&/^[a-f0-9]{64}$/.test(meta.baseRevision)&&['add','remove','replace'].every(k=>Array.isArray(meta.delta?.[k]));
     const baseRevision=tracked?meta.baseRevision:null, delta=derived?(tracked?meta.delta:deltaOf(p.bundles,derived.bundles)):blankDelta();
@@ -193,18 +201,26 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     return {profile:p.name,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync,busy:busy(p.name),delta};
   };
   const existing=(inv,key)=>{const p=current(inv,key);if(!p)throw error('NOT_FOUND',404);return p;};
+  async function selected(inv,key){
+    if(key!==DREAMING_PROFILE)return existing(inv,key);
+    if(!workerStatus())throw error('NOT_FOUND',404);
+    const p=JSON.parse(await run(['profiles','worker']));
+    if(p?.name!==key||!p.isWeb||!Array.isArray(p.bundles)||p.bundles.some(b=>!isBundle(b.id)))throw error('PROFILE_UNAVAILABLE',503);
+    return p;
+  }
   const base=(inv)=>current(inv,baseName());
   const registry=(inv)=>({revision:hash([baseName(),inv.names.slice().sort(),inv.profiles.map(p=>[p.name,revision(p),metaOf(p.name)])]),baseProfile:base(inv)?.name??null,profiles:inv.profiles.filter(p=>p.isWeb).map(p=>{
     const {delta,...record}=publicRecord(p,base(inv));return record;
   })});
-  function check(inv,key,expected){
-    const p=existing(inv,key), r=publicRecord(p,base(inv));
+  function check(inv,key,expected,p=existing(inv,key)){
+    const r=publicRecord(p,base(inv));
     if(r.revision!==expected)throw error('STALE_REVISION');
     if(r.role==='escape')throw error('PROTECTED_PROFILE');
     return {native:p,record:r};
   }
   async function proveStopped(key){if(!stopped(key)||!await verifyOffline(key))throw error('PROFILE_MUST_STOP');}
   async function composition(key){
+    if(key===DREAMING_PROFILE)return selected(null,key);
     const dump=await run(['--profile',key,'--dump-config']);
     if(!/^- id: webserver\s*$/m.test(dump)||!/^- id: web-runtime\s*$/m.test(dump))throw error('PROFILE_READBACK_FAILED');
     const p=existing(await inventory(),key);
@@ -227,9 +243,14 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     return {changes:{fromBaseRevision:r.baseRevision,toBaseRevision:revision(b),add,remove,replace,conflicts,canApply:!conflicts.length&&stopped(key)},next};
   }
   return {
-    async list(){return registry(await inventory());},
-    async inspect(key){const inv=await inventory(), p=existing(inv,key), r=publicRecord(p,base(inv));
-      return {...r,bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{editBundles:r.role==='work'&&stopped(key)&&!r.busy,previewSync:r.sync==='available'&&!r.busy}};
+    async list(){
+      const list=registry(await inventory()), worker=workerStatus();
+      if(worker)list.profiles.push({profile:DREAMING_PROFILE,role:'dreaming',status:worker.status,desired:worker.desired,busy:busy(DREAMING_PROFILE),lastError:worker.lastError});
+      return list;
+    },
+    async inspect(key){
+      const privateWorker=key===DREAMING_PROFILE, inv=privateWorker?null:await inventory(), p=await selected(inv,key), r=publicRecord(p,inv?base(inv):null);
+      return {...r,bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{editBundles:r.role!=='escape'&&stopped(key)&&!r.busy,previewSync:r.sync==='available'&&!r.busy}};
     },
     async prepareCreate({profile,fromBase,expectedRevision}){
       if(!isInstanceProfile(profile)||profile.toLowerCase()==='hub')throw error('INVALID_PROFILE',400);
@@ -254,11 +275,13 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     async prepareBundle(key,{action,spec,bundleId,expectedRevision}){
       if(action==='add'&&!validatedSpec(spec)||action==='remove'&&(!isBundle(bundleId)||officialBundle(bundleId)))throw error('INVALID_SPEC',400);
       if(!['add','remove'].includes(action))throw error('BAD_REQUEST',400);
-      check(await inventory(),key,expectedRevision);await proveStopped(key);
+      const worker=key===DREAMING_PROFILE;
+      const inventoryForEdit=()=>worker?Promise.resolve({profiles:[]}):inventory();
+      const first=await inventoryForEdit();check(first,key,expectedRevision,await selected(first,key));await proveStopped(key);
       return ()=>exclusive(async()=>{
-        const inv=await inventory(), {native:p}=check(inv,key,expectedRevision);await proveStopped(key);
+        const inv=await inventoryForEdit(), {native:p}=check(inv,key,expectedRevision,await selected(inv,key));await proveStopped(key);
         if(action==='remove'&&!p.bundles.some(x=>x.id===bundleId))throw error('NOT_FOUND',404);
-        await setMeta(key,{unverified:true});
+        if(!worker)await setMeta(key,{unverified:true});
         await run(['plugin','--profile',key,action,action==='add'?spec:bundleId]);
         const changed=await composition(key), current=byId(changed.bundles), b=base(inv), old=byId(p.bundles);
         const changedIds=[...new Set([...current.keys(),...old.keys()])].filter(id=>!same(current.get(id),old.get(id)));
@@ -270,7 +293,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
         const updated=deltaFor(metaOf(key)), added=new Set(updated.add), removed=new Set(updated.remove), replaced=new Set(updated.replace);
         const inherited=new Set(metaOf(key).baseBundles??b?.bundles.map(x=>x.id)??[]);
         for(const id of changedIds){if(!current.has(id)){added.delete(id);replaced.delete(id);if(inherited.has(id))removed.add(id);}else{removed.delete(id);(inherited.has(id)?replaced:added).add(id);}}
-        await setMeta(key,{unverified:false,...(metaOf(key).derivedFrom?{delta:{add:[...added],remove:[...removed],replace:[...replaced]}}:{})});
+        if(!worker)await setMeta(key,{unverified:false,...(metaOf(key).derivedFrom?{delta:{add:[...added],remove:[...removed],replace:[...replaced]}}:{})});
       });
     },
     async previewSync(key,expected){

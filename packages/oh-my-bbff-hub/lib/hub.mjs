@@ -53,7 +53,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
   const bindingFor=name=>{const p=partitionRow(name);return p&&{activationDigest:proof.activationDigest,storageRoot:p.storageRoot};};
   const exclusive=fn=>{const p=tail.then(fn);tail=p.catch(()=>{});return p;};
   const stopped=key=>{
-    const r=row(key), v=supervisors.get(key)?.view();
+    const r=row(key), v=(key===DREAMING_PROFILE?workerSupervisor:supervisors.get(key))?.view();
     return !!r&&!r.launch&&!r.process&&!r.operation&&r.desired==='stopped'&&v?.status==='STOPPED'&&!v.verificationPending;
   };
   const checkReady=key=>{
@@ -77,7 +77,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       const base=proof.profiles.find(x=>x.name===current.defaultWorkProfile), meta=current.profiles[key];
       if(!base||meta?.createdByHub!==true||meta.derivedFrom!==base.name)throw failure('PARTITION_UNVERIFIED');
       const p=JSON.parse(await profileRunner(['profiles','derivative-root',key,base.name]));
-      if(p.storageRoot!==join(paths.home,'profiles',key,'storages')||p.rolePatch!==base.rolePatch)throw failure('PARTITION_UNVERIFIED');
+      if(p.storageRoot!==join(paths.home,'profiles',key,'storages')||p.profileDir!==join(paths.home,'profiles',key))throw failure('PARTITION_UNVERIFIED');
       derivatives.set(key,{...p,name:key,role:'interactive',armSchedules:true});
     }
     const binding=bindingFor(key), live=row(key)?.launch;
@@ -98,8 +98,14 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
   async function launchBinding(key){
     const binding=await authorized(key,{start:true});
     if(!binding||key===snapshot().escapeProfile)return binding;
-    const p=partitionRow(key);
-    return {...binding,overlay:partition.overlayFor(p,{armSchedules:true}),assertComposition:stdout=>partition.assertComposition(stdout,p,{armSchedules:true})};
+    let installed;
+    try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
+    catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
+    const p=partition.verifyMemoryRole(partitionRow(key),installed);
+    return {...binding,overlay:partition.overlayFor(p,{armSchedules:true}),assertComposition:stdout=>{
+      try{partition.assertComposition(stdout,p,{armSchedules:true});}
+      catch{throw partition.memoryRoleFailure(`Cannot start ${key}: the effective profile does not provide the required Memory role and storage configuration.`);}
+    }};
   }
   const exactReady=key=>listenerProofs.get(key)?.current()??null;
   async function peer(key,id){
@@ -154,7 +160,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       if(options.preserveRuntime)return;
       await store.mutate(s=>{s.worker=emptyInstance();s.worker.desired='running';});
     }
-    if(!options.preserveRuntime&&!row(DREAMING_PROFILE).launch&&row(DREAMING_PROFILE).desired==='stopped')await store.mutate(s=>{s.worker.desired='running';});
+    // An explicit local stop is durable across Hub restarts and plugin edits.
     const workerStore={snapshot:()=>({instances:{[DREAMING_PROFILE]:row(DREAMING_PROFILE)}}),update:fn=>store.mutate(s=>{fn(s.worker);s.worker.lastTransitionUtc=new Date().toISOString();})};
     const control=getEndpoint=>partition.createDreamingControl({proof,getEndpoint,getSecret:()=>secret});
     const verify=listenerProof({adapter,pollMs:0,candidate:()=>row(DREAMING_PROFILE),ready:()=>{
@@ -237,7 +243,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     if(receipts.size>=256)throw failure('ACTION_PENDING');
     const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:viewer.local?'local':viewer.deviceId};
     pending.set(resource,className);receipts.set(operationId,value);
-    value.work=Promise.resolve().then(fn).then(()=>{value.state='succeeded';},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();pending.delete(resource);});
+    value.work=Promise.resolve().then(fn).then(()=>{value.state='succeeded';},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();pending.delete(resource);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
@@ -263,7 +269,8 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       return true;
     }catch{return false;}
   };
-  const profiles=profileManager({store,run:profileRunner,stopped,verifyOffline:inventoryOffline,attach,exclusive,busy:key=>pending.has(key)||!!supervisors.get(key)?.isActionPending()});
+  const profiles=profileManager({store,run:profileRunner,stopped,verifyOffline:inventoryOffline,attach,exclusive,workerStatus:()=>workerSupervisor?.view()??null,
+    busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
   async function workspaces(){
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
     const owns=(dir,p)=>{const r=relative(resolve(dir),resolve(p));return !r||!isAbsolute(r)&&r!=='..'&&!r.startsWith('..\\')&&!r.startsWith('../');};
@@ -300,7 +307,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       if(method==='GET'&&path==='/api/v1/dreaming')return [200,await dreaming(viewer)];
       if(method==='POST'&&path==='/api/v1/dreaming/schedule'){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
-        if(pending.has('dreaming'))throw failure('ACTION_PENDING');
+        if(pending.has('dreaming')||pending.has(DREAMING_PROFILE)||workerSupervisor?.isActionPending())throw failure('ACTION_PENDING');
         const input=await body();
         if(!input||!['pause','resume'].includes(input.action)||typeof input.expectedRevision!=='string'||Object.keys(input).some(k=>!['action','expectedRevision','confirm'].includes(k))||Object.hasOwn(input,'confirm')&&typeof input.confirm!=='boolean')throw failure('BAD_REQUEST',400);
         const current=await dreaming(viewer);
@@ -312,11 +319,13 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
           catch(e){if(current.commissioning?.armed===false&&['PARTITION_RECOVERY_REQUIRED','DREAMING_OUTCOME_UNKNOWN'].includes(e.code))commissioningHold=true;throw failure(typeof e.code==='string'&&/^[A-Z_]{3,64}$/.test(e.code)?e.code:'DREAMING_OUTCOME_UNKNOWN');}
         });
       }
-      const registry=path.match(/^\/api\/v1\/profiles(?:\/([\w.-]{1,64})(?:\/(bundles|base-sync)(\/preview)?)?)?$/);
+      const registry=path.match(/^\/api\/v1\/profiles(?:\/([\w.-]{1,64})(?:\/(bundles|base-sync|actions)(\/preview)?)?)?$/);
       if(registry){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         const [,key,command,preview]=registry;
-        if(key&&!isInstanceProfile(key))throw failure('NOT_FOUND',404);
+        const privateWorker=key===DREAMING_PROFILE;
+        if(key&&!isInstanceProfile(key)&&!(privateWorker&&workerSupervisor))throw failure('NOT_FOUND',404);
+        if(privateWorker&&command==='base-sync')throw failure('PROTECTED_PROFILE');
         if(method==='GET'&&!command)return [200,key?await profiles.inspect(key):await profiles.list()];
         if(method!=='POST')return null;
         if(key&&pending.has(key))throw failure('ACTION_PENDING');
@@ -326,7 +335,26 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
           const create=await profiles.prepareCreate(input);
           return queue('create-profile',input.profile,viewer,create,{resource:'profiles'});
         }
+        if(privateWorker&&command==='actions'&&!preview){
+          if(!keys(input,'action')||!['start','stop'].includes(input.action))throw failure('BAD_REQUEST',400);
+          if(pending.has('dreaming')||workerSupervisor.isActionPending())throw failure('ACTION_PENDING');
+          const requested=input.action;
+          return queue(requested,key,viewer,async()=>{
+            if(requested==='start')await launchBinding(key);
+            if(await workerSupervisor.action(requested)===false)throw failure('LIFECYCLE_UNVERIFIED');
+            if(requested==='stop'){if(!stopped(key))throw failure('LIFECYCLE_UNVERIFIED');return;}
+            const deadline=Date.now()+60_000;
+            while(!closed&&Date.now()<deadline){
+              await workerSupervisor.tick();await listenerProofs.get(DREAMING_PROFILE)?.verify();
+              const v=workerSupervisor.view();if(v.status==='READY'&&!v.verificationPending)return;
+              if(['FAILED','BACKOFF','CONFLICT','UNHEALTHY'].includes(v.status))throw failure('LIFECYCLE_UNVERIFIED');
+              await delay(500);
+            }
+            throw failure('LIFECYCLE_UNVERIFIED');
+          },{className:'lifecycle'});
+        }
         if(command==='bundles'&&!preview){
+          if(privateWorker&&pending.has('dreaming'))throw failure('ACTION_PENDING');
           if((input?.action==='add'?!keys(input,'action','spec','expectedRevision'):input?.action==='remove'?!keys(input,'action','bundleId','expectedRevision'):true)||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
           const edit=await profiles.prepareBundle(key,input);
           return queue('bundles',key,viewer,edit);
@@ -388,7 +416,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       if(requested==='start'&&await exactReady(key))return [200,{status:'READY'}];
       return queue(requested,key,viewer,async()=>{
         if(requested!=='stop'&&!gates.has(key))throw failure('PORT_CONFLICT');
-        if(requested!=='stop'){await authorized(key);await assertConcurrency(key);}
+        if(requested!=='stop'){await launchBinding(key);await assertConcurrency(key);}
         if(await ctl.action(requested)===false)throw failure('LIFECYCLE_UNVERIFIED');
         if(requested==='stop'){if(!stopped(key))throw failure('LIFECYCLE_UNVERIFIED');return;}
         const end=Date.now()+60_000;

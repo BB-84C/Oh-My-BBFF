@@ -469,16 +469,15 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       if(b.remote)must(same(await nativeRoutes(tailscaleRunner,b.remote.hostname),b.remote.states.at(-1)),'Tailscale Serve differs from the approved final snapshot.');
       else must(!config.tailscale,'The confirmed target is missing a registered Tailscale snapshot.');
     });
-    await check('shared-home',forward?'Installed BBFF packages support shared-home locking and pinned overlays match.':'Only the restored legacy Web may own the shared home.',async()=>{
+    await check('shared-home',forward?(exact?'Installed BBFF packages support shared-home locking and pinned overlays match.':'The approved cutover composition is retained as history; starts verify the selected profile.'):'Only the restored legacy Web may own the shared home.',async()=>{
       if(!forward)return;
-      const facts=await profileFacts(input);
       must(same(await overlayRead(input),b.overlays),'Common overlay contents differ from the exact approval.');
-      if(exact){
-        const custody=await loadPartitionRecord(paths,paths.profileState);
-        const expected=structuredClone(b.installed);
-        if(custody?.approval?.id===b.custodyId&&custody.phase==='activated')expected[input.defaultProfile].patch=custody.approval.targetAfter;
-        must(same(facts,expected),'Installed profile facts do not match the approved staging and custody.');
-      }
+      if(!exact)return;
+      const facts=await profileFacts(input);
+      const custody=await loadPartitionRecord(paths,paths.profileState);
+      const expected=structuredClone(b.installed);
+      if(custody?.approval?.id===b.custodyId&&custody.phase==='activated')expected[input.defaultProfile].patch=custody.approval.targetAfter;
+      must(same(facts,expected),'Installed profile facts do not match the approved staging and custody.');
     });
     await check('single-writer','Every possible DSH writer has a unique verified canonical root.',async()=>{
       const inventory=await adapter.inventory();

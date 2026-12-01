@@ -44,6 +44,26 @@ test('partition proof refuses partial activation and verifies one exact paused n
   const journal=JSON.parse(await readFile(f.paths.journal,'utf8'));journal.phase='prepared';await writeFile(f.paths.journal,text(journal));
   await assert.rejects(api.openPartition(f),{code:'PARTITION_RECOVERY_REQUIRED'});
 });
+test('installed Memory role checks accept the current contract but reject extra rows and wrong roots',async()=>{
+  for(const role of ['interactive','dreaming']){
+    const patch=await readFile(new URL(`../../oh-my-bbff-memory/${role}.patch.yml`,import.meta.url),'utf8');
+    const profile={name:role==='dreaming'?api.WORKER:'base',role,armSchedules:true,commissioningId:'a'.repeat(64),commissioningResume:true};
+    const installed={patch,sharedHome:true};
+    assert.doesNotThrow(()=>api.overlayFor(api.verifyMemoryRole(profile,installed)));
+    assert.throws(()=>api.verifyMemoryRole(profile,{...installed,abi:2}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+    assert.throws(()=>api.verifyMemoryRole(profile,{...installed,patch:patch+'- id: schedule\n  disabled: true\n'}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+    assert.throws(()=>api.verifyMemoryRole(profile,{...installed,patch:patch.replace("dshHomePath('sessions')","dshHomePath('storages')")}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+  }
+});
+test('runtime opens sealed roots without the old archive or a stopped peer package',async()=>{
+  const f=await fixture();await arm(f);
+  const receipt=await readFile(f.paths.journal), sealed=await readFile(f.paths.arming);
+  await rename(f.memory.tarball,f.memory.tarball+'.parked');
+  await rename(join(f.home,'profiles','left','node_modules','oh-my-bbff-memory'),join(f.home,'profiles','left','retained-memory'));
+  const proof=await api.openPartitionV2(f);
+  assert.equal(proof.activationId,f.activationId);assert.equal(proof.profiles.at(-1).commissioningId,f.activationId);
+  assert.deepEqual(await readFile(f.paths.journal),receipt);assert.deepEqual(await readFile(f.paths.arming),sealed);
+});
 test('canonical roots, archive pin and initial native schedule bytes are enforced',async()=>{
   const alias=await fixture(), dir=join(alias.home,'profiles','left','storages');
   const changed=JSON.parse(await readFile(alias.paths.journal,'utf8'));changed.approval.destinations.left=join(dir,'other');await writeFile(alias.paths.journal,text(changed));

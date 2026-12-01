@@ -4,6 +4,7 @@ import {lstat,readFile,realpath,mkdir,writeFile} from 'node:fs/promises';
 import {isAbsolute,join,resolve} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
+import {parseDocument} from 'yaml';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
 import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionArchivePending,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
@@ -51,12 +52,15 @@ async function proveProfileState(paths,approved){
   if(!state&&approved.profileStateId===null)return;
   if(state?.phase!=='activated'||state.version!==1||state.approval?.id!==approved.profileStateId||state.approval?.sourceProfile!=='web'||state.approval?.targetProfile!==approved.ownership.defaultProfile)throw error('PARTITION_RECOVERY_REQUIRED','Profile state transfer is missing or not committed for this activation');
 }
-async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false}={}){
+async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false,verifyArtifact=true}={}){
   if(armSchedules)await proveProfileState(paths,approved);
   const {home}=paths,{memory,ownership}=approved;
-  if(!memory||!isAbsolute(memory.tarball)||!hex.test(memory.sha256)||!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Complete partition activation proof and pinned Memory tarball required');
-  const archive=await lstat(memory.tarball);
-  if(!archive.isFile()||archive.isSymbolicLink()||archive.nlink!==1||archive.size>128*1024*1024||!same(await realpath(memory.tarball),memory.tarball)||await artifactDigest(memory.tarball)!==memory.sha256)throw Error('Pinned Memory archive mismatch');
+  if(!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Invalid Resident commissioning intent');
+  if(verifyArtifact){
+    if(!memory||!isAbsolute(memory.tarball)||!hex.test(memory.sha256))throw Error('Complete partition activation proof and pinned Memory tarball required');
+    const archive=await lstat(memory.tarball);
+    if(!archive.isFile()||archive.isSymbolicLink()||archive.nlink!==1||archive.size>128*1024*1024||!same(await realpath(memory.tarball),memory.tarball)||await artifactDigest(memory.tarball)!==memory.sha256)throw Error('Pinned Memory archive mismatch');
+  }
   await vetPartitionPath(home,paths.frozen,{required:true});
   // Escape is a sibling of the frozen source and receives no override.
   await vetPartitionPath(home,paths.legacy);
@@ -66,6 +70,8 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
     const worker=name===WORKER,role=worker?'dreaming':'interactive',profileDir=join(home,'profiles',name),storageRoot=join(profileDir,'storages');
     await vetPartitionPath(home,storageRoot,{required:true});
     if(!same(storageRoot,approved.destinations?.[name]))throw Error('Manifest storage root differs from the canonical profile root');
+    const binding={name,role,profileDir,storageRoot,armSchedules,...(worker?{commissioningId:approved.id,commissioningResume:approved.residentPreviousStatus==='active'}:{})};
+    if(!verifyArtifact){profiles.push(binding);continue;}
     const packagePath=await vetPartitionPath(home,join(profileDir,'package.json'),{file:true,required:true});
     const pkg=JSON.parse(await regular(packagePath)), dependency=pkg.dependencies?.['oh-my-bbff-memory'];
     if(typeof dependency!=='string'||!dependency.startsWith('file:')||!same(resolve(profileDir,dependency.slice(5)),memory.tarball))throw Error('Pinned Memory dependency is not installed in this profile');
@@ -74,8 +80,7 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
     if(worker&&([...bundles].sort().join('\n')!==['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'].join('\n')||Object.keys(pkg.dependencies).some(k=>k!=='oh-my-bbff-memory')))throw Error('Dreaming profile includes non-worker bundles');
     const rolePatch=await regular(join(profileDir,'node_modules','oh-my-bbff-memory',`${role}.patch.yml`),{allowHardlink:true});
     if(digest(rolePatch)!==memory.patchSha256?.[role])throw Error('Pinned Memory role overlay mismatch');
-    profiles.push({name,role,profileDir,storageRoot,rolePatch:rolePatch.toString('utf8'),armSchedules,
-      ...(worker?{commissioningId:approved.id,commissioningResume:approved.residentPreviousStatus==='active'}:{})});
+    profiles.push({...binding,rolePatch:rolePatch.toString('utf8')});
   }
   if(profiles.length!==Object.keys(approved.destinations??{}).length||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
   return {profiles,escape:{name:'web',role:'escape',storageRoot:paths.legacy},scheduleOwner:WORKER,armSchedules,
@@ -160,7 +165,30 @@ export async function openPartitionV2({home,activationId,recovery=false}){
   const receipt=await loadPartitionRecord(paths,join(paths.home,'memory','.dreaming','worker-commissioning.json'));
   const commissioningRecovery=receipt?.id===activationId&&(receipt.phase!=='armed'||receipt.version!==1||receipt.taskId!==opened.approved.ownership.residentTaskId);
   if(commissioningRecovery&&!recovery)throw error('PARTITION_RECOVERY_REQUIRED','An interrupted Resident commissioning requires explicit recovery');
-  return {...await inspectPinned(opened,{armSchedules:true}),commissioningRecovery:!!commissioningRecovery};
+  return {...await inspectPinned(opened,{armSchedules:true,verifyArtifact:false}),commissioningRecovery:!!commissioningRecovery};
+}
+export const memoryRoleFailure=message=>Object.assign(error('MEMORY_ROLE_INCOMPATIBLE',message),{status:409});
+/** Read the declaration, not an installed JavaScript module. Native --dump-config
+ * subsequently verifies that this profile resolves the expected effective role. */
+export function verifyMemoryRole(profile,installed){
+  const {role,name}=profile, worker=role==='dreaming', id=worker?'bbff-memory-worker':'bbff-memory-interactive';
+  const refuse=reason=>{throw memoryRoleFailure(`Cannot start ${name}: ${reason}`);};
+  if(!installed?.sharedHome)refuse('install a shared-home compatible Oh-My-BBFF Memory package.');
+  if(installed.abi!==undefined&&installed.abi!==1)refuse('the installed Memory role contract is not supported.');
+  if(typeof installed.patch!=='string'||installed.patch.length>65536)refuse(`the installed Memory package does not expose the ${role} role.`);
+  const disabled=['oh-my-bbff-memory','session-persistence-jsonl',...(worker?['session-controller']:[])];
+  const inject=[...(worker?[]:['workingDirectory']),'webServer','tools','sessionPersistence'];
+  const root="dshHomePath('sessions')", persistence='oh-my-bbff-memory/profile-persistence';
+  const insert=[{id,name:`oh-my-bbff-memory/${role}`,inject},{id:`${id}-persistence`,name:persistence,config:{role,root}}];
+  try{
+    const doc=parseDocument(installed.patch,{strict:true,uniqueKeys:true,customTags:tags=>tags});
+    const rows=doc.toJS({maxAliasCount:0});
+    if(doc.errors.length||doc.warnings.some(w=>!w.message.includes('tag:yaml.org,2002:js'))||!Array.isArray(rows)||rows.length!==disabled.length+1)throw Error('role patch shape');
+    const block=rows.find(row=>Array.isArray(row?.insert));
+    if(fingerprint(block)!==fingerprint({insert})||!disabled.every(key=>rows.some(row=>fingerprint(row)===fingerprint({id:key,disabled:true}))))throw Error('role patch rows');
+  }catch{refuse(`the installed Memory ${role} patch is incompatible.`);}
+  // Normalize the verified shape before overlayFor adds the commissioning fields.
+  return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${id}-persistence\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
 export function overlayFor(p,{armSchedules=p.armSchedules??false}={}){

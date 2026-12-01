@@ -16,6 +16,22 @@ test('an untracked production-shaped derivative cannot preview removing its extr
     await assert.rejects(m.previewSync(id,v.revision),{code:'BASELINE_UNAVAILABLE'});
   }
 });
+test('private worker edits require a stopped worker and do not inspect or mark work profiles',async()=>{
+  const worker='bbff-dreaming', id='oh-my-bbff-memory';let status='READY', version='1.0.7';const calls=[];
+  const m=profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:{}}),mutate:()=>assert.fail('worker edit must not add work-profile metadata')},
+    workerStatus:()=>({status}),stopped:name=>name===worker&&status==='STOPPED',verifyOffline:async name=>name===worker,
+    run:async argv=>{
+      calls.push(argv);
+      if(argv.join(' ')==='profiles worker')return JSON.stringify(row(worker,[bundle(id,version)]));
+      assert.deepEqual(argv,['plugin','--profile',worker,'add',id+'@1.0.8']);version='1.0.8';
+    }});
+  const detail=await m.inspect(worker);assert.equal(detail.role,'dreaming');assert.equal(detail.can.editBundles,false);
+  const request={action:'add',spec:id+'@1.0.8',expectedRevision:detail.revision};
+  await assert.rejects(m.prepareBundle(worker,request),{code:'PROFILE_MUST_STOP'});
+  status='STOPPED';const edit=await m.prepareBundle(worker,request);await edit();
+  assert.equal((await m.inspect(worker)).bundles[0].version,'1.0.8');
+  assert.equal(calls.filter(args=>args[0]==='plugin').length,1);
+});
 test('a staged derivative has a current baseline and retains personal bundles after a real base change',async()=>{
   const meta={re:profiles.recordProfileLineage(base,re),aip:profiles.recordProfileLineage(base,aip)};
   assert.deepEqual(meta.re.delta,{add:['@local/rea-mcp','@local/bgs-modding-superpowers-dsh'],remove:[],replace:[]});

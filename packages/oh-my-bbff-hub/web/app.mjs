@@ -930,18 +930,27 @@ function bundleRow(profile,bundle,removable,frozen){
 }
 function paintShelf(row){
   const shelf=shelfFor(row.profile), {ref}=shelf, detail=inventories.get(row.profile), base=registry.baseProfile;
-  const tag=row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
+  const worker=row.role==='dreaming', tag=worker?'Private worker':row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
   ref.tag.hidden=!tag;put(ref.tag,tag);
   const working=row.busy===true||busyProfiles.has(`profile:${row.profile}`);
   put(ref.sync,working?'Working…':SYNC[row.sync]??'');
   ref.sync.dataset.sync=working?'busy':String(row.sync);
   // Plugins change only while the profile is stopped. The Hub enforces it; the page says so before you try.
-  const instance=rows.find(item=>item.profile===row.profile), stopped=!instance||instance.status==='STOPPED', frozen=!online||working;
+  const instance=rows.find(item=>item.profile===row.profile), stopped=worker?row.status==='STOPPED':!instance||instance.status==='STOPPED', frozen=!online||working;
+  if(worker){
+    if(!shelf.workerAction){
+      shelf.workerAction=document.createElement('button');shelf.workerAction.type='button';ref.line.after(shelf.workerAction);
+      shelf.workerAction.addEventListener('click',()=>{const action=shelf.workerAction.dataset.action;void changeProfile(row.profile,`profiles/${encodeURIComponent(row.profile)}/actions`,{action});});
+    }
+    const action=row.desired==='running'?'stop':'start';
+    shelf.workerAction.dataset.action=action;shelf.workerAction.textContent=action==='start'?'Start Dreaming worker':'Stop Dreaming worker';
+    shelf.workerAction.disabled=frozen||['STARTING','STOPPING'].includes(row.status);
+  }
   const delta=detail?.delta, count=(list,word)=>list?.length?`${list.length} ${word}`:'';
   const changes=delta?[count(delta.add,'added'),count(delta.remove,'removed'),count(delta.replace,'replaced')].filter(Boolean).join(', '):'';
-  put(ref.line,row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
+  put(ref.line,worker?(row.lastError??'Stop the private worker to update Memory. Starting it does not change its schedule.'):row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
   // A running work profile keeps its controls in view, switched off, with the reason beside them.
-  const lock=!!detail&&row.role==='work'&&!stopped, editable=detail?.can?.editBundles===true||lock, own=row.profile===base;
+  const lock=!!detail&&(row.role==='work'||worker)&&!stopped, editable=detail?.can?.editBundles===true||lock, own=row.profile===base||worker;
   const key=JSON.stringify([detail?.revision,detail?.bundles,editable,stopped,frozen,own]);
   if(key!==shelf.key){
     shelf.key=key;
