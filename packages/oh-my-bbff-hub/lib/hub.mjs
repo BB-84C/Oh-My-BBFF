@@ -31,6 +31,7 @@ import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
 import {nativePluginManager,installLiveBundle,verifyLiveBundle} from './live-plugin-manager.mjs';
+import {targetResolver,upgradeImpact} from './upgrade-impact.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -50,7 +51,7 @@ async function selectPublicPort(wanted,excluded){
   await new Promise((resolve,reject)=>socket.close(e=>e?reject(e):resolve()));
   return port;
 }
-const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local});
+const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local});
 
 function fleetWriters(sample,rows,hasHandle){
   if(!sample)return null;
@@ -347,6 +348,31 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       return installLiveBundle(await liveManager(key,generation),spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'?key:null});
     },
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
+  const impact=upgradeImpact({profile:k=>profiles.inspect(k),profiles:()=>profiles.list(),generation:k=>row(k)?.launch?.generation??null,
+    resolve:options.impactResolver??targetResolver({registry:options.env?.npm_config_registry??process.env.npm_config_registry}),
+    describeBundle:async(p,t,generation)=>{
+      try{
+        const compat=JSON.parse(await profileRunner(['profiles','upgrade-compatibility',p.profile,JSON.stringify(t.manifest),'']));
+        if(compat.incompatible.length)return {application:'unknown',blocked:true,reason:'The installed DSH version does not meet this bundle’s native requirements.'};
+      }catch{return {application:'unknown',blocked:true,reason:'The target bundle’s native compatibility could not be verified.'};}
+      if(p.bundles?.find(b=>b.id===t.name)?.version===t.version)return {application:'applied',reason:'This exact version is already installed.'};
+      if(!generation&&stopped(p.profile))return {application:'offline',reason:'Only this profile changes. The bundle loads on its next start.'};
+      if(!p.can.editBundles)return {application:'unknown',blocked:true,reason:'This instance is not ready for plugin changes.'};
+      try{
+        const client=await liveManager(p.profile,generation), graph=await client.call('listPlugins');
+        if(!Array.isArray(graph))throw Error('Unverified plugin graph');
+        const hmr=graph.some(r=>r.moduleName==='@deepseek-ai/dsh-hmr'&&r.enabled&&r.fiberPhase==='active');
+        if(!hmr)return {application:'restart-required',reason:'Native Host HMR is not active in this instance.'};
+        return {application:'applied',reason:'Native Host HMR is active. The package change may still require a restart after DSH compares the modules.'};
+      }catch{return {application:'unknown',blocked:true,reason:'The running instance’s plugin graph did not verify.'};}
+    },
+    describeDsh:async(t,list)=>Promise.all(list.profiles.filter(p=>row(p.profile)).map(async p=>{
+      const k=p.profile, application=row(k).launch?'restart-required':'offline';
+      try{
+        const c=JSON.parse(await profileRunner(['profiles','upgrade-compatibility',k,'',t.version]));
+        return {profile:k,application,reason:c.incompatible.length?`Incompatible: ${c.incompatible.slice(0,6).join(', ')}.`:application==='offline'?'Uses the new DSH on its next start.':'The running DSH process does not change until restarted.'};
+      }catch{return {profile:k,application:'unknown',reason:'Installed bundle compatibility could not be verified.'};}
+    }))});
   async function workspaces(){
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
     for(const key of Object.keys(s.instances)){
@@ -375,6 +401,10 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   }
   async function call({method,path,u,viewer,body}){
     try{
+      if(method==='POST'&&path==='/api/v1/upgrade-impact/preview'){
+        if(!viewer.local)throw failure('LOCAL_ONLY',403);
+        return [200,await impact.preview(await body(),viewer.session)];
+      }
       if(method==='GET'&&path==='/api/v1/workspaces'){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         return [200,await workspaces()];
@@ -430,8 +460,9 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         }
         if(command==='bundles'&&!preview){
           if(privateWorker&&pending.has('dreaming'))throw failure('ACTION_PENDING');
-          if((input?.action==='add'?!keys(input,'action','spec','expectedRevision'):input?.action==='remove'?!keys(input,'action','bundleId','expectedRevision'):true)||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
-          const edit=await profiles.prepareBundle(key,input);
+          if((input?.action==='add'?!keys(input,'action','spec','expectedRevision','planId')||typeof input.planId!=='string':input?.action==='remove'?!keys(input,'action','bundleId','expectedRevision'):true)||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
+          const next=input.action==='add'?{...input,spec:await impact.consume(key,input,viewer.session)}:input;
+          const edit=await profiles.prepareBundle(key,next);
           return queue('bundles',key,viewer,edit);
         }
         if(command==='base-sync'){

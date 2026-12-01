@@ -257,7 +257,7 @@
             <span id="deviceCount" class="section-count"></span>
           </header>
           <article id="roster" class="card roster" aria-labelledby="devicesTitle">
-            <p id="rosterEmpty" class="roster-empty" hidden>No device is paired with this machine.</p>
+            <p id="rosterEmpty" class="roster-empty" hidden>No browser is signed in or paired with this machine.</p>
             <ul id="deviceRows" class="rows"></ul>
             <p id="deviceFlash" class="unit-flash" role="alert" hidden></p>
             <details id="revoked" class="more" hidden>
@@ -288,6 +288,7 @@
           </header>
           <article id="shelf" class="card shelf" aria-labelledby="profilesTitle">
             <div id="profileRows"></div>
+            <details id="dshImpact" class="more" hidden><summary><span class="more-label">Review a DeepSeek Harness update</span></summary><div class="more-body shelf-body"><form id="dshImpactForm" class="inline-form"><input id="dshImpactVersion" class="field" aria-label="DSH version or dist-tag" placeholder="Version or tag" required maxlength="64"><button class="button" type="submit">Review DSH update</button></form><p id="dshImpactError" class="unit-flash" role="alert" hidden></p></div></details>
             <details id="profileNew" class="more">
               <summary><span class="more-label">Create a profile</span></summary>
               <div class="more-body shelf-body">
@@ -350,6 +351,7 @@
               </div>
               <p class="state"><span class="sr-only">Status: </span><span id="dreamState"></span></p>
             </header>
+            <p id="dreamLastRun" class="phase-summary" hidden><span>Last review started </span><time id="dreamLastAt"></time><span id="dreamLastOutcome"></span><span id="dreamLastReason"></span></p>
             <div id="dreamHealth" class="unit-error unit-caution" role="status" hidden>
               <span class="unit-error-label">Attention</span>
               <p id="dreamHealthText"></p>
@@ -382,6 +384,18 @@
           </article>
         </section>
       </div>
+          <dialog id="impactDialog" class="cutover-dialog" aria-labelledby="impactTitle" aria-describedby="impactLine">
+        <div class="cutover-dialog-body">
+          <h3 id="impactTitle">Review update</h3>
+          <p id="impactLine"></p>
+          <ul id="impactRows" class="phase-impact"></ul>
+          <p id="impactNotice" class="shelf-note" hidden></p>
+          <div class="cutover-actions">
+            <button id="impactClose" class="button" type="button" autofocus>Close</button>
+            <button id="impactApply" class="button button-primary" type="button" hidden>Apply change</button>
+          </div>
+        </div>
+      </dialog>
     </main>
 
     <footer class="colophon">
@@ -417,11 +431,14 @@
       <summary>
         <span class="more-label" data-ref="name"></span>
         <span class="tag" data-ref="tag" hidden></span>
-        <span class="fold-state" data-ref="sync"></span>
+        <span class="fold-state" data-ref="driftTag" hidden></span>
+         <span class="fold-state" data-ref="sync"></span>
       </summary>
       <div class="more-body shelf-body">
         <p class="shelf-line" data-ref="line"></p>
         <p class="shelf-note" data-ref="note">Loading…</p>
+         <p class="shelf-note" data-ref="driftLine" hidden></p>
+         <ul class="changes phase-drift" data-ref="driftRows" hidden></ul>
         <ul class="bundles" data-ref="bundles" hidden></ul>
         <details class="native" data-ref="native" hidden>
           <summary data-ref="nativeLabel"></summary>

@@ -429,12 +429,12 @@ async function changeRemote(action){
   finally{reachBusy=false;paintRemote();void refresh();}
 }
 
-function deviceRow({id,name,line,revocable}){
+function deviceRow({id,name,line,revocable,local,current}){
   const item=$('deviceTemplate').content.firstElementChild.cloneNode(true), button=item.querySelector('[data-ref=action]');
   item.querySelector('[data-ref=name]').textContent=name;
   item.querySelector('[data-ref=line]').textContent=line;
   if(!revocable)button.remove();
-  else{button.dataset.revoke=id;button.dataset.name=name;button.disabled=!online;button.setAttribute('aria-label',`Revoke ${name}`);}
+  else{button.dataset.revoke=id;button.dataset.name=name;button.dataset.local=String(local===true);button.dataset.current=String(current===true);button.disabled=!online;button.setAttribute('aria-label',`Revoke ${name}`);}
   return item;
 }
 function paintDevices(){
@@ -448,8 +448,11 @@ function paintDevices(){
   $('rosterEmpty').hidden=active.length>0;
   // Pairing has no end date on the Hub. The one limit is the browser's own: it drops a sign-in it has not used for about 400 days.
   put($('pairHowLine'),`${reachable?'':'Turn on remote access first. '}The command prints a one-time code and the address to open on the device. A paired device stays paired until you revoke it here. If its browser data is cleared, or it does not open this Hub for more than 400 days, pair it again.`);
-  const lines=active.map(row=>({id:row.id,name:row.name,line:seen(row.lastSeenAt)+(typeof row.createdAt==='number'?` · paired ${day(row.createdAt)}`:''),revocable:true}));
-  const former=gone.map(row=>({id:row.id,name:row.name,line:`Revoked ${day(row.revokedAt)}`}));
+  const deviceLine=row=>{
+    const local=row.kind==='local-sign-in', seenLine=Number.isFinite(row.lastSeenAt)?seen(row.lastSeenAt):null;
+    return {id:row.id,name:row.name,local,current:row.current===true,revocable:row.revokedAt==null,line:[local?(row.current?'This browser · local sign-in':'Local sign-in'):'Paired device',row.revokedAt==null?seenLine:`Revoked ${day(row.revokedAt)}`].filter(Boolean).join(' · ')};
+  };
+  const lines=active.toSorted((a,b)=>Number(b.current===true)-Number(a.current===true)).map(deviceLine), former=gone.map(deviceLine);
   const key=JSON.stringify([online,lines,former]);
   if(key===rosterKey)return;
   // With nothing paired, the way to pair is the answer, so it starts open.
@@ -947,8 +950,11 @@ function paintShelf(row){
   const worker=row.role==='dreaming', tag=worker?'Private worker':bootFeature()&&row.profile===bootstrap.data.templateProfile?'Template':row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
   ref.tag.hidden=!tag;put(ref.tag,tag);
   const working=row.busy===true||busyProfiles.has(`profile:${row.profile}`);
-  put(ref.sync,working?'Working…':SYNC[row.sync]??'');
+  const drift=detail?.drift??row.drift;
+  const syncLabel=working?'Working…':drift?.state?(row.sync==='available'?'Base update available':''):SYNC[row.sync]??'';
+  put(ref.sync,syncLabel);ref.sync.hidden=!syncLabel;
   ref.sync.dataset.sync=working?'busy':String(row.sync);
+  paintProfileDrift(ref,drift);
   const instance=rows.find(item=>item.profile===row.profile), stopped=worker?row.status==='STOPPED':!instance||instance.status==='STOPPED', frozen=!online||working;
   if(!shelf.restartButton){
     const button=document.createElement('button');button.type='button';button.className='button';button.textContent='Restart to apply';ref.flash.after(button);shelf.restartButton=button;
@@ -989,7 +995,7 @@ function paintShelf(row){
   }
   ref.addForm.hidden=!editable;
   ref.spec.disabled=ref.add.disabled=frozen||!canAdd;
-  put(ref.add,stopped?'Add':'Add or update');
+  put(ref.add,may('upgradeImpact')?'Review change':stopped?'Add':'Add or update');
   ref.lock.hidden=!lock;put(ref.lock,lock?(worker?`Stop ${row.profile} to change its plugins.`:'Live changes are not available while this instance is unready.'):'');
   const plan=shelf.plan;
   ref.syncActions.hidden=!!plan||!(detail?.can?.previewSync===true&&row.sync==='available');
@@ -1018,6 +1024,7 @@ function paintProfiles(){
   put($('profileNewLine'),`It starts as a copy of ${base}, with the same plugins. You can add or remove plugins afterwards.`);
   $('profileName').disabled=$('profileCreate').disabled=!online||busyProfiles.has('profile:');
   paintSourceCreate();
+  $('dshImpact').hidden=!may('dshUpgradeImpact');
 }
 // One profile's own message line. It stays until the next attempt, so a refusal is not missed.
 function tell(profile,message){
@@ -1039,9 +1046,64 @@ async function changeProfile(profile,path,body){
   return done;
 }
 const revisionOf=profile=>inventories.get(profile)?.revision??registry?.profiles.find(row=>row.profile===profile)?.revision;
+const IMPACT={applied:'Expected to apply without restarting','restart-required':'Restart needed to apply',unknown:'Effect not verified',offline:'Applies on next start'};
+let impact=null, impactBusy=false;
+function paintProfileDrift(ref,drift){
+  const label={clean:'Matches source',changed:'Differs from source',untracked:'No baseline'}[drift?.state]??'';
+  ref.driftTag.hidden=!label;put(ref.driftTag,label);ref.driftTag.dataset.drift=drift?.state??'';
+  const lines=['added','removed','changed'].flatMap(key=>cutoverItems(drift?.[key]).map(id=>`${key[0].toUpperCase()+key.slice(1)} · ${id}`));
+  const key=JSON.stringify(lines);
+  if(ref.driftRows.dataset.key!==key){ref.driftRows.dataset.key=key;cutoverList(ref.driftRows,lines);}
+  ref.driftRows.hidden=drift?.state!=='changed'||!lines.length;
+  const line=drift?.state==='changed'?'The installed composition differs from its recorded source. Nothing was changed.':drift?.state==='clean'?'The installed composition matches the recorded source.':drift?.state==='untracked'?'This profile does not have a recorded source to compare.':'';
+  ref.driftLine.hidden=!line;put(ref.driftLine,line);
+}
+async function reviewImpact(input){
+  const bundle=input.kind==='bundle', dialog=$('impactDialog'), path=bundle?`profile:${input.profile}`:null;
+  const report=message=>bundle?tell(input.profile,message):note('dshImpactError',message);
+  if(impactBusy||dialog.open||!online||(bundle?(!may('upgradeImpact')||!input.expectedRevision||busyProfiles.has(path)):!may('dshUpgradeImpact')))return;
+  impactBusy=true;if(path)busyProfiles.add(path);report('');paint();
+  const apply=$('impactApply');apply.hidden=true;apply.disabled=true;
+  put($('impactTitle'),bundle?'Review plugin change':'Review DeepSeek Harness update');
+  put($('impactLine'),'Checking what would change. Nothing has been changed.');
+  $('impactNotice').hidden=true;$('impactRows').replaceChildren();dialog.showModal();
+  try{
+    const sent=await call('upgrade-impact/preview',input), data=sent.body;
+    if(!dialog.open)return;
+    if(!sent.ok||data?.kind!==input.kind||!data.target?.name||!data.target.version||!Array.isArray(data.profiles))throw Error(refusal(data,'Could not prepare this review. Nothing was changed.'));
+    impact={input,data};
+    put($('impactLine'),`${data.target.name} ${data.target.version} · No changes made`);
+    $('impactRows').replaceChildren(...data.profiles.map(({profile,application,reason})=>{
+      const li=document.createElement('li'), label=document.createElement('strong'), detail=document.createElement('p');
+      label.textContent=profile;detail.textContent=[IMPACT[application]??IMPACT.unknown,reason].filter(Boolean).join(' · ');li.append(label,detail);return li;
+    }));
+    $('impactNotice').hidden=bundle&&data.canApply===true;
+    put($('impactNotice'),bundle?'This change cannot be applied as reviewed.':'This is a preview only. The Hub does not install DeepSeek Harness updates.');
+    apply.hidden=!bundle||data.canApply!==true||typeof data.planId!=='string';apply.disabled=apply.hidden;
+  }catch(e){if(dialog.open)put($('impactLine'),e.message);}
+  finally{impactBusy=false;if(path)busyProfiles.delete(path);paint();}
+}
+function wireImpact(){
+  const dialog=$('impactDialog');
+  $('impactClose').onclick=()=>dialog.close();
+  dialog.addEventListener('close',()=>{impact=null;});
+  $('dshImpactForm').onsubmit=e=>{e.preventDefault();const version=$('dshImpactVersion').value.trim();if(version)void reviewImpact({kind:'dsh',version});};
+  $('impactApply').onclick=async()=>{
+    const review=impact;
+    if(!review||!online||!may('upgradeImpact')||review.input.kind!=='bundle'||review.data.canApply!==true)return;
+    const {profile,spec,expectedRevision}=review.input;
+    if(expectedRevision!==revisionOf(profile)){dialog.close();tell(profile,'The profile changed. Review the change again.');return;}
+    impact=null;dialog.close();
+    if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/bundles`,{action:'add',spec,expectedRevision,planId:review.data.planId})){
+      const field=shelves.get(profile)?.ref.spec;if(field?.value.trim()===spec)field.value='';
+    }
+  };
+}
+
 async function addBundle(profile){
   const input=shelves.get(profile)?.ref.spec, spec=input?.value.trim();
   if(!spec)return;
+  if(may('upgradeImpact')){await reviewImpact({kind:'bundle',profile,spec,expectedRevision:revisionOf(profile)});return;}
   if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/bundles`,{action:'add',spec,expectedRevision:revisionOf(profile)}))input.value='';
 }
 async function removeBundle(profile,bundleId){
@@ -1138,6 +1200,19 @@ function dreamAnswer(){
   if(schedule==='paused')return ['stopped','PAUSED','Dreaming is paused','No memory review will run until you resume it.'];
   return ['warning','UNKNOWN','Dreaming schedule unknown','The Hub could not read its schedule.'];
 }
+const lastRunClock=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+function paintLastRun(run){
+  const line=$('dreamLastRun'), at=$('dreamLastAt'), outcome=$('dreamLastOutcome'), reason=$('dreamLastReason');
+  line.hidden=run===undefined;
+  const date=new Date(run?.startedAt), recorded=Number.isFinite(run?.startedAt)&&!Number.isNaN(date.valueOf())&&['ok','failed'].includes(run.outcome);
+  line.firstElementChild.hidden=!recorded;
+  at.hidden=!recorded;
+  if(recorded){at.dateTime=date.toISOString();put(at,lastRunClock.format(date));}else{at.removeAttribute('datetime');put(at,'');}
+  put(outcome,recorded?(run.outcome==='ok'?' · OK':' · Failed'):'No completed review recorded yet.');
+  outcome.dataset.result=recorded?run.outcome:'';
+  put(reason,recorded&&run.outcome==='failed'?` — ${run.reason||'No reason reported.'}`:'');
+}
+
 function paintDream(){
   const view=app.dataset.view, shown=!!dream&&v2&&(view==='live'||view==='offline');
   $('dreaming').hidden=!shown;
@@ -1145,6 +1220,7 @@ function paintDream(){
   const [tone,word,title,line]=dreamAnswer(), card=$('dream'), health=dream.health;
   card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
   put($('dreamTitle'),title);put($('dreamLine'),dreamBusy?'Applying your request…':line);put($('dreamState'),word);
+  paintLastRun(dream.lastRun);
   const trouble=health?DREAM_HEALTH[health.code]??'The Hub could not verify Dreaming’s health.':'';
   $('dreamHealth').hidden=!trouble;put($('dreamHealthText'),trouble);
   const owner=may('dreamingControl'), pause=owner&&dream.can?.pause===true, resume=owner&&dream.can?.resume===true;
@@ -1162,8 +1238,9 @@ async function changeDream(action){
   await submit('dreaming/schedule',{action,expectedRevision:dream.revision,...(action==='resume'&&first?{confirm:true}:{})},message=>note('dreamFlash',message));
   dreamBusy=false;paint();
 }
-async function revokeDevice(id,name){
-  if(!confirm(`Revoke ${name}? It is signed out at once and has to be paired again.`))return;
+async function revokeDevice(id,name,local,current){
+  const note=local?(current?'This browser will be signed out. Continue on this computer to sign in again.':'That browser will be signed out and can sign in again from this computer.'):'That device will be signed out and must pair again.';
+  if(!confirm(`Revoke ${name}? ${note}`))return;
   try{
     const response=await fetch(`./api/v1/devices/${encodeURIComponent(id)}/revoke`,{method:'POST',signal:AbortSignal.timeout(5000)});
     if(!response.ok)throw Error('Not revoked');
@@ -1386,7 +1463,7 @@ $('pairCopy').onclick=async()=>{
 };
 $('deviceRows').addEventListener('click',event=>{
   const button=event.target.closest('button[data-revoke]');
-  if(button&&!button.disabled)void revokeDevice(button.dataset.revoke,button.dataset.name);
+  if(button&&!button.disabled)void revokeDevice(button.dataset.revoke,button.dataset.name,button.dataset.local==='true',button.dataset.current==='true');
 });
 
 // Candidate for the proposed post-0.4 profile-setup API. Older Hubs retain their existing form.
@@ -1587,6 +1664,7 @@ function createFromSource(){
 }
 
 wireProfileSetup();
+wireImpact();
 $('hubHost').textContent=location.host;
 void refresh();
 setInterval(refresh,2500);

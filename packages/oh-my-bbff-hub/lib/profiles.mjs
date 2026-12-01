@@ -76,6 +76,18 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       }
       return JSON.stringify({profiles,names:[...new Set([...names,...Object.keys(n.templates)])]});
     }
+    if(argv[0]==='profiles'&&argv[1]==='upgrade-compatibility'&&argv.length===5){
+      const [, ,name,candidate,version]=argv, dir=await profileDir(n,name,true);
+      const packages=candidate? [JSON.parse(candidate)]:(await describe(n,name,true)).bundles.map(b=>n.boot.readProfileManifest('Hub',n.boot.resolveBundleDir('Hub',b.id,n.bin,dir)));
+      const runtime=version||n.boot.readProfileManifest('Hub',resolve(n.installAnchor(),'..')).version;
+      const exemptions=n.boot.readProfileVersionExemptions(dir), incompatible=[];
+      for(const pkg of packages){
+        const check=n.boot.evaluatePluginCompatibility(pkg,exemptions,runtime);
+        if(check&&!check.exempted)incompatible.push(check.name);
+        else if(candidate)n.boot.assertBundlePlatform(pkg.dsh?.bundle?.platforms,process.platform);
+      }
+      return JSON.stringify({runtime,incompatible});
+    }
     if(argv[0]==='profiles'&&argv[1]==='composition-facts'&&argv.length===3){
       const name=argv[2], dir=await profileDir(n,name,true), {bundles}=await describe(n,name,true), layers=[], hashes=[];
       for(const bundle of bundles.filter(x=>x.enabled)){

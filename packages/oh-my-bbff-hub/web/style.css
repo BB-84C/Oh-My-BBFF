@@ -2135,3 +2135,13 @@ a.button {
   .bootstrap-source-form { grid-template-columns: minmax(0,1fr); }
   .bootstrap-source-form > .button, .bootstrap-actions .button { width: 100%; }
 }
+
+/* Compact readbacks for profile, device and Dreaming management. */
+.phase-summary { margin: 12px 0 0; color: var(--dsw-alias-label-secondary); font-size: .875rem; overflow-wrap: anywhere; }
+#dreamLastOutcome[data-result='ok'] { color: var(--hub-ready); font-weight: 650; }
+#dreamLastOutcome[data-result='failed'] { color: var(--hub-warning); font-weight: 650; }
+.fold-state[data-drift='changed'] { color: var(--hub-warning); }
+.phase-drift, .phase-impact { overflow-wrap: anywhere; }
+.phase-impact li { padding: 9px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.phase-impact li p { margin: 3px 0 0; font-size: .875rem; }
+#impactNotice { margin-top: 10px; }
