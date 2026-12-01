@@ -10,13 +10,13 @@ import {openState} from '../lib/state.mjs';
 const load=async p=>import(p).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(p,import.meta.url).href)return {};throw e;});
 const {openAuth}=await load('../lib/auth.mjs'),{makeHttpServer}=await load('../lib/http.mjs');
 const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
-async function fixture(t,{profileSetup,mcp}={}){
+async function fixture(t,{profileSetup,mcp,multi}={}){
   await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
   let now=Date.now(),port;const calls=[];
   const ctl={view:()=>({status:'STOPPED',operation:null}),logs:async n=>({lines:[String(n)]}),isBusy:()=>false,action:async n=>calls.push(n)};
   const directToken='A'.repeat(43);
   const paired={cookieValue:()=>null,authenticate:async h=>h==='paired=fixture'?{id:'fixture-device'}:null,renew:()=> 'paired=fixture',revoke:async id=>{calls.push('revoke');return {id};}};
-  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,profileSetup,mcp,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
+  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,profileSetup,mcp,multi,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
   srv.listen(0,'127.0.0.1');await once(srv,'listening');port=srv.address().port;
   t.after(()=>{srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
   const auth=await openAuth(paths,`127.0.0.1:${port}`,{now:()=>now});
@@ -119,4 +119,26 @@ test('topology commit fences starts but keeps Stop and device revoke available',
   const r=await f.req('/api/v1/devices/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/revoke',{method:'POST',headers:{Origin:f.origin,Cookie:cookie}});
   assert.equal(r.status,200);assert.deepEqual(f.calls,['revoke']);
   committing=false;assert.equal((await requestAction('start')).status,202);
+});
+
+
+test('typed Open tickets recheck the exact owner and generation before issuing a fragment redirect',async t=>{
+  let target='verified-work', generation='fixture-generation', opened=0;
+  const f=await fixture(t,{multi:()=>({call:async()=>null,
+    async resolveIntent(viewer,intent){assert.equal(viewer.local,true);return {profile:target,generation,intent};},
+    async open(viewer,profile,gen){assert.equal(profile,target);assert.equal(gen,generation);opened++;return {location:'http://127.0.0.1:43991/'};}
+  })});
+  const {cookie}=await f.signin(), sibling=(await f.signin()).cookie;
+  const intent={v:1,kind:'workspace',workspaceId:'fixture-id'};
+  const mint=async()=>{
+    const result=await f.req('/api/v1/open-intent',{method:'POST',headers:{Origin:f.origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(intent)});
+    assert.equal(result.status,201);const {url}=await result.json();assert.match(url,/^\/api\/v1\/launch\/[a-f0-9-]{36}$/);return url;
+  };
+  const redeem=(url,Cookie=cookie)=>f.req(url,{headers:{Cookie}});
+  let ticket=await mint();assert.equal((await redeem(ticket,sibling)).status,401);assert.equal(opened,0);
+  generation='replacement';assert.equal((await redeem(ticket)).status,409);assert.equal(opened,0);
+  ticket=await mint();const result=await redeem(ticket);
+  assert.equal(result.status,303);const location=new URL(result.headers.get('location'));
+  assert.equal(location.origin,'http://127.0.0.1:43991');assert.equal(location.search,'');assert.equal(decodeURIComponent(location.hash),`#bbff-open=${JSON.stringify(intent)}`);
+  assert.equal((await redeem(ticket)).status,401);assert.equal(opened,1);
 });

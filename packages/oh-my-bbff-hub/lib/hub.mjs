@@ -38,6 +38,7 @@ import {adminPortOverride,provisionAdminEscape} from './admin-provision.mjs';
 import {openProfileEscrow} from './profile-escrow.mjs';
 import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
+import {resolveOpenIntent} from './hub-open-intent.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -57,7 +58,7 @@ async function selectPublicPort(wanted,excluded){
   await new Promise((resolve,reject)=>socket.close(e=>e?reject(e):resolve()));
   return port;
 }
-const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local,profileEscrow:local,moveWorkspaces:local});
+const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local,profileEscrow:local,moveWorkspaces:local,openIntent:true});
 
 function fleetWriters(sample,rows,hasHandle){
   if(!sample)return null;
@@ -182,7 +183,8 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const rules=workspaceMoves?.committedRules(snapshot());
     const routingProof=rules?{...proof,routingOwnership:{...proof.routingOwnership,workspaceRules:rules}}:proof;
     const foreignSessionRouting=optionalLaunchRouting(p,routingProof,{widgetsAvailable:installed.widgetsRouting===true,onWarning:onError});
-    const overlayOptions={armSchedules:true,foreignSessionRouting};
+    const hubNavigation=foreignSessionRouting?{returnUrl:hubRoute()?.origin?hubRoute().origin+'/':`http://127.0.0.1:${port}/`}:undefined;
+    const overlayOptions={armSchedules:true,foreignSessionRouting,hubNavigation};
     return {...binding,overlay:partition.overlayFor(p,overlayOptions),assertComposition:stdout=>{
       try{partition.assertComposition(stdout,p,overlayOptions);}
       catch{throw partition.memoryRoleFailure(`Cannot start ${key}: live composition does not match the verified storage, Memory, or Widgets overlay.`);}
@@ -687,6 +689,28 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   }catch(e){await Promise.allSettled([...gates.values()].map(g=>g.close()));throw e;}
   return {supervisors,attach,exclusive,worker:workerSupervisor,hasPending:()=>pending.size>0,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
     observe:fn=>observeFleet(scans,adapter,fn),
+    async resolveIntent(viewer,intent){
+      if(!proof||viewer.managementGrant)return null;
+      const s=snapshot(), originProof=proof.routingOwnership;
+      const policy={...originProof,workspaceRules:workspaceMoves?.committedRules(s)??originProof.workspaceRules,
+        ...(originProof.dreamingCwd?{privateWorkspace:{path:originProof.dreamingCwd,profile:DREAMING_PROFILE}}:{})};
+      const destination=await resolveOpenIntent(intent,{policy,catalog:workspaces,readSessionPath:async id=>{
+        const {readWorkspaceMoveSessionCwds}=await import('./cutover-native.mjs');return (await readWorkspaceMoveSessionCwds(paths.home,[id]))[id];
+      }});
+      if(!destination||workspaceMoves?.held(destination.profile))return null;
+      const key=destination.profile, gen=liveGeneration(key);
+      if(!gen||!viewer.local&&(!expose?.route('web',key)||!hubRoute()))return null;
+      // The Host rechecks exact ownership, archive visibility and available
+      // workspace through the same native authenticated API that the browser uses.
+      const r=exactReady(key), ops=opsByName.get(key), auth=await ops.handshake(r);
+      if(auth.state!=='verified'||liveGeneration(key)!==gen)return null;
+      const origin=`http://127.0.0.1:${r.backendPort}`;
+      const res=await fetch(origin+'/api/bbff/hub-navigation',{method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),
+        headers:{Cookie:auth.cookie,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(destination.intent)});
+      if(!res.ok){await res.body?.cancel();return null;}
+      const verdict=await res.json();
+      return verdict?.ok===true&&JSON.stringify(verdict.target)===JSON.stringify(destination.intent)&&liveGeneration(key)===gen?{...destination,generation:gen}:null;
+    },
     start(){
       timer=setInterval(kick,5000);timer.unref();kick();
       routeTimer=setInterval(()=>{for(const [k,proof] of routes)if(k!==DREAMING_PROFILE)void proof.verify({poll:true});},15000);routeTimer.unref();

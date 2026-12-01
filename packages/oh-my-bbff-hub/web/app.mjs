@@ -1300,6 +1300,7 @@ function placeRow(item){
   row.querySelector('[data-ref=name]').textContent=String(item.name??item.path??'');
   path.textContent=String(item.path??'');path.title=String(item.path??'');
   row.querySelector('[data-ref=profile]').textContent=String(item.profile??'');
+  if(may('openIntent')){const button=document.createElement('button');button.type='button';button.className='button button-small';button.textContent='Open';button.addEventListener('click',()=>void openInstance(item.profile,{v:1,kind:'workspace',workspaceId:item.workspaceId}));row.append(button);}
   return row;
 }
 function paintAtlas(){
@@ -1499,13 +1500,13 @@ async function act(profile,name){
   finally{pending.delete(profile);paint();void refresh();}
 }
 
-async function openInstance(profile){
+async function openInstance(profile,intent){
   if(!online)return;
   const tab=window.open('about:blank','_blank');
   if(!tab){flash(profile,'Allow pop-ups to open DSH in a new tab.');return;}
   tab.opener=null;
   try{
-    const response=await fetch(`./api/v1/instances/${encodeURIComponent(profile)}/open`,{method:'POST',signal:AbortSignal.timeout(5000)});
+    const response=await fetch(intent?'./api/v1/open-intent':`./api/v1/instances/${encodeURIComponent(profile)}/open`,{method:'POST',signal:AbortSignal.timeout(6000),...(intent?{headers:{'Content-Type':'application/json'},body:JSON.stringify(intent)}:{})});
     const body=await response.json().catch(()=>null);
     if(!response.ok){tab.close();flash(profile,refusal(body,'Unable to open DSH. Check the status and try again.'));return;}
     if(!/^\/api\/v1\/launch\/[\w-]+$/.test(body?.url))throw Error('Invalid launch ticket');

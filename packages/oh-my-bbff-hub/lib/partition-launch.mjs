@@ -199,7 +199,7 @@ export function verifyMemoryRole(profile,installed){
   return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${persistenceId}\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
-export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting}={}){
+export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting,hubNavigation}={}){
   if(!p?.rolePatch||!['interactive','dreaming'].includes(p.role)||armSchedules&&p.armSchedules!==true)throw Error('A verified partition role and arming proof are required');
   let rolePatch=p.rolePatch.trimEnd();
   if(p.name===WORKER){
@@ -214,11 +214,11 @@ export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionR
     // Native DSH replaces a row's config, it does not merge nested keys.
     // If Widgets gains other config keys, preserve them explicitly before
     // extending this overlay. Never inject an additional Widgets row.
-    blocks.push(`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(foreignSessionRouting)}`);
+    blocks.push(`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(foreignSessionRouting)}${hubNavigation?'\n    hubNavigation: '+JSON.stringify(hubNavigation):''}`);
   }
   return blocks.join('\n')+'\n';
 }
-export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false,foreignSessionRouting}={}){
+export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false,foreignSessionRouting,hubNavigation}={}){
   if(typeof dump!=='string'||dump.length>16*1024*1024)throw Error('Invalid native composition readback');
   const sections=new Map();let current;
   for(const line of dump.split(/\r?\n/)){
@@ -233,7 +233,7 @@ export function assertComposition(dump,profile,{armSchedules=profile.armSchedule
   if(!named('schedule','@deepseek-ai/dsh-schedule')||!!down('schedule')===armSchedules)throw Error('Wrong native Schedule arming state');
   if(!named(`bbff-memory-${role}`,`oh-my-bbff-memory/${worker?'dreaming':'interactive'}`)||down(`bbff-memory-${role}`)||!named(`bbff-memory-${role}-persistence`,'oh-my-bbff-memory/profile-persistence')||down(`bbff-memory-${role}-persistence`)||!sections.get(`bbff-memory-${role}-persistence`)?.includes(`    role: ${worker?'dreaming':'interactive'}`)||!down('session-persistence-jsonl')||!down('oh-my-bbff-memory')||sections.has(`bbff-memory-${other}`)||sections.has(`bbff-memory-${other}-persistence`))throw Error('Wrong effective Memory composition or persistence role');
   for(const id of sections.keys())if(named(id,'oh-my-bbff-scope')&&!down(id))throw Error('Scope must be inactive in the partitioned topology');
-  if(foreignSessionRouting)assertForeignRouting(dump,foreignSessionRouting);
+  if(foreignSessionRouting)assertForeignRouting(dump,foreignSessionRouting,hubNavigation);
   if(worker){
     if(!down('session-controller'))throw Error('Unsafe enabled worker Session controller');
     for(const id of disabledRows)if(sections.has(id)&&!down(id))throw Error(`Unsafe enabled worker row: ${id}`);

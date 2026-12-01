@@ -37,7 +37,7 @@ export function optionalLaunchRouting(profile,proof,{widgetsAvailable=false,onWa
 }
 
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
-export function assertForeignRouting(text,policy){
+export function assertForeignRouting(text,policy,navigation){
   // Parse only the Widgets row from a bounded native composition. Its config
   // may contain unrelated owner settings and native !!js expressions.
   const start=/^- id: oh-my-bbff-widgets\s*$/m, pos=text.search(start);
@@ -49,5 +49,6 @@ export function assertForeignRouting(text,policy){
   if(row.name!==WIDGETS_ROW)throw Error('Unexpected native Widgets row identity');
   if(row.disabled===true)return false;
   if(JSON.stringify(canonical(row.config?.foreignSessionRouting))!==JSON.stringify(canonical(policy)))throw Error('Effective foreign-session routing does not match the verified overlay');
+  if(navigation&&JSON.stringify(canonical(row.config?.hubNavigation))!==JSON.stringify(canonical(navigation)))throw Error('Effective Hub navigation does not match the verified overlay');
   return true;
 }

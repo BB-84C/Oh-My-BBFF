@@ -4,6 +4,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import manifest from '../package.json' with {type:'json'};
 import {directLoopback} from './auth.mjs';
 import {isLocalDevice} from './door-contract.mjs';
+import {encodeOpenIntent,normalizeOpenIntent} from './hub-open-intent.mjs';
 import {makePairHandler,sendPairStyle,pairPath,pairStylePath} from './remote/gate.mjs';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
@@ -126,21 +127,32 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         if(answer)return send(res,...answer);
       }
       const open=method==='POST'&&path.match(/^\/api\/v1\/instances\/([\w.-]{1,64})\/open$/);
-      if(open&&(extended||open[1]===profile())){
-        const target=open[1], launch=extended?await extended.open(viewer,target):await openInstance?.();
+      const typedOpen=method==='POST'&&path==='/api/v1/open-intent'&&extended;
+      if(typedOpen||open&&(extended||open[1]===profile())){
+        let intent, target, launch;
+        if(typedOpen){
+          intent=normalizeOpenIntent(await body());if(!intent)return send(res,400,{code:'BAD_REQUEST'});
+          const resolved=await Promise.resolve().then(()=>extended.resolveIntent?.(viewer,intent)).catch(()=>null);
+          if(!resolved)return send(res,409,{code:'NOT_READY'});
+          target=resolved.profile;launch=resolved;
+        }else{target=open[1];launch=extended?await extended.open(viewer,target):await openInstance?.();}
         if(!launch?.generation)return send(res,launch?.code==='NOT_FOUND'?404:409,{code:launch?.code??'NOT_READY'});
         const id=randomUUID(), expire=Date.now()+15000;
         for(const [key,t] of tickets)if(t.expire<=Date.now())tickets.delete(key);
         if(tickets.size>=64)return send(res,429,{code:'TOO_MANY_LINKS'});
-        tickets.set(id,{binding:binding(session),expire,generation:launch.generation,target,authority:route.authority});
+        tickets.set(id,{binding:binding(session),expire,generation:launch.generation,target,authority:route.authority,intent});
         return send(res,201,{url:`/api/v1/launch/${id}`});
       }
       if(method==='GET'&&path.startsWith('/api/v1/launch/')){
         const id=path.slice('/api/v1/launch/'.length), t=tickets.get(id);
         if(!t||t.expire<=Date.now()||t.authority!==route.authority||t.binding!==binding(session))return send(res,401,{code:'INVALID_LAUNCH'});
         tickets.delete(id);
+        if(t.intent){
+          const verified=await Promise.resolve().then(()=>extended?.resolveIntent?.(viewer,t.intent)).catch(()=>null);
+          if(!verified||verified.profile!==t.target||verified.generation!==t.generation)return send(res,409,{code:'NOT_READY'});
+        }
         const launch=extended?await extended.open(viewer,t.target,t.generation,localGrant&&auth().doorCredential(localValue)):await openInstance?.(t.generation,route.authority,localGrant&&auth().doorCredential(localValue));
-        return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:launch?.code??'NOT_READY'});
+        return launch?.location?send(res,303,undefined,{Location:launch.location+(t.intent?encodeOpenIntent(t.intent):''),...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:launch?.code??'NOT_READY'});
       }
       if(extended)return send(res,404,{code:'NOT_FOUND'});
       if(method==='GET'&&path==='/api/v1/instances'){
