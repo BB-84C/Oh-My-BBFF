@@ -89,7 +89,7 @@ export function cutoverJournal(home){
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
 export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
-  let current=await j.read(), preview=null, busy=false, cached=null, sampling=null;
+  let current=await j.read(), preview=null, busy=false, cached=null, sampling=null, armingRepair=false;
   const save=async next=>{await j.save(next);current=next;};
   const direction=()=>topology()==='legacy'&&config&&(current?.phase!=='rolled-back'||terminalUndo)?'apply':topology()==='partitioned'?'rollback':null;
   const available=()=>!!config||!!current;
@@ -116,7 +116,8 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
     const plan=cutoverFrozen(current)?current.plan:preview?.plan??current?.plan??null;
     const confirm=readyToAct&&phase==='ready'&&!live.blockers.length;
     const summary=config?.workspaceRules?{workspaceRules:config.workspaceRules,defaultProfile:config.defaultProfile,stockWeb:true,separateDreaming:true}:null;
-    const repairView=phase==='held'?{needed:true,manualUrl:'/api/v1/cutover/manual',status:undoError?'FAILED':'STOPPED',error:undoError||null,...(undoError?{canStart:false}:repair?.view())}:null;
+    const repairBlock=undoError&&live.blockers.length?live.blockers.map(p=>p.pid?`${p.label} (PID ${p.pid})`:p.label).join('; '):null;
+    const repairView=phase==='held'?{needed:true,manualUrl:'/api/v1/cutover/manual',status:armingRepair?'STARTING':undoError?'FAILED':'STOPPED',error:repairBlock?`${undoError} Stop ${repairBlock}, then try again.`:undoError||null,...(undoError?{canStart:!repairBlock}:repair?.view())}:null;
     return {available:available(),phase,topology:t,summary,plan,blockers:publicBlockers(live),checking:!!sampling,progress:current?.progress??progress('quiesce','pending',plan?.direction),operation:current?.operation??null,repair:repairView,
       can:{preview:readyToAct&&available()&&!!direction()&&!frozen()&&undoObserved&&!undoError,prepare:readyToAct&&!!preview&&!frozen()&&!live.blockers.length&&undoObserved&&!undoError,
         apply:confirm&&current.direction==='apply',rollback:confirm&&current.direction==='rollback',cancel:readyToAct&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
@@ -146,6 +147,28 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
     if(method!=='POST'||!available())return [404,{code:'NOT_FOUND'}];
     const route=path.slice('/api/v1/cutover/'.length), input=await body();
     if(route.startsWith('repair/')){
+      if(route==='repair/start'&&current?.phase==='rolled-back'&&terminalUndo){
+        if(!keys(input,['confirm'])||input.confirm!==true)return [400,{code:'BAD_REQUEST'}];
+        return j.exclusive(async()=>{
+          if(busy)return [409,{code:'ACTION_PENDING'}];
+          current=await j.read();if(current?.phase!=='rolled-back')return [409,{code:'CUTOVER_PHASE'}];
+          let mismatch;try{await terminalUndo(current);}catch(e){mismatch=e;}
+          if(!mismatch)return [409,{code:'CUTOVER_PHASE'}];
+          const before=await inspect(), previous=current;
+          if(before.blockers.length){cached={result:{...before,undoId:previous.plan.id,undoError:mismatch.message},at:now()};return [409,{code:'DSH_ALREADY_RUNNING',blockers:publicBlockers(before)}];}
+          busy=armingRepair=true;
+          setImmediate(()=>void j.exclusive(async()=>{
+            try{
+              await quiesce(before);const after=await inspect();refuse(after);
+              if(after.stop.length)throw fault('ACTION_PENDING','Stop the remaining managed instance before retrying.');
+              await save({...interruptedCutover(previous,fault('UNDO_CUSTODY_UNVERIFIED',mismatch.message)),repairRequested:true});
+              setImmediate(()=>void recycle().catch(onError));
+            }catch(e){onError(e);cached=null;}
+            finally{busy=armingRepair=false;}
+          }).catch(onError));
+          return [202,{status:'STARTING',error:null}];
+        });
+      }
       if(current?.phase!=='held'||!repair)return [409,{code:'CUTOVER_PHASE'}];
       try{
         if(route==='repair/open'&&keys(input,[])){
@@ -217,6 +240,14 @@ export function interruptedCutover(record,error){
 }
 /** Cold boot alone may clear the hold, and only after a read-only proof of
  * the target with no repair process or ordinary writer remaining. */
+export async function consumeRepairRequest(home){
+  const j=cutoverJournal(home);
+  return j.exclusive(async()=>{
+    const r=await j.read();
+    if(r?.phase!=='held'||r.repairRequested!==true)return false;
+    const {repairRequested,...rest}=r;await j.save(rest);return true;
+  });
+}
 export async function finishRepairedCutover({home,check}){
   const j=cutoverJournal(home);
   return j.exclusive(async()=>{

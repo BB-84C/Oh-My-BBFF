@@ -19,7 +19,7 @@ import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
 import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
-import {createCutover,cutoverTopology,cutoverFrozen,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
+import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
@@ -550,7 +550,10 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const input=await readCutoverInput(actualHome,port).catch(e=>{onError(e);return null;});
         const {inspectCutover}=await import('./cutover-native.mjs');
         const {createRepairAssistant}=await import('./repair.mjs');
-        if(boot?.phase==='held')rescue=await createRepairAssistant({home:actualHome,port,registration:options.registration,adapter,identity:id,env:options.env,onError});
+        if(boot?.phase==='held'){
+          rescue=await createRepairAssistant({home:actualHome,port,registration:options.registration,adapter,identity:id,env:options.env,onError});
+          if(boot.repairRequested&&await consumeRepairRequest(actualHome))rescue.start();
+        }
         const inspect=()=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter,hubIdentity:id});
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
         cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,repair:rescue,
