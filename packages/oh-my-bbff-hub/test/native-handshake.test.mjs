@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,createHmac} from 'node:crypto';
+const mod=await import('../lib/native-handshake.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/native-handshake.mjs',import.meta.url).href)return {};throw e;});
+const {nativeHandshake,parseNativeSigningKey}=mod;
+const key=Buffer.alloc(32,7), token=Buffer.alloc(32,8).toString('base64url'), authority='127.0.0.1:41381', time=1796111000200;
+const name='dsh-auth-'+createHash('sha256').update(authority).digest('base64url');
+function header(fields={},signingKey=key){
+  const payload=Buffer.from(JSON.stringify({version:1,authority,issuedAt:time,expiresAt:time+30000,...fields})).toString('base64url');
+  return `${name}=v1.${payload}.${createHmac('sha256',signingKey).update(payload).digest('base64url')}; Path=/; HttpOnly; SameSite=Strict`;
+}
+const response=(value=header(),status=303,url='./')=>new Response(null,{status,headers:{Location:url,...(value?{'Set-Cookie':value}:{})}});
+const inspect=(r,now=()=>time)=>nativeHandshake({port:41381,token,secret:key,now,request:async()=>r});
+
+test('native signing document accepts only the exact credential record and canonical key',()=>{
+  assert.equal(typeof parseNativeSigningKey,'function');
+  const y=`version: 1\nrecords:\n  client-connection/browser-session:\n    kind: grant\n    payload:\n      version: 1\n      secret: ${key.toString('base64url')}\n`;
+  assert.deepEqual(parseNativeSigningKey(y),key);
+  for(const value of [y+y,y.replace('kind: grant','kind: other'),y.replace('secret: ','secret: notcanonical-')])assert.throws(()=>parseNativeSigningKey(value),{code:'NATIVE_SIGNING_KEY_UNAVAILABLE'});
+});
+
+test('handshake never sends an old cookie and admits a current signed native response',async()=>{
+  assert.equal(typeof nativeHandshake,'function');
+  const out=await nativeHandshake({port:41381,token,secret:key,now:()=>time,request:async(url,opts)=>{
+    const u=new URL(url);assert.equal(u.host,authority);assert.ok(u.searchParams.get('token')===token);
+    assert.equal(opts.redirect,'manual');assert.equal(new Headers(opts.headers).has('cookie'),false);return response();
+  }});
+  assert.equal(out.state,'verified');assert.ok(out.cookie.startsWith(name+'='));
+});
+
+test('401, fake/unsigned cookies, wrong audience/redirect, and replay timing never admit a route',async()=>{
+  const bad=[response(header(),401),response(null),response(header({},Buffer.alloc(32,9))),response(header({authority:'127.0.0.1:41222'})),response(header(),303,'https://invalid.example/')];
+  for(const r of bad)assert.equal((await inspect(r)).state,'contradiction');
+  assert.equal((await inspect(response(header({issuedAt:time-10000})))).state,'retry');
+  assert.equal((await inspect(response(null,503))).state,'retry');
+  assert.equal((await nativeHandshake({port:41381,token,secret:key,request:async()=>{throw Error('synthetic timeout');}})).state,'retry');
+});
