@@ -7,9 +7,18 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 import {browserCookieAge} from '../auth.mjs';
 const pairingMs=5*60_000;
 // Never re-enable an expired legacy local grant. New local grants omit expiry.
-const current=(session,t)=>session.id!=='local-owner'||session.expiresAt===undefined||session.expiresAt>t;
+export const currentDeviceSession=(session,t)=>session.id!=='local-owner'||session.expiresAt===undefined||session.expiresAt>t;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
 const view=({id,name,access,createdAt=null,lastSeenAt,revokedAt})=>({id,name,access,createdAt,lastSeenAt,revokedAt});
+export function deviceCookies(home){
+  const cookieName=`bbff-device-${hash(home).slice(0,18)}`;
+  const cookieValue=header=>{
+    const found=String(header??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
+    const sid=found[0]?.slice(cookieName.length+1);return found.length===1&&/^[\w-]{43}$/.test(sid??'')?sid:null;
+  };
+  const cookie=(sid,secure=false)=>`${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${browserCookieAge}${secure?'; Secure':''}`;
+  return {cookieName,cookieValue,cookie,renew(header,secure){const sid=cookieValue(header);return sid?cookie(sid,secure):null;}};
+}
 export async function openDevices(paths,{now=Date.now}={}){
   const file=paths.deviceState, events=new EventEmitter();
   async function read(){
@@ -19,16 +28,11 @@ export async function openDevices(paths,{now=Date.now}={}){
     if(s?.version!==1||!['pairings','devices','sessions'].every(k=>Array.isArray(s[k])))throw Error('Invalid Hub device ledger');
     return s;
   }
-  const cookieName=`bbff-device-${hash(paths.home).slice(0,18)}`;
-  const value=header=>{
-    const found=String(header??'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
-    const sid=found[0]?.slice(cookieName.length+1);return found.length===1&&/^[\w-]{43}$/.test(sid??'')?sid:null;
-  };
-  const cookie=(sid,secure=false)=>`${cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${browserCookieAge}${secure?'; Secure':''}`;
-  const tx=fn=>withFileLock(file,async()=>{const s=await read(), t=now();s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>current(x,t));const value=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return value;});
+  const cookies=deviceCookies(paths.home), value=cookies.cookieValue;
+  const tx=fn=>withFileLock(file,async()=>{const s=await read(), t=now();s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>currentDeviceSession(x,t));const value=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return value;});
   await read();
   return {
-    cookieName,
+    ...cookies,
     async issue({name,access}={}){
       if(typeof name!=='string'||!name.trim()||name.trim().length>64||/[\x00-\x1f\x7f]/.test(name)||!['web','operator'].includes(access))throw Object.assign(Error('Invalid pairing name or access'),{code:'BAD_PAIRING'});
       return tx((s,t)=>{
@@ -57,11 +61,9 @@ export async function openDevices(paths,{now=Date.now}={}){
       s.sessions.push({id:'local-owner',hash:hash(sid)});
       return sid;
     });},
-    cookie,cookieValue:value,
-    renew(header,secure){const sid=value(header);return sid?cookie(sid,secure):null;},
     async authenticate(header){
       const sid=value(header);if(!sid)return null;
-      const key=hash(sid), s=await read(), nowMs=now(), session=s.sessions.find(x=>x.hash===key&&current(x,nowMs));
+      const key=hash(sid), s=await read(), nowMs=now(), session=s.sessions.find(x=>x.hash===key&&currentDeviceSession(x,nowMs));
       const d=s.devices.find(x=>x.id===session?.id&&x.revokedAt===null);if(!d)return null;
       if(nowMs-d.lastSeenAt>=5*60_000)return tx((next,t)=>{
         const active=next.devices.find(x=>x.id===d.id&&x.revokedAt===null);
