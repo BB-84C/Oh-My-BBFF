@@ -626,7 +626,8 @@ async function readRepairChecks(){
 }
 async function openRepairAssistant(){
   const tab=repairUi.tab;
-  if(!tab||tab.closed||repairUi.launching||!online||!cutoverOwn()||cutover.data?.repair?.status!=='READY')return;
+  const repair=cutover.data?.repair;
+  if(!tab||tab.closed||repairUi.launching||!online||!cutoverOwn()||repair?.canStart===false||repair?.status!=='READY')return;
   repairUi.launching=true;
   try{
     const sent=await call('cutover/repair/open',{});
@@ -639,7 +640,7 @@ async function openRepairAssistant(){
 }
 async function startRepairAssistant(){
   const repair=cutover.data?.repair;
-  if(!repair?.needed||!online||!cutoverOwn()||repairUi.launching||!['READY','FAILED','STOPPED'].includes(repair.status))return;
+  if(!repair?.needed||repair.canStart===false||!online||!cutoverOwn()||repairUi.launching||!['READY','FAILED','STOPPED'].includes(repair.status))return;
   const tab=window.open('about:blank','_blank');
   if(!tab){repairUi.note='Allow pop-ups to open the repair assistant in a new tab.';paintCutover();return;}
   tab.opener=null;repairUi.tab=tab;repairUi.note='';
@@ -664,7 +665,8 @@ function paintRepair(repair){
   manual.hidden=repair.manualUrl!=='/api/v1/cutover/manual';
   if(!manual.hidden)manual.href=repair.manualUrl;
   button.hidden=false;
-  button.disabled=!online||repairUi.launching||repair.status==='STARTING'||!!(repairUi.tab&&!repairUi.tab.closed);
+  button.disabled=repair.canStart===false||!online||repairUi.launching||repair.status==='STARTING'||!!(repairUi.tab&&!repairUi.tab.closed);
+  if(repair.canStart===false)button.setAttribute('aria-describedby','cutoverRepairNote');else button.removeAttribute('aria-describedby');
   put(button,repair.status==='READY'?'Open repair assistant':'Start repair assistant');
   const note=repair.error??repairUi.note;
   $('cutoverRepairNote').hidden=!note;put($('cutoverRepairNote'),note);
@@ -676,7 +678,7 @@ function paintRepair(repair){
     cutoverList(list,cutoverItems(checks).map(check=>`${check.state==='pass'?'Pass':'Needs repair'} · ${check.message||check.id}`));
   }
   if(repairUi.tab&&repair.status==='READY'){repairUi.note='';void openRepairAssistant();}
-  if(repairUi.tab&&repair.status==='FAILED'&&!repairUi.launching){repairUi.tab.close();repairUi.tab=null;button.disabled=!online;}
+  if(repairUi.tab&&(repair.canStart===false||repair.status==='FAILED')&&!repairUi.launching){repairUi.tab.close();repairUi.tab=null;button.disabled=repair.canStart===false||!online;}
   void readRepairChecks();
 }
 
@@ -704,10 +706,11 @@ function paintCutover(){
   const progress=cutoverItems(data.progress), current=progress.findIndex(step=>step.state==='running');
   const step=current>=0?` step ${current+1} of ${progress.length}`:'';
   $('cutoverCard').dataset.tone=active||waiting?'progress':tone;
-  const title=phase==='applied'?'Multi-profile is on':phase==='rolled-back'?'Rollback complete':phase==='applying'?`Switching…${step}`:phase==='rolling-back'?`Rolling back…${step}`:
+  const switchAgain=phase==='rolled-back'&&kind==='apply'&&choices.preview;
+  const title=phase==='applied'?'Multi-profile is on':phase==='rolled-back'&&!switchAgain?'Rollback complete':phase==='applying'?`Switching…${step}`:phase==='rolling-back'?`Rolling back…${step}`:
     phase==='preparing'?`Preparing…${step}`:held?'Repair needed':kind==='rollback'?'Restore the previous setup':'Switch to multi-profile';
   put($('cutoverTitle'),title);
-  const intro=active||held||CUTOVER_TERMINAL.includes(phase)?'':kind==='rollback'?'Review the previous profile and workspace setup before restoring it.':cutoverSummary(data);
+  const intro=active||held||(CUTOVER_TERMINAL.includes(phase)&&!switchAgain)?'':kind==='rollback'?'Review the previous profile and workspace setup before restoring it.':cutoverSummary(data);
   $('cutoverIntro').hidden=!intro;put($('cutoverIntro'),intro);
   const stopped=held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}.`:'';
   const heldLine="The switch didn’t finish. Your original data is kept.";
