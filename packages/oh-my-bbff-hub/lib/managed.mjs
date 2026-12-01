@@ -1,7 +1,7 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
-import {readFile,realpath,lstat,unlink} from 'node:fs/promises';
+import {readFile,realpath,lstat,mkdir,unlink} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -28,6 +28,7 @@ import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
+import {doorManagement} from './door-managed.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -221,6 +222,9 @@ export async function managedCommand(command,options={},deps={}){
   const adapter=deps.adapter??windowsAdapter();if(!adapter.supported||!adapter.handles)throw Error('Hub lifecycle installation is currently supported on Windows only');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
   const useClient=s=>client(s,deps.request??fetch);
+  // An injected scheduler service is a deterministic unit fixture, unless it
+  // supplies its own door lifecycle too. The real carrier always uses both.
+  const door=deps.door??(deps.service?null:doorManagement(home,adapter));
   if(!['setup','uninstall','status','pair'].includes(command))throw Error('Unknown Hub command');
   if(command==='pair')return withFileLock(path,async()=>{
     const saved=await readManagement(home);if(!saved)throw Error('Run dsh bbff-hub setup first.');
@@ -259,15 +263,23 @@ export async function managedCommand(command,options={},deps={}){
       if(!saved)return {installed:false};
       const cutover=await cutoverJournal(home).read();
       if(['applying','rolling-back'].includes(cutover?.phase)||cutover?.phase==='held'&&cutover.mutated)throw Error('Finish cutover recovery in the local Hub before uninstalling. No service was stopped.');
-      try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved));await unlink(path);return {installed:false};}
+      try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved),door);await unlink(path);return {installed:false};}
       catch(e){throw Error(`${e.message} ${await currentProcesses(home,adapter,saved.config.profile)} ${waitWarning}`,{cause:e});}
+    }
+    if(options['rollback-door']){
+      if(!saved||!door||options.profile)throw Error('Door rollback requires the current managed Hub and no profile override');
+      if(!await door.remove({state:await readSettings(home)}))throw Error('No independent door is installed');
+      return {doorRemoved:true};
     }
     if(saved){
       if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');
       const service=serviceFor(saved), web=useClient(saved), live=await service('status');
       const view=live.runtime?.running?await web.status():null;
-      if(view?.hubVersion===manifest.version)return {profile:view.profile,url:await web.open(),alreadyInstalled:true};
-      const upgrade=await restartHub(saved,service,adapter,web,live);
+      if(view?.hubVersion===manifest.version){
+        if(door)await (await door.configure(saved,await readSettings(home))).activate();
+        return {profile:view.profile,url:await web.open(),alreadyInstalled:true};
+      }
+      const upgrade=await restartHub(saved,service,adapter,web,live,door);
       return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade};
     }
     const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await ownActor(adapter);
@@ -298,6 +310,12 @@ export async function managedCommand(command,options={},deps={}){
       console.error(`Setup interrupted. ${pids.length?'Last recorded PIDs, which may still be running: '+pids.join(', ')+'. ':'A scheduled install may still be active. '}${waitWarning}`);
     };process.prependListener('SIGINT',signal);
     try{
+      if(door){
+        // Prepare a protected door root before any lifecycle action. Stock
+        // first boot will publish its route after creating durable state.
+        await openDoorRoot(home,adapter,config.hubPort,config.profile,prior);
+        await (await door.configure(saved,prior)).activate();
+      }
       const staged=await service('install');if(!staged.installed||staged.enabled!==false)throw Error('Hub task did not install disabled');
       const started=await service('start');
       const id=(await readServiceReceipt(home))?.id;
@@ -321,13 +339,24 @@ export async function managedCommand(command,options={},deps={}){
       const ready=await waitForSetup({web,config,attest:attested,interrupted:()=>interrupted});
       return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,warning:ready?undefined:`${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
     }catch(e){
-      try{await removeManaged(saved,service,adapter,web);await unlink(path);}
+      try{await removeManaged(saved,service,adapter,web,door);await unlink(path);}
       catch(rollback){throw Error(`${e.message} Automatic cleanup could not be verified. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`,{cause:rollback});}
       throw e;
     }finally{process.off('SIGINT',signal);}
   });
 }
-async function restartHub(saved,service,adapter,web,task){
+async function openDoorRoot(home,adapter,port,profile,prior){
+  if(prior)return;
+  // The product already has a private-root initializer, but do not create its
+  // state.json here; the boot owns the v1/v2 policy decision.
+  const paths=hubPaths(home,profile);
+  for(const dir of [paths.root,paths.run]){
+    await mkdir(dir,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
+    const item=await lstat(dir);if(!item.isDirectory()||item.isSymbolicLink())throw Error('Unsafe Door root');
+    if(dir===paths.root)await adapter.privateDirectory(dir);
+  }
+}
+async function restartHub(saved,service,adapter,web,task,door){
   const {home,config}=saved, {profile,hubPort}=config;
   // The status call attested the registered task and old listener.
   if(!task.installed)throw Error('The owned Hub task is missing. No restart was attempted.');
@@ -349,6 +378,7 @@ async function restartHub(saved,service,adapter,web,task){
     }
   };
   await attest(before);
+  const stagedDoor=await door?.configure(saved,before);
   let stopAttempted=false,startAttempted=false;
   try{
     // Preserve existing child policy even if the legacy stop path stalls
@@ -358,6 +388,7 @@ async function restartHub(saved,service,adapter,web,task){
     const stopped=await service('stop');
     if(stopped.running!==false||!await portIsFree(hubPort))throw Error('The old Hub did not drain');
     await attest(await readRow());
+    const activeDoor=await stagedDoor?.activate();
     startAttempted=true;
     const started=await service('start');
     if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey)throw Error('The new Hub listener could not be verified');
@@ -377,7 +408,7 @@ async function restartHub(saved,service,adapter,web,task){
       return {hubVersion:data.version,pid:primary.process?.pid??null};
     },config.setupTimeoutSeconds*1000);
     await attest(await readRow());
-    return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid};
+    return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid,doorPid:activeDoor?.pid??null};
   }catch(error){
     let recovery='';
     if(stopAttempted&&!startAttempted){
@@ -392,7 +423,7 @@ async function compose(native,home,config){
   const {stdout}=await exec(native.exe,[native.entry,'--profile',config.profile,...config.overlayFiles.flatMap(p=>['--patch',p]),'--dump-config'],{env:{...process.env,DSH_HOME:home},windowsHide:true,timeout:25000,maxBuffer:4**20});
   if(!/^\- id: webserver\s*$/m.test(stdout)||!/^\- id: web-runtime\s*$/m.test(stdout))throw Error('The selected DSH profile is not a Web application');
 }
-async function removeManaged(saved,service,adapter,web){
+async function removeManaged(saved,service,adapter,web,door){
   const disabled=await service('disable');
   if(disabled?.enabled!==false)throw Error('Hub task disable could not be verified');
   const paths=hubPaths(saved.home,saved.config.profile);
@@ -408,6 +439,7 @@ async function removeManaged(saved,service,adapter,web){
   }else for(const [name,row] of managedRows(prior))if(row?.launch)await stopOfflineGeneration(createLaunchOps({paths:hubPaths(saved.home,name),adapter}),adapter,row);
   const off=await service('uninstall');
   if(off.installed!==false||!await portIsFree(saved.config.hubPort))throw Error('Hub task or listener did not disappear');
+  await door?.remove({state:await read()});
   // An already-dispatched trigger can leave a newer child before the Hub
   // drains. Now that the task and Hub listener are gone, attest the final row.
   const state=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});

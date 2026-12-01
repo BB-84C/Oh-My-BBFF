@@ -18,7 +18,7 @@ export function commandInvocation(argv){
   const profile=args[0]==='--profile'?args.splice(0,2)[1]:args[0]?.startsWith('--profile=')?args.shift().slice(10):args.shift();
   if(profile!=='bbff-hub')return null;
   const command=args.shift();
-  if(command==='setup'&&(args.length===0||args.length===2&&args[0]==='--profile'&&isHubProfile(args[1])))return command;
+  if(command==='setup'&&(args.length===0||args.length===1&&args[0]==='--rollback-door'||args.length===2&&args[0]==='--profile'&&isHubProfile(args[1])))return command;
   if(((command==='status'||command==='uninstall')&&args.length===0)||(command==='pair'&&args.length===1&&args[0]&&!args[0].startsWith('-')))return command;
   return null;
 }

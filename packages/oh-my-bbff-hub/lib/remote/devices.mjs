@@ -72,6 +72,12 @@ export async function openDevices(paths,{now=Date.now}={}){
       });
       return view(d);
     },
+    async mergeLastSeen(seen){
+      if(!seen||!Object.values(seen).length)return;
+      const canAdvance=(d,t)=>d.revokedAt===null&&Object.hasOwn(seen,d.id)&&Number.isSafeInteger(seen[d.id])&&seen[d.id]<=t&&seen[d.id]>d.lastSeenAt;
+      if(!(await read()).devices.some(d=>canAdvance(d,now())))return;
+      await tx((s,t)=>{for(const d of s.devices)if(canAdvance(d,t))d.lastSeenAt=seen[d.id];});
+    },
     async list(){const s=await read();return {devices:s.devices.filter(d=>d.id!=='local-owner').map(view),pending:s.pairings.filter(x=>x.expiresAt>now()).map(({id,name,expiresAt})=>({id,name,expiresAt}))};},
     cancel:id=>tx(s=>{const i=s.pairings.findIndex(p=>p.id===id);if(i<0)return false;s.pairings.splice(i,1);return true;}),
     async revoke(id){const result=await tx((s,t)=>{const d=s.devices.find(x=>x.id===id);if(!d)return null;d.revokedAt??=t;s.sessions=s.sessions.filter(x=>x.id!==id);return view(d);});if(result)events.emit('revoke',id);return result;},

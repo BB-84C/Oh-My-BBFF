@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-hub",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Windows per-user supervisor and command bundle for DeepSeek Harness",
   "license": "MIT",
   "type": "module",
@@ -32,6 +32,7 @@
     "scripts/service.sh",
     "scripts/service.ps1",
     "scripts/run-hidden.vbs",
+    "scripts/run-door-hidden.vbs",
     "cordis.patch.yml",
     "README.md",
     "docs/RECOVERY.md",

@@ -1,4 +1,7 @@
 import {once} from 'node:events';
+import {createServer as reserveSocket} from 'node:net';
+import {readDoorRegistration} from './door-control.mjs';
+import {doorLink} from './door-link.mjs';
 import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -33,6 +36,13 @@ async function launchDirect(current,ops){
   const url=await ops?.directUrl?.(r,matches);
   return url?{url}:{code:matches()?'DIRECT_OPEN_RESTART_REQUIRED':'NOT_READY'};
 }
+async function selectPublicPort(wanted,excluded){
+  if(wanted!=='auto')return wanted;
+  const socket=reserveSocket();
+  const port=await listenPublic(socket,'auto',excluded);
+  await new Promise((resolve,reject)=>socket.close(e=>e?reject(e):resolve()));
+  return port;
+}
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local});
 
 export function fleetWriterStatus(sample,rows,hasHandle){
@@ -49,6 +59,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   const scans=advisoryScan(()=>adapter.inventory('advisory')), routes=new Map();
   const supervisors=new Map(), opsByName=new Map(), gates=new Map(), receipts=new Map(), pending=new Map();
   const snapshot=store.snapshot, row=key=>key===DREAMING_PROFILE?snapshot().worker:snapshot().instances[key];
+  const hasGate=key=>options.door?options.door.has(row(key)?.publicPort):gates.has(key);
   let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl;
   let proof=null,commissioningHold=false;
   const topology=()=>snapshot().topology;
@@ -125,7 +136,12 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     return false;
   }
   async function bindInstanceGate(key,base,verify){
-    if(closed||gates.has(key))return;
+    if(closed)return;
+    if(options.door){
+      if(row(key).publicPort===null){const assigned=await selectPublicPort('auto',[port,options.door.controlPort,...ports(key)]);await store.update(r=>{r.publicPort=assigned;},key);}
+      return;
+    }
+    if(hasGate(key))return;
     const gate=createGate({devices,onError,onConnectError:verify.connectionError,endpoint:req=>directLoopback(req,row(key)?.publicPort)?{authority:req.headers.host,scheme:'http',local:true,entryUrl:localEntry,profile:key}:externalGate(key,req.headers.host),target:verify.target,exchange:(up,authority)=>{const r=verify.current();return r?.launch.generation===up.generation?base.exchangeAt(r,authority,()=>verify.current()?.launch.generation===up.generation):null;}});
     try{
       const actual=await listenPublic(gate.server,row(key).publicPort??'auto',[port,...ports(key)]);
@@ -143,7 +159,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     routes.set(key,verify);
     await bindInstanceGate(key,base,verify);
     const ops={...base,async preflight(r){
-      if(!gates.has(key))throw Error('The assigned public port is not available');
+      if(!hasGate(key))throw Error('The assigned public port is not available');
       if(pending.has(key)&&pending.get(key)!=='lifecycle')throw failure('ACTION_PENDING');
       await authorized(key,{start:true});
       await assertConcurrency(key);
@@ -198,7 +214,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     try{const v=await workerControl.status();return {...v,processStatus,can:{pause:viewer.local&&!pending.has('dreaming')&&v.can.pause,resume:viewer.local&&!pending.has('dreaming')&&v.can.resume}};}
     catch(e){return off({code:e.code==='DREAMING_WRITER_HELD'?'writer-held':e.code==='PARTITION_RECOVERY_REQUIRED'?'commissioning-recovery-required':'worker-unavailable'});}
   }
-  const publicTarget=key=>gates.has(key)?`http://127.0.0.1:${row(key).publicPort}`:null;
+  const publicTarget=key=>hasGate(key)?`http://127.0.0.1:${row(key).publicPort}`:null;
   const localEntry=`http://127.0.0.1:${port}/`;
   function policy(s=snapshot()){
     return [{role:'hub',port:s.remote.hubHttpsPort,enabled:s.remote.enabled,target:`http://127.0.0.1:${port}`},...Object.entries(s.instances).map(([profile,r])=>({role:'web',profile,port:r.publish.httpsPort,enabled:s.remote.enabled&&r.publish.enabled,requested:r.publish.enabled,target:publicTarget(profile),settingsRevision:r.settingsRevision}))];
@@ -209,7 +225,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     if(!snapshot().remote)await store.mutate(s=>{s.remote={hubHttpsPort:tailscale.hubHttpsPort,enabled:true};});
     expose=multiTailscaleControl({hostname:tailscale.hostname,snapshotDir:paths.run,run:tailscaleRunner,getPolicy:policy,
       portRules:()=>({min:443,max:65535,reserved:[...new Set([3079,3080,port,...ports()].filter(isPort))].sort((a,b)=>a-b)}),
-      checkPublish:async key=>{if(!gates.has(key))throw failure('PORT_CONFLICT');if(commissioningHold||pending.has('dreaming'))throw failure('PARTITION_RECOVERY_REQUIRED');await authorized(key,{start:true});},
+      checkPublish:async key=>{if(!hasGate(key))throw failure('PORT_CONFLICT');if(commissioningHold||pending.has('dreaming'))throw failure('PARTITION_RECOVERY_REQUIRED');await authorized(key,{start:true});},
       settingsSave:async(before,after)=>store.mutate(s=>{
         if(JSON.stringify(policy(s))!==JSON.stringify(before))throw failure('STALE_PLAN');
         s.remote={hubHttpsPort:after[0].port,enabled:after[0].enabled};
@@ -230,7 +246,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   };
   function view(key,local,unmanaged=writerStatus()){
     const r=row(key), v=supervisors.get(key)?.view();if(!r||!v)return null;
-    const isEscape=key===snapshot().escapeProfile, p=publishView(key), gate=gates.has(key), busy=pending.has(key)||!!v.operation;
+    const isEscape=key===snapshot().escapeProfile, p=publishView(key), gate=hasGate(key), busy=pending.has(key)||!!v.operation;
     const isReady=gate&&!!exactReady(key)&&v.status==='READY'&&!v.verificationPending&&!busy, open=isReady&&(local||p.state==='on');
     const status=!gate&&v.status==='STOPPED'?'CONFLICT':v.status;
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
@@ -421,7 +437,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       if(requested==='stop'&&stopped(key))return [200,{status:'STOPPED'}];
       if(requested==='start'&&await exactReady(key))return [200,{status:'READY'}];
       return queue(requested,key,viewer,async()=>{
-        if(requested!=='stop'&&!gates.has(key))throw failure('PORT_CONFLICT');
+        if(requested!=='stop'&&!hasGate(key))throw failure('PORT_CONFLICT');
         if(requested!=='stop'){await launchBinding(key);await assertConcurrency(key);}
         if(await ctl.action(requested)===false)throw failure('LIFECYCLE_UNVERIFIED');
         if(requested==='stop'){if(!stopped(key))throw failure('LIFECYCLE_UNVERIFIED');return;}
@@ -437,16 +453,18 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
   }
   const refresh=async()=>{
+    await options.door?.sync(snapshot());
     for(const key of supervisors.keys()){
       if(closed)return;
-      if(!gates.has(key)){
+      if(!options.door&&!hasGate(key)){
         const p=row(key).publicPort;
         let free=p===null;
         if(!free)try{free=await portIsFree(p);}catch{}
         if(free)await bindInstanceGate(key,opsByName.get(key),routes.get(key));
       }
-      await tick(key);
+      if(!options.door||hasGate(key)||row(key).launch)await tick(key);
     }
+    await options.door?.sync(snapshot());
     await workerSupervisor?.tick();await routes.get(DREAMING_PROFILE)?.verify();
     unmanaged=fleetWriterStatus(await scans.read(),managedRows(snapshot()),(key,r)=>{
       try{return opsByName.get(key)?.handle(r)?.active()===true;}catch{return false;}
@@ -460,6 +478,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   try{
     for(const k of Object.keys(snapshot().instances))await attach(k);
     await attachWorker();
+    await options.door?.sync(snapshot());
     await expose?.reconcileJournal();
     if(!options.preserveRuntime)for(const k of supervisors.keys()){
       const r=row(k);if(!r.launch&&r.desired!==(r.autoStart?'running':'stopped'))await store.update(x=>{x.desired=x.autoStart?'running':'stopped';},k);
@@ -473,14 +492,14 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>{const detected=writerStatus();return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected},viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local,detected))};},
+    instances:viewer=>{const detected=writerStatus();return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local,detected))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,cookie){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};
       const external=viewer.local?null:expose?.route('web',key);
       if(!viewer.local&&(!external||!hubRoute()))return {code:'NOT_PUBLISHED'};
       const r=await exactReady(key);
-      if(!r||!gates.has(key)||pending.has(key)||generation&&generation!==r.launch.generation)return {code:'NOT_READY'};
+      if(!r||!hasGate(key)||pending.has(key)||generation&&generation!==r.launch.generation)return {code:'NOT_READY'};
       if(!generation)return {generation:r.launch.generation};
       if(external)return {location:external.origin+'/'};
       const grant=await devices.localGrant(cookie);
@@ -502,7 +521,7 @@ export async function createOpenUrl(home=resolveDshHome()){
 export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,tailscale,tailscaleRunner,profile=PROFILE,...options}={}){
   if(!isPort(port)||port===3080||!isHubProfile(profile))throw Error('Invalid Hub port or profile');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
-  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl,fleet,cutover,rescue,legacyProof,legacyRefresh;
+  let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,tailControl,fleet,cutover,rescue,legacyProof,legacyRefresh,door;
   const controlRoutes=new Map(), webRoutes=new Map(), relayState=new Map();
   const pairingUrls=()=>[...webRoutes.values()].map(route=>route.pairingUrl);
   function addRoutes(control,web){
@@ -587,12 +606,14 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(!isV2(store.snapshot())&&pendingPartition.phase==='armed'&&!maintenance)throw Error('Partition is committed but Hub v2 state has not been activated');
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
+    const installedDoor=options.registration&&serviceId?await readDoorRegistration(paths):null;
+    if(installedDoor){if(relay)throw Error('The independent door does not support relay mode');door=doorLink(paths,{registration:installedDoor,tailscale,devices,onError});}
     if(maintenance){
       const view=()=>({profile,desired:'stopped',status:'STOPPED',pid:null,publicPort:null,lastError:'A local cutover is holding DSH offline.'});
       supervisor={view,logs:async()=>({lines:[],truncated:false}),isActionPending:()=>true,close:async()=>{}};
     }else if(isV2(store.snapshot())){
       if(relay)throw Error('Relay is not supported by the multi-profile Hub');
-      fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,preserveRuntime:!!adoptionStamp});
+      fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,door,preserveRuntime:!!adoptionStamp});
       supervisor=fleet.supervisors.get(profile);
     } else {
     const saved=store.snapshot().instances[profile];
@@ -608,7 +629,10 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       gatePort=await listenPublic(gate.server,requested,[port,saved.backendPort]);
       if(saved.publicPort===null)await store.update(r=>{if(r.publicPort!==null)throw Error('Public port assigned concurrently');r.publicPort=gatePort;});
     }
-    if(requestedPublic!==undefined)await bindGate(requestedPublic);
+    if(requestedPublic!==undefined){
+      if(door){gatePort=await selectPublicPort(requestedPublic,[port,saved.backendPort,door.controlPort]);if(saved.publicPort===null)await store.update(r=>{r.publicPort=gatePort;});await door.sync(store.snapshot());}
+      else await bindGate(requestedPublic);
+    }
     if((relay||tailscale)&&!gatePort)throw Error('A public port is required for remote transports');
     const registered=relay?await registerRelay(relay,['hub','web']):null;
     if(registered)addRoutes(registered.hub,registered.web);
@@ -622,7 +646,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       if(registered)tunnels=startRelayRoutes(relay,registered,{hub:port,web:gatePort},(p,on)=>relayState.set(p,on));
       const tick=()=>{
         if(legacyRefresh)return;
-        const refresh=async()=>{await supervisor.tick();await legacyProof.verify();gate?.dropOld(store.snapshot().instances[profile].launch?.generation??null);};
+        const refresh=async()=>{await door?.sync(store.snapshot());if(!door||door.has(gatePort)||store.snapshot().instances[profile].launch)await supervisor.tick();await legacyProof.verify();await door?.sync(store.snapshot());gate?.dropOld(store.snapshot().instances[profile].launch?.generation??null);};
         legacyRefresh=refresh().catch(onError).finally(()=>{legacyRefresh=null;});
       };
       timer=setInterval(tick,5000);timer.unref();void tick();

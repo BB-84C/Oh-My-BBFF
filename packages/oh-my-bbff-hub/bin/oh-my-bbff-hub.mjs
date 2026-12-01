@@ -11,7 +11,7 @@ import {managedCommand,readManagement,managementPath} from '../lib/managed.mjs';
 import {realpath} from 'node:fs/promises';
 import {sameIdentity} from '../lib/windows.mjs';
 const commands=['setup','uninstall','status','pair'];
-const help='Usage: dsh bbff-hub <setup [--profile NAME]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
+const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
 export function setupOutput(result){
   const headline=result.upgrade?`Hub ${result.upgrade.hubVersion} is running${result.upgrade.dshPid?` and retained DSH PID ${result.upgrade.dshPid}`:''}. Browser connections may have briefly disconnected while the gate reloaded.`:result.alreadyInstalled?'Hub is already installed.':result.startNotSent?'Hub is running; DSH Start was not sent. Use the Hub page to start DSH.':result.starting?`Hub is running; DSH profile ${result.profile} is still starting or verification is pending. Check the Hub page or run dsh bbff-hub status.`:`Hub is ready and managing DSH profile ${result.profile}.`;
@@ -23,11 +23,12 @@ export async function main(argv=process.argv.slice(2),{carrier=false}={}){
   if(carrier){
     if(!commands.includes(command))throw Error('Unknown command; use dsh bbff-hub --help');
     let parsed={};
-    if(command==='setup')parsed=parseArgs({args,options:{profile:{type:'string'}}}).values;
+    if(command==='setup')parsed=parseArgs({args,options:{profile:{type:'string'},'rollback-door':{type:'boolean'}}}).values;
     else if(command==='pair'&&args.length===1)parsed={name:args[0]};
     else if(command==='pair'||args.length)throw Error('Invalid command arguments');
     const output=await managedCommand(command,parsed);
-    if(command==='setup')console.log(setupOutput(output));
+    if(output.doorRemoved)console.log('Verified door task removed and instance ports released. Install the pinned older Hub bundle, then run setup.');
+    else if(command==='setup')console.log(setupOutput(output));
     else console.log(JSON.stringify(output,null,2));
     return;
   }

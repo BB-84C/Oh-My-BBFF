@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory,Position=0)][ValidateSet('validate','install','start','disable','stop','status','uninstall')][string]$Action,
-  [ValidatePattern('^Oh-My-BBFF-Hub(?:-[a-f0-9]{16})?$')][string]$TaskName='Oh-My-BBFF-Hub',
+  [Parameter(Mandatory,Position=0)][ValidateSet('validate','check-empty','install','start','disable','stop','status','uninstall')][string]$Action,
+  [ValidatePattern('^Oh-My-BBFF-(?:Hub(?:-[a-f0-9]{16})?|Door-[a-f0-9]{16})$')][string]$TaskName='Oh-My-BBFF-Hub',
   [ValidateRange(1,65535)][int]$Port=3079,
   [Alias('Home')][string]$DshHome,
   [string]$Node=(Get-Command node.exe -ErrorAction Stop).Source,
@@ -16,9 +16,16 @@ function X($s){[Security.SecurityElement]::Escape([string]$s)}
 $oldHome=$env:DSH_HOME
 $phase='TASK_PATHS'
 try{
+  if($Action -eq 'check-empty'){
+    $phase='TASK_OWNERSHIP'
+    if(!$TaskName.StartsWith('Oh-My-BBFF-Door-') -or (Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue)){throw 'Unregistered door task name is not available'}
+    @{installed=$false}|ConvertTo-Json -Compress
+    return
+  }
   # On Windows PowerShell 5.1 -File, $PSScriptRoot may be empty during parameter binding.
   if(!$Cli){$Cli=Join-Path $PSScriptRoot '..\bin\oh-my-bbff-hub.mjs'}
-  $Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot 'run-hidden.vbs'); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
+  $wrapper=if($TaskName.StartsWith('Oh-My-BBFF-Door-')){'run-door-hidden.vbs'}else{'run-hidden.vbs'}
+  $Node=Item $Node; $Cli=Item $Cli; $vbs=Item (Join-Path $PSScriptRoot $wrapper); $wscript=Item (Join-Path $env:SystemRoot 'System32\wscript.exe')
   if($DshEntry){$DshEntry=Item $DshEntry}
   if($ManagedConfig){if(!$DshEntry){throw 'DSH entry required with managed settings'};$ManagedConfig=Item $ManagedConfig}
   $phase='TASK_HOME'
