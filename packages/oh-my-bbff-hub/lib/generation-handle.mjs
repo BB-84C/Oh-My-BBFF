@@ -15,6 +15,7 @@ async function readActor(paths,row){
   if(data.version!==1||data.generation!==row.launch.generation||data.specDigest!==row.launch.specDigest||data.pid!==row.process.pid||typeof data.filetime!=='string'||!/^[1-9]\d{0,19}$/.test(data.filetime))throw fault('Generation identity receipt contradicts saved state');
   return data;
 }
+export async function persistedGenerationBirth(paths,row){return (await readActor(paths,row))?.filetime??null;}
 async function saveActor(paths,row,handle){
   await writeFileAtomic(actorReceipt(paths,row.launch.generation),JSON.stringify({version:1,generation:row.launch.generation,specDigest:row.launch.specDigest,pid:handle.pid,filetime:handle.filetime})+'\n');
 }

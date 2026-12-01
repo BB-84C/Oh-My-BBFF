@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {hubPaths} from '../lib/hub-paths.js';
+import {actorReceipt} from '../lib/generation-handle.mjs';
+const {publishDoorRoutes,openDoorRoutes,doorRoutesPath}=await import('../lib/door-routes.mjs').catch(e=>{
+  if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/door-routes.mjs',import.meta.url).href)return {publishDoorRoutes:async()=>null};throw e;
+});
+const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const pk='a'.repeat(64), birth='134405989396434421';
+async function fixture(){
+  await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'routes-')));await mkdir(paths.run,{recursive:true});
+  const generation=randomUUID(), state={schemaVersion:2,revision:4,hubPort:40000,instances:{web:{publicPort:40800,backendPort:null,launch:null,process:null,publish:{enabled:false}},base:{publicPort:40500,backendPort:40100,launch:{generation,specDigest:pk},process:{pid:88},publish:{httpsPort:8443,enabled:true}}},remote:{enabled:true,hubHttpsPort:443}};
+  const base=hubPaths(paths.home,'base');await writeFile(actorReceipt(base,generation),JSON.stringify({version:1,generation,specDigest:pk,pid:88,filetime:birth}));
+  const tailscale={hostname:'example.invalid'};return {paths,state,tailscale,generation,base};
+}
+test('door publisher is revision-stable across Hub restart and proof unavailability',async()=>{
+  const f=await fixture();const one=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.ok(one,'publish durable route state');
+  const row=one.routes.find(r=>r.profile==='base');assert.equal(row.filetime,birth);assert.equal(row.generation,f.generation);assert.equal(row.logPath,f.base.generation(f.generation).log);
+  assert.deepEqual(row.authorities,['example.invalid:8443']);assert.equal(one.routes.find(r=>r.profile==='web').backendPort,null);
+  const bytes=await readFile(doorRoutesPath(f.paths));f.state.revision=92;assert.equal((await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale})).revision,one.revision);
+  assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes);
+  await writeFile(actorReceipt(f.base,f.generation),'{');await assert.rejects(publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale}));
+  assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes,'unverifiable receipt must not withdraw an admitted route');
+  Object.assign(f.state.instances.base,{launch:null,process:null});const two=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.equal(two.revision,one.revision+1);assert.equal(two.routes.find(r=>r.profile==='base').filetime,null);
+});
+test('door keeps its last good snapshot on schema, revision, location or parse errors',async t=>{
+  const f=await fixture(), good=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.ok(good);
+  const cache=openDoorRoutes(f.paths);t.after(()=>cache.close());await cache.refresh();assert.deepEqual(cache.current(),good);
+  for(const bad of [null,{...good,schema:9},{...good,revision:0,routes:[]},{...good,revision:good.revision,routes:[]},{...good,revision:good.revision+1,routes:good.routes.map(r=>({...r,entryUrl:''}))},{...good,revision:good.revision+1,routes:good.routes.map(r=>r.logPath?{...r,logPath:join(f.paths.home,'wrong.log')}:r)}]){
+    await writeFile(doorRoutesPath(f.paths),bad===null?'{':JSON.stringify(bad));await cache.refresh({force:true});assert.deepEqual(cache.current(),good);
+  }
+});
