@@ -1,6 +1,6 @@
 # Oh-My-BBFF Hub Admin
 
-This removable bundle adds only DeepSeek Harness's native MCP client for the local Hub. Install it in the escape profile through Hub setup. It does not install Widgets, Memory, Team or Superpowers. It uses the dedicated `bbff-hub-admin-v1` DSH credential and does not accept browser or paired-device sign-in.
+This removable bundle adds only DeepSeek Harness's native MCP client for the local Hub. Install it in the escape profile through Hub setup. It does not install Widgets, Memory, Team or Superpowers. It uses the dedicated `BBFF_HUB_ADMIN_V1` DSH credential and does not accept browser or paired-device sign-in.
 
 If Hub is unavailable when the profile starts, the local DSH still starts. Once Hub is back, reload the bundle through native DSH or reopen the escape profile to reconnect. The client does not poll in the background for a missing Hub.
 

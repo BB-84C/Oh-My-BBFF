@@ -1,7 +1,7 @@
 import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {isAbsolute} from 'node:path';
 
-export const ADMIN_CREDENTIAL='bbff-hub-admin-v1';
+export const ADMIN_CREDENTIAL='BBFF_HUB_ADMIN_V1';
 export const ADMIN_GRANT_FILE='admin-mcp-v1.json';
 const prefix='hub-admin';
 const protocols=['2025-11-25','2025-06-18','2025-03-26'];

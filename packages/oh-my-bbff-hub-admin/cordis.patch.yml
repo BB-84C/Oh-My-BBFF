@@ -9,7 +9,7 @@
         serverName: hub-admin
         url: 'http://127.0.0.1:3079/mcp'
         headers:
-          Authorization: 'Bearer ${credential:bbff-hub-admin-v1}'
+          Authorization: 'Bearer ${credential:BBFF_HUB_ADMIN_V1}'
         expandTemplates: true
         failOnStartupError: false
         startupTimeoutMs: 1200

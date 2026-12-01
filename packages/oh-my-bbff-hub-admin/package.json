@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-hub-admin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Optional loopback-only Hub management MCP connection for a DeepSeek Harness escape profile",
   "license": "MIT",
   "engines": { "dsh": ">=0.2.2-rc.2" },
