@@ -278,6 +278,15 @@ async function boundedJson(response){
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('DREAMING_UNAVAILABLE');}
 }
 /** Hub must provide an identity-checked endpoint and authorize the local owner before change(). */
+const runReasons=Object.freeze({
+  'wake-budget-exceeded':'The review reached its model request limit.',
+  uncommitted:'The review ended without committing its result.',
+  'turn-aborted':'The review was cancelled.',
+  'turn-blocked':'The review was blocked by a runtime restriction.',
+  'turn-error':'The Resident turn failed.',
+  'turn-max-tokens':'The review reached its token limit.',
+  interrupted:'The worker stopped before the review completed.'
+});
 function lastDreamingRun(raw){
   if(raw===null)return null;
   const natural=n=>Number.isSafeInteger(n)&&n>=0;
@@ -285,8 +294,8 @@ function lastDreamingRun(raw){
   const {used,limit}=raw.wakeBudget??{};
   if(!natural(used)||!natural(limit)||used>limit)return undefined;
   const {startedAt,endedAt,outcome}=raw;
-  const reasonCode=typeof raw.reasonCode==='string'&&/^[a-z][a-z0-9-]{0,63}$/.test(raw.reasonCode)?raw.reasonCode:undefined;
-  const reason=typeof raw.reason==='string'&&raw.reason.length<=160&&!/[\x00-\x1f\x7f]/.test(raw.reason)?raw.reason:null;
+  const reasonCode=typeof raw.reasonCode==='string'&&Object.hasOwn(runReasons,raw.reasonCode)?raw.reasonCode:undefined;
+  const reason=outcome==='failed'?(runReasons[reasonCode]??'The review did not complete.'):null;
   return {startedAt,endedAt,outcome,wakeBudget:{used,limit},...(outcome==='failed'&&reasonCode?{reasonCode}:{}),...(outcome==='failed'&&reason?{reason}:{})};
 }
 export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fetch}){

@@ -50,6 +50,9 @@ test('Hub port is persisted, admin-only APIs redact pairing, and a stolen port s
   const {devices:[grant],pending}=await (await api('devices')).json();assert.deepEqual(pending,[]);
   assert.equal(grant.kind,'local-sign-in');assert.equal(grant.current,true);assert.equal(grant.revokedAt,null);
   assert.ok(!JSON.stringify(grant).includes(owner));
+  const redeemed=await fetch(await hub.launchUrl(),{redirect:'manual',headers:{Cookie:owner}});assert.equal(redeemed.status,303);
+  assert.equal(redeemed.headers.get('set-cookie').split(';',1)[0],owner,'setup link reuses the registered local sign-in');
+  assert.equal((await (await api('devices')).json()).devices.length,1);
   await hub.close();
   const intruder=createServer();intruder.listen(pub,'127.0.0.1');await once(intruder,'listening');
   try{await assert.rejects(serveHub(config),{code:'EADDRINUSE'});}finally{await new Promise(r=>intruder.close(r));}

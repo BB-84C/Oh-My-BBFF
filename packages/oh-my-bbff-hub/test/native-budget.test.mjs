@@ -116,6 +116,19 @@ test('advisory census does not relabel a retired held birth as a competing write
   now+=300001;const reused={...actor,creationKey:'639000000000000010'};processes=[reused];
   assert.deepEqual((await scan.read()).writers,{rows:[reused],pids:[]});assert.equal(count,2);
 });
+test('clean fleet observation retains the native census needed for Undo inspection',async t=>{
+  const {createServer}=await import('node:net'), {once}=await import('node:events');
+  const {inspectCutover}=await import('../lib/cutover-native.mjs'), {fleetAdvisoryScan,observeFleet}=await import('../lib/hub.mjs');
+  const server=createServer().listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const hubIdentity={pid:123,ownerId:'owner',sessionId:2,creationKey:'639000000000000000',commandLine:'fixture',executable:'node.exe'};
+  const sample={ownerId:'owner',sessionId:2,processes:[hubIdentity],parents:[hubIdentity],uninspectablePids:[]};
+  const scans=fleetAdvisoryScan({ownedRows:()=>[],hasHandle:()=>false,inventory:async()=>sample});await scans.read();
+  const fleet={observe:fn=>observeFleet(scans,{inspect:async()=>hubIdentity},fn)};
+  const before={homeId:'fixture-home',instances:{web:{desired:'stopped',launch:null,operation:null}}};
+  const proof=await fleet.observe(adapter=>inspectCutover({home:scratch,port:server.address().port,snapshot:()=>before,adapter,hubIdentity}));
+  assert.deepEqual(proof.blockers,[]);assert.deepEqual(proof.stop,[]);
+  assert.deepEqual(scans.value().parents,sample.parents);assert.deepEqual(scans.value().uninspectablePids,[]);
+});
 test('preflight distinguishes a manually requested launch from an automatic retry',async()=>{
   const labels=[];
   const ops=createLaunchOps({paths:{home:scratch},adapter:{supported:true,handles:{},inventory:async reason=>{labels.push(reason);throw Error('scan witness');}}});

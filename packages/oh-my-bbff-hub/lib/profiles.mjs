@@ -10,6 +10,7 @@ import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
 import {ADMIN_BUNDLE,verifyAdminPackage} from './admin-provision.mjs';
+import {readNpmArchive} from './upgrade-impact.mjs';
 import {bootstrapEscrowSeal,bootstrapSourceStamp,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
 
 const exec=promisify(execFile);
@@ -122,7 +123,9 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-source'&&argv.length===3){
       const dir=await profileDir(n,argv[2]);
-      if(!(await describe(n,argv[2])).isWeb)throw sourceBlocked('The source is not a verified native Web profile.');
+      const profile=await describe(n,argv[2]);
+      if(!profile.isWeb)throw sourceBlocked('The source is not a verified native Web profile.');
+      if(profile.bundles.some(x=>x.id===ADMIN_BUNDLE))throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
       const {seal}=await readBootstrapSource(dir,n.boot.PROFILE_PATCH_FILENAME);
       return JSON.stringify({seal});
     }
@@ -130,6 +133,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       const [, ,name,kind,source,expectedSeal,pin]=argv;
       if(!isInstanceProfile(name)||!['profile','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
       const original=kind==='profile'?await describe(n,source):null;
+      if(original?.bundles.some(x=>x.id===ADMIN_BUNDLE))throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
       const plan=kind==='profile'?await readBootstrapSource(await profileDir(n,source),n.boot.PROFILE_PATCH_FILENAME):null;
       if(plan&&plan.seal!==expectedSeal)throw error('STALE_SOURCE');
       if(kind==='clean-dsh-bbff'&&!/^\d+\.\d+\.\d+$/.test(pin))throw error('BBFF_NOT_AVAILABLE');
@@ -332,7 +336,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     });
   }
   const shownMarker=(marker,key,p)=>marker?.generation===liveGeneration(key)&&p.bundles.some(b=>b.id===marker.bundle&&b.version===marker.version)?marker:null;
-  async function install(key,row){const spec=specFor(row);if(!validatedSpec(spec))throw error('PROFILE_SPEC_UNAVAILABLE');await run(['plugin','--profile',key,'add',spec]);}
+  async function install(key,row){if(row.id===ADMIN_BUNDLE)throw error('PROTECTED_PROFILE');const spec=specFor(row);if(!validatedSpec(spec))throw error('PROFILE_SPEC_UNAVAILABLE');await run(['plugin','--profile',key,'add',spec]);}
   function planChanges(inv,key,expected){
     const b=base(inv), {native:p,record:r}=check(inv,key,expected);
     if(!b||r.derivedFrom!==b.name)throw error('BASE_UNAVAILABLE');
@@ -386,6 +390,10 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     async prepareBundle(key,{action,spec,bundleId,expectedRevision,liveOnly=false}){
       if(action==='add'&&!validatedSpec(spec)||action==='remove'&&(!isBundle(bundleId)||officialBundle(bundleId)))throw error('INVALID_SPEC',400);
       if(!['add','remove'].includes(action))throw error('BAD_REQUEST',400);
+      if(action==='add'){
+        const id=spec.startsWith('file:')?(await readNpmArchive(spec).catch(()=>{throw error('NATIVE_ARCHIVE_UNVERIFIED');})).manifest?.name:registrySpec.exec(spec)?.[1];
+        if(id===ADMIN_BUNDLE)throw error('PROTECTED_PROFILE');
+      }
       const worker=key===DREAMING_PROFILE;
       const inventoryForEdit=()=>worker?Promise.resolve({profiles:[]}):inventory();
       const first=await inventoryForEdit();check(first,key,expectedRevision,await selected(first,key));

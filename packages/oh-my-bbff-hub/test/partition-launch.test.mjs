@@ -181,8 +181,8 @@ test('initial local confirmation restores prior policy with arm, later pause/res
   const initial=await controller.status();assert.deepEqual(initial.can,{pause:false,resume:true});
   assert.equal(Object.hasOwn(initial,'lastRun'),false,'an older worker is not a completed run');
   view.lastRun=null;assert.equal((await controller.status()).lastRun,null);
-  const lastRun={startedAt:1710000000000,endedAt:1710000005000,outcome:'failed',wakeBudget:{used:2,limit:120},reasonCode:'turn-failed',reason:'The Resident turn failed.'};
-  view.lastRun={...lastRun,route:{token:'private-worker-credential'}};
+  const lastRun={startedAt:1710000000000,endedAt:1710000005000,outcome:'failed',wakeBudget:{used:2,limit:120},reasonCode:'turn-error',reason:'The Resident turn failed.'};
+  view.lastRun={...lastRun,reason:'raw worker private message',route:{token:'private-worker-credential'}};
   const completed=await controller.status();assert.deepEqual(completed.lastRun,lastRun);
   assert.notEqual(completed.revision,initial.revision,'a finished run changes the card revision even if schedule and commissioning did not change');
   view.lastRun={...lastRun,endedAt:lastRun.startedAt-1};assert.equal(Object.hasOwn(await controller.status(),'lastRun'),false);

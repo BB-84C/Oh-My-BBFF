@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,rename,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openDevices} from '../lib/remote/devices.mjs';
@@ -10,9 +10,9 @@ const {openDoorDevices}=await import('../lib/remote/door-devices.mjs').catch(e=>
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/remote/door-devices.mjs',import.meta.url).href)return {openDoorDevices:openDevices};throw e;
 });
 const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
-async function fixture(){
+async function fixture(options){
   await mkdir(base,{recursive:true});const paths=hubPaths(await mkdtemp(join(base,'ledger-')));await mkdir(paths.auth,{recursive:true});
-  const writer=await openDevices(paths), grant=async name=>writer.pair((await writer.issue({name,access:'operator'})).code);
+  const writer=await openDevices(paths,options), grant=async name=>writer.pair((await writer.issue({name,access:'operator'})).code);
   const a=await grant('fixture A'),b=await grant('fixture B');
   return {paths,writer,a,b,cookie:grant=>writer.cookie(grant.sid).split(';',1)[0]};
 }
@@ -49,24 +49,26 @@ test('empty ledger, invalid rows and session pruning are not socket revocations'
 });
 
 
-test('local revoke frees capacity and preserves the old operator row for rollback',async t=>{
-  const f=await fixture(), door=await openDoorDevices(f.paths);t.after(()=>door.close());
+test('unchanged Door observes positive local revocations before aged rows are purged',async t=>{
+  let now=10_000;const f=await fixture({now:()=>now}), door=await openDoorDevices(f.paths);t.after(()=>door.close());
   const legacy=await f.writer.localGrant();
   const sid='l.'+randomBytes(32).toString('base64url'), row=await f.writer.localSignIn(sid,{issue:true});
   const events=[];door.onRevoke(id=>events.push(id));
   await f.writer.revoke(row.id);await f.writer.revoke('local-owner');await door.refresh({force:true});
-  const ledger=JSON.parse(await readFile(f.paths.deviceState,'utf8'));
-  assert.ok(!ledger.devices.some(d=>d.id===row.id),'revoked local sign-in no longer occupies a device slot');
-  assert.equal(ledger.devices.find(d=>d.id==='local-owner').revokedAt,null,'a 0.6.5 Door may mint a new legacy grant after rollback');
-  assert.ok(ledger.revokedLocalGrants.some(x=>x.id===row.id));assert.equal(await f.writer.localSignIn(sid),null);
-  assert.equal(await door.authenticate(f.writer.cookie(legacy).split(';',1)[0]),null);
+  const read=async()=>JSON.parse(await readFile(f.paths.deviceState,'utf8'));
+  const before=await read();assert.equal(before.devices.find(d=>d.id===row.id).revokedAt,now);
   assert.ok(events.includes(row.id)&&events.includes('local-owner'));
+  assert.equal(await door.authenticate(f.writer.cookie(legacy).split(';',1)[0]),null);
+  now+=5001;await f.writer.localSignIn('l.'+randomBytes(32).toString('base64url'),{issue:true});
+  const after=await read();assert.ok(!after.devices.some(d=>d.id===row.id||d.id==='local-owner'));assert.equal(after.revokedLocalGrants,undefined);
+  assert.equal(await f.writer.localSignIn(sid),null);assert.equal(await f.writer.localSignIn(sid,{issue:true}),null);
+  const sidecar=JSON.parse(await readFile(join(f.paths.auth,'local-grant-tombstones.json'),'utf8'));assert.equal(sidecar.length,1);
 });
-test('an unknown device kind denies that row without invalidating another grant',async t=>{
-  const f=await fixture(), ledger=JSON.parse(await readFile(f.paths.deviceState,'utf8'));
-  ledger.devices.find(x=>x.id===f.a.device.id).kind='future-kind';
-  await writeFile(f.paths.deviceState,JSON.stringify(ledger));
-  const door=await openDoorDevices(f.paths);t.after(()=>door.close());
-  assert.equal(await door.authenticate(f.cookie(f.a)),null);
-  assert.equal((await door.authenticate(f.cookie(f.b))).id,f.b.device.id);
+test('new local sign-in evicts the least-recently-used local grant, not a paired device',async()=>{
+  let now=10000;const f=await fixture({now:()=>now}), rows=[];
+  for(let i=0;i<16;i++){const sid='l.'+randomBytes(32).toString('base64url');rows.push({sid,device:await f.writer.localSignIn(sid,{issue:true})});now++;}
+  await f.writer.localSignIn(rows[0].sid);now++;
+  const active=await f.writer.localSignIn('l.'+randomBytes(32).toString('base64url'),{issue:true});assert.ok(active);
+  assert.ok(await f.writer.localSignIn(rows[0].sid));assert.equal(await f.writer.localSignIn(rows[1].sid),null);
+  assert.ok(await f.writer.authenticate(f.cookie(f.b)));assert.equal((await f.writer.list()).devices.filter(d=>d.kind==='local-sign-in'&&!d.revokedAt).length,16);
 });

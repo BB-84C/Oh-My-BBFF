@@ -2,15 +2,17 @@
 import {createHash,randomBytes,randomInt,randomUUID} from 'node:crypto';
 import {lstat,readFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 import {currentDeviceSession,deviceCookies,isLocalDevice} from '../door-contract.mjs';
 export {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
-const pairingMs=5*60_000, localGrantLimit=16, localRevocationLimit=256;
+const pairingMs=5*60_000, localGrantLimit=16, localRevocationLimit=256, revokeGrace=5_000, ledgerLimit=257;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
 const view=(row,current)=>{const {id,name,access,createdAt=null,lastSeenAt,revokedAt}=row;return {id,name,access,createdAt,lastSeenAt,revokedAt,...(isLocalDevice(row)?{kind:'local-sign-in',current:id===current}:{})};};
-export async function openDevices(paths,{now=Date.now}={}){
-  const file=paths.deviceState, events=new EventEmitter();
+export async function openDevices(paths,{now=Date.now,wait=delay}={}){
+  const file=paths.deviceState, tombFile=join(paths.auth,'local-grant-tombstones.json'), events=new EventEmitter(), lastUsed=new Map();
   async function read(){
     let info;try{info=await lstat(file);}catch(e){if(e.code==='ENOENT')return empty();throw e;}
     if(!info.isFile()||info.isSymbolicLink()||info.size>2**20)throw Error('Invalid Hub device ledger');
@@ -19,18 +21,27 @@ export async function openDevices(paths,{now=Date.now}={}){
     return s;
   }
   const cookies=deviceCookies(paths.home), value=cookies.cookieValue;
-  const retireLocal=(s,d,t)=>{
-    s.devices=s.devices.filter(x=>x.id!==d.id);s.sessions=s.sessions.filter(x=>x.id!==d.id);
-    if(/^[a-f0-9]{64}$/.test(d.localKey??''))s.revokedLocalGrants=[...(s.revokedLocalGrants??[]),{id:d.id,key:d.localKey,revokedAt:t}].slice(-localRevocationLimit);
+  const revokedKeys=async()=>{
+    try{
+      const st=await lstat(tombFile);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>32768)throw Error('Invalid local grant tombstones');
+      const keys=JSON.parse(await readFile(tombFile,'utf8'));
+      if(!Array.isArray(keys)||keys.length>localRevocationLimit||keys.some(x=>!/^[a-f0-9]{64}$/.test(x)))throw Error('Invalid local grant tombstones');
+      return keys;
+    }catch(e){if(e.code==='ENOENT')return [];throw e;}
   };
+  const markRevoked=(s,d,t)=>{d.revokedAt??=t;s.sessions=s.sessions.filter(x=>x.id!==d.id);lastUsed.delete(d.id);};
+  async function sweep(s,t){
+    const expired=s.devices.filter(d=>isLocalDevice(d)&&d.revokedAt!==null&&d.revokedAt+revokeGrace<=t);
+    const moved=[...expired.map(d=>d.localKey),...(s.revokedLocalGrants??[]).map(x=>x.key)].filter(x=>/^[a-f0-9]{64}$/.test(x??''));
+    const keys=await revokedKeys();if(moved.length)await writeFileAtomic(tombFile,JSON.stringify([...new Set([...keys,...moved])].slice(-localRevocationLimit))+'\n');
+    if(expired.length){const ids=new Set(expired.map(d=>d.id));s.devices=s.devices.filter(d=>!ids.has(d.id));}
+    delete s.revokedLocalGrants;delete s.legacyLocalRevoked;
+  }
   const tx=fn=>withFileLock(file,async()=>{
     const s=await read(), t=now();
     s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>currentDeviceSession(x,t));
-    for(const d of s.devices.filter(d=>d.revokedAt!==null&&isLocalDevice(d))){
-      if(d.id==='local-owner'){s.legacyLocalRevoked=true;d.revokedAt=null;s.sessions=s.sessions.filter(x=>x.id!==d.id);}
-      else retireLocal(s,d,d.revokedAt);
-    }
-    const result=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return result;
+    await sweep(s,t);
+    const result=await fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return result;
   });
   await read();
   return {
@@ -56,16 +67,39 @@ export async function openDevices(paths,{now=Date.now}={}){
     async localSignIn(sid,{issue=false}={}){
       if(!/^l\.[A-Za-z0-9_-]{43}$/.test(sid??''))return null;
       const localKey=hash(sid), lookup=s=>s.devices.find(d=>d.kind==='local-sign-in'&&d.localKey===localKey);
-      const prior=lookup(await read());if(prior)return prior.revokedAt===null?view(prior):null;
+      const prior=lookup(await read());
+      if(prior){if(prior.revokedAt!==null)return null;lastUsed.set(prior.id,now());return view(prior);}
       if(!issue)return null;
-      return tx((s,t)=>{
-        const active=lookup(s);if(active)return active.revokedAt===null?view(active):null;
-        if(s.revokedLocalGrants?.some(x=>x.key===localKey))return null;
-        if(s.devices.length>=256||s.sessions.length>=272||s.devices.filter(d=>d.kind==='local-sign-in').length>=localGrantLimit)throw Object.assign(Error('Local sign-in limit reached. Revoke an unused sign-in from an existing local browser.'),{code:'PAIRING_LIMIT',status:409});
-        const row={id:randomUUID(),name:'Local browser sign-in',kind:'local-sign-in',access:'operator',localKey,createdAt:t,lastSeenAt:t,revokedAt:null};
-        s.devices.push(row);s.sessions.push({id:row.id,hash:localKey});return view(row);
-      });
+      for(let n=0;n<3;n++){
+        const result=await tx(async(s,t)=>{
+          const active=lookup(s);if(active)return active.revokedAt===null?{grant:view(active)}:{grant:null};
+          if((await revokedKeys()).includes(localKey))return {grant:null};
+          const open=s.devices.filter(d=>d.kind==='local-sign-in'&&d.revokedAt===null);
+          const lru=open.sort((a,b)=>Math.max(a.lastSeenAt,lastUsed.get(a.id)??0)-Math.max(b.lastSeenAt,lastUsed.get(b.id)??0))[0];
+          let evicted;
+          if(lru&&(open.length>=localGrantLimit||s.devices.length>=ledgerLimit)){markRevoked(s,lru,t);evicted=lru.id;}
+          if(s.devices.length>=ledgerLimit){
+            // Keep a positive revocation long enough for the unchanged Door's
+            // 500 ms snapshot to see it. Never evict a paired device.
+            const retire=s.devices.filter(d=>isLocalDevice(d)&&d.revokedAt!==null).map(d=>d.revokedAt+revokeGrace);
+            return {resume:retire.length?Math.min(...retire):null,evicted};
+          }
+          const row={id:randomUUID(),name:'Local browser sign-in',kind:'local-sign-in',access:'operator',localKey,createdAt:t,lastSeenAt:t,revokedAt:null};
+          s.devices.push(row);s.sessions.push({id:row.id,hash:localKey});return {grant:view(row),evicted};
+        });
+        if(result.evicted)events.emit('revoke',result.evicted);
+        if(Object.hasOwn(result,'grant'))return result.grant;
+        if(result.resume===null)break;
+        await wait(Math.max(1,result.resume-now()));
+      }
+      throw Object.assign(Error('Local sign-in could not be allocated. Existing sessions were preserved.'),{code:'LOCAL_SIGNIN_UNAVAILABLE',status:503});
     },
+    async prepareCredentialRollback(){await tx((s,t)=>{
+      // Use only after the native Door was removed; old builds will mint a
+      // fresh legacy grant instead of reusing a revoked local-owner row.
+      const legacy=s.devices.find(x=>x.id==='local-owner'&&x.revokedAt!==null);
+      if(legacy)s.devices=s.devices.filter(x=>x.id!==legacy.id);
+    });},
     localGrant(header){return tx((s,t)=>{
       const current=value(header);
       if(current&&s.sessions.some(x=>x.id==='local-owner'&&x.expiresAt===undefined&&x.hash===hash(current)))return current;
@@ -97,9 +131,7 @@ export async function openDevices(paths,{now=Date.now}={}){
     cancel:id=>tx(s=>{const i=s.pairings.findIndex(p=>p.id===id);if(i<0)return false;s.pairings.splice(i,1);return true;}),
     async revoke(id){const result=await tx((s,t)=>{
       const d=s.devices.find(x=>x.id===id);if(!d)return null;
-      if(d.id==='local-owner'){s.legacyLocalRevoked=true;s.sessions=s.sessions.filter(x=>x.id!==id);return view({...d,revokedAt:t});}
-      if(d.kind==='local-sign-in'){retireLocal(s,d,t);return view({...d,revokedAt:t});}
-      d.revokedAt??=t;s.sessions=s.sessions.filter(x=>x.id!==id);return view(d);
+      markRevoked(s,d,t);return view(d);
     });if(result)events.emit('revoke',id);return result;},
     onRevoke(fn){events.on('revoke',fn);return ()=>events.off('revoke',fn);}
   };

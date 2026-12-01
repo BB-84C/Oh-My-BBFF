@@ -29,7 +29,7 @@ import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
-import {ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,removeAdminGrant} from './admin-provision.mjs';
+import {ADMIN_BUNDLE,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,removeAdminGrant} from './admin-provision.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -264,12 +264,25 @@ export async function managedCommand(command,options={},deps={}){
       if(!saved)return {installed:false};
       const cutover=await cutoverJournal(home).read();
       if(['applying','rolling-back'].includes(cutover?.phase)||cutover?.phase==='held'&&cutover.mutated)throw Error('Finish cutover recovery in the local Hub before uninstalling. No service was stopped.');
-      try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved),door);if(deps.adminCredentials)await removeAdminGrant(hubPaths(home),deps.adminCredentials);await unlink(path);return {installed:false};}
+      try{
+        const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+        await removeManaged(saved,serviceFor(saved),adapter,useClient(saved),door);
+        if(deps.adminCredentials){
+          await removeAdminGrant(hubPaths(home),deps.adminCredentials);
+          const key=prior?.escapeProfile;if(key){
+            const run=deps.profileRunner??nativeProfileRunner({home,entry:saved.entry,dshNode:saved.exe}), kind=prior.profiles[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
+            const before=JSON.parse(await run(['profiles',kind,key]));
+            if(before.adminInstalled){await run(['plugin','--profile',key,'remove',ADMIN_BUNDLE]);if(JSON.parse(await run(['profiles',kind,key])).adminInstalled)throw Error('Admin bundle removal could not be verified');}
+          }
+        }
+        await unlink(path);return {installed:false};
+      }
       catch(e){throw Error(`${e.message} ${await currentProcesses(home,adapter,saved.config.profile)} ${waitWarning}`,{cause:e});}
     }
     if(options['rollback-door']){
       if(!saved||!door||options.profile)throw Error('Door rollback requires the current managed Hub and no profile override');
       if(!await door.remove({state:await readSettings(home)}))throw Error('No independent door is installed');
+      await (await openDevices(hubPaths(home))).prepareCredentialRollback();
       return {doorRemoved:true};
     }
     async function setupAdmin(native,prior,initial=false){
@@ -284,17 +297,23 @@ export async function managedCommand(command,options={},deps={}){
       await ensureAdminGrant(paths,deps.adminCredentials);
       await provisionAdminEscape({paths,profile:key,kind,run});
     }
+    async function optionalAdmin(native,readPrior,initial=false){
+      if(!deps.adminCredentials)return;
+      try{await setupAdmin(native,await readPrior(),initial);}
+      catch{return 'Hub is available. The optional escape management bundle was not provisioned. Stop the escape instance and rerun setup when ready.';}
+    }
     if(saved){
       if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');
       const service=serviceFor(saved), web=useClient(saved), live=await service('status');
       const view=live.runtime?.running?await web.status():null;
-      if(deps.adminCredentials)await setupAdmin(saved,await readSettings(home));
       if(view?.hubVersion===manifest.version){
         if(door)await (await door.configure(saved,await readSettings(home))).activate();
-        return {profile:view.profile,url:await web.open(),alreadyInstalled:true};
+        const warning=await optionalAdmin(saved,()=>readSettings(home));
+        return {profile:view.profile,url:await web.open(),alreadyInstalled:true,warning};
       }
       const upgrade=await restartHub(saved,service,adapter,web,live,door);
-      return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade};
+      const warning=await optionalAdmin(saved,()=>readSettings(home));
+      return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade,warning};
     }
     const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await ownActor(adapter);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
@@ -317,7 +336,7 @@ export async function managedCommand(command,options={},deps={}){
       // management UI without implicitly starting or altering that profile.
       factoryFresh=false;bootstrapFirstRun=true;
     }
-    if(deps.adminCredentials)await setupAdmin(native,prior,factoryFresh);
+    const adminWarning=await optionalAdmin(native,()=>prior,factoryFresh);
     saved={...native,home,taskName:namedTask(home),carrier:caller,config,factoryFresh};
     await writeFileAtomic(path,JSON.stringify(saved)+'\n');
     const service=serviceFor(saved), web=useClient(saved);
@@ -350,12 +369,12 @@ export async function managedCommand(command,options={},deps={}){
         if(bootState.instances[config.profile].autoStart){
           const attest=async()=>{const r=(await readSettings(home)).instances[config.profile];return !!r.launch&&(await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(r)).state==='owned';};
           const ready=await waitForSetup({web,config,attest,interrupted:()=>interrupted});
-          return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready};
+          return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,warning:adminWarning};
         }
-        return {profile:v.profile,url:await web.open(),alreadyInstalled:false};
+        return {profile:v.profile,url:await web.open(),alreadyInstalled:false,warning:adminWarning};
       }
       const inert=await web.status();if(inert.status!=='STOPPED'||inert.pid!==null||inert.desired!=='stopped')throw Error('Hub is not inert before profile Start');
-      if(bootstrapFirstRun)return {profile:config.profile,url:await web.open(),bootstrapFirstRun:true};
+      if(bootstrapFirstRun)return {profile:config.profile,url:await web.open(),bootstrapFirstRun:true,warning:adminWarning};
      if(interrupted)return {profile:config.profile,url:await web.open(),startNotSent:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
       await web.action('start');
       const attested=async()=>{const row=(await readSettings(home)).instances[config.profile];return (await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(row)).state==='owned';};

@@ -43,6 +43,10 @@ Hub 0.5.2 passes the approved workspace ownership rules to Widgets 1.0.9+ when l
 
 The door reserves all configured instance ports even when a profile is stopped, including the stock escape slot on `3080`. For a manually launched fallback, choose an unused port, for example `dsh web --port <other>`. Do not launch another process against storage already used by a managed profile.
 
+Setup adds the removable `oh-my-bbff-hub-admin` bundle to an eligible stopped escape profile. If the escape is running, stop it and rerun setup to provision the bundle. Its bearer is stored by DSH in the shared `.credentials.yaml`, readable by processes running as the same OS user. Treat that account as the security boundary. The `plugin_apply_live` tool lets an escape agent apply a reviewed plugin change without a human click. A `planId` proves the agent reviewed an exact version, not that a person approved it. The tool does not grant build-script approvals or stop or restart instances.
+
+Before downgrading to an earlier Hub that does not recognize the admin bundle, stop the escape and run `dsh plugin --profile <escape-profile> remove oh-my-bbff-hub-admin`. Follow the existing door rollback sequence if necessary. For a downgrade to 0.6.5 after revoking a legacy Local operator sign-in, first run `dsh bbff-hub setup --rollback-door` on 0.7.2 to remove the old door task and retire its revoked legacy row. Then perform the downgrade and sign in locally again.
+
 **Upgrading to 0.7.0 replaces the door once to enable revocable local sign-ins.** The managed DSH processes stay running. Reopen an interrupted local instance from Hub. Then future Hub-only updates do not replace the door.
 
 **Upgrading to 0.6.4 replaces the door once.** Connections through the door may briefly disconnect, although the managed DSH processes stay running. Later Hub-only changes do not require replacing the door.

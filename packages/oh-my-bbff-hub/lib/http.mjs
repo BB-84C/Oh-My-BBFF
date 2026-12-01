@@ -39,7 +39,9 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
-        const tokens=u.searchParams.getAll('token'), cookie=tokens.length===1?await auth()?.redeem(tokens[0]):null;
+        const tokens=u.searchParams.getAll('token'), existing=auth()?.cookieValue(req.headers.cookie);
+        const redeemed=tokens.length===1?await auth()?.redeem(tokens[0]):null;
+        const cookie=redeemed&&existing?.startsWith('v2.')&&await register(existing)?auth().renew(existing):redeemed;
         return cookie&&await registerCookie(cookie)?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Open the local Hub and choose Continue.'});
       }
       if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:pairPath});
@@ -161,6 +163,6 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         return send(res,202,{operationId:id});
       }
       return send(res,404,{code:'NOT_FOUND'});
-    }catch(error){if(!res.headersSent&&error?.code==='PAIRING_LIMIT')return send(res,409,{code:'PAIRING_LIMIT',message:'The local sign-in limit was reached. Revoke an unused sign-in from an existing local browser.'});onError(error);if(!res.headersSent)send(res,500,{code:'HUB_ERROR'});else res.destroy();}
+    }catch(error){if(!res.headersSent&&error?.code==='LOCAL_SIGNIN_UNAVAILABLE')return send(res,503,{code:error.code,message:error.message});if(!res.headersSent&&error?.code==='PAIRING_LIMIT')return send(res,409,{code:'PAIRING_LIMIT',message:'The local sign-in limit was reached. Revoke an unused sign-in from an existing local browser.'});onError(error);if(!res.headersSent)send(res,500,{code:'HUB_ERROR'});else res.destroy();}
   });
 }

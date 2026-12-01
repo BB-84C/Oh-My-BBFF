@@ -3,6 +3,7 @@ import {createReadStream} from 'node:fs';
 import {lstat,realpath} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
 import {createGunzip} from 'node:zlib';
+import {ADMIN_BUNDLE} from './admin-provision.mjs';
 
 const fail=(code,status=409)=>Object.assign(Error(code),{code,status});
 const name=/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
@@ -12,7 +13,7 @@ const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const official=new Set(['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app']);
 
 // Read one package member without extracting anything or launching a shell.
-async function readNpmArchive(spec){
+export async function readNpmArchive(spec){
   const file=spec.slice(5);
   if(!isAbsolute(file)||!/\.tgz$/i.test(file))throw fail('INVALID_SPEC',400);
   const st=await lstat(file), physical=await realpath(file);
@@ -73,6 +74,7 @@ export function targetResolver({registry='https://registry.npmjs.org/',request=f
       else {const m=specRx.exec(input);if(!m)throw fail('INVALID_SPEC',400);resolved=await registryManifest(m[1],m[2]??'latest');}
     }catch(e){if(e.status)throw e;throw fail(input.startsWith('file:')?'NATIVE_ARCHIVE_UNVERIFIED':'REGISTRY_UNAVAILABLE',503);}
     const {manifest,seal,spec}=resolved;
+    if(kind==='bundle'&&manifest?.name===ADMIN_BUNDLE)throw fail('PROTECTED_PROFILE');
     if(!name.test(manifest?.name??'')||!version.test(manifest?.version??'')||kind==='bundle'&&(!manifest.dsh?.bundle?.patch||official.has(manifest.name)))throw fail('UPGRADE_TARGET_NOT_FOUND',404);
     return {manifest,seal,spec,name:manifest.name,version:manifest.version};
   };

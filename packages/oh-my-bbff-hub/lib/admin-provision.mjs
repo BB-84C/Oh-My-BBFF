@@ -6,10 +6,10 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {ADMIN_CREDENTIAL,ADMIN_GRANT_FILE,authenticateAdminGrant,issueAdminGrant} from './mcp/index.mjs';
 
 export const ADMIN_BUNDLE='oh-my-bbff-hub-admin';
-export const ADMIN_VERSION='0.1.1';
+export const ADMIN_VERSION='0.1.2';
 const basename=`${ADMIN_BUNDLE}-${ADMIN_VERSION}.tgz`;
-const digest='47d67ca26184b10a3f536eab1e2695e28228a2e85d3d7563ef3de43c1e0c40f5';
-const members={'package.json':'a77444170fbd4381ed6bd7d41090d248c275b9d88ab57dae702ea1ddc603b364','cordis.patch.yml':'cdcf9f5794105e51ad19b4aeeb9ceaec8936500916091c57095833a0a3fa72fc'};
+const digest='a01a9acc8908b09d7a24d9537bb0a02bf43b50d8a8e75e043ff22629c44da8d3';
+const members={'package.json':'9f926a90148fdd279bee86b170670532f85131afcbd801eb0ec51b5fc4ef6252','cordis.patch.yml':'7a166609876d7c10d03e16a1afe4a3d219f9634a19c1601dca4c142a6a9503e4'};
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const packaged=fileURLToPath(new URL(`../admin-dist/${basename}`,import.meta.url));
 const installFile=paths=>join(paths.auth,'admin-escape-v1.json');
@@ -35,7 +35,7 @@ export async function ensureAdminGrant(paths,credentials){
   await privateAuth(paths);const file=adminGrantPath(paths);
   return withFileLock(file,async()=>{
     const stored=await adminGrant(paths), existing=(await credentials.resolve(ADMIN_CREDENTIAL))?.value;
-    if(stored){if(!authenticateAdminGrant(stored,existing))throw fault();return stored;}
+    if(stored&&existing){if(!authenticateAdminGrant(stored,existing))throw fault();return stored;}
     if(existing)throw fault(); // do not overwrite an unrelated credential, or trust env
     const {token,grant}=issueAdminGrant();
     await credentials.set(ADMIN_CREDENTIAL,token);

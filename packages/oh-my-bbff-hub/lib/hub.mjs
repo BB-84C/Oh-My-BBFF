@@ -77,8 +77,12 @@ export function fleetAdvisoryScan({ownedRows,hasHandle,inventory},options){
     if(!sample)return null;
     const observed=new Map(sample.processes.map(p=>[p.pid,p]));
     const held=[...before,...after].filter(([,r])=>!observed.has(r.process.pid)||sameIdentity(r.process,observed.get(r.process.pid)));
-    return {writers:fleetWriters(sample,held,()=>true),processes:sample.processes};
+    return {...sample,writers:fleetWriters(sample,held,()=>true)};
   },options);
+}
+export function observeFleet(scans,adapter,fn){
+  const observed=scans.value();if(!observed)throw Error('No current verified ownership scan');
+  return fn({...adapter,inventory:async()=>observed});
 }
 async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
   const routes=new Map();
@@ -601,7 +605,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }
   }catch(e){await Promise.allSettled([...gates.values()].map(g=>g.close()));throw e;}
   return {supervisors,attach,exclusive,worker:workerSupervisor,hasPending:()=>pending.size>0,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
-    observe:fn=>{const observed=scans.value();if(!observed)throw Error('No current verified ownership scan');return fn({...adapter,inventory:async()=>observed});},
+    observe:fn=>observeFleet(scans,adapter,fn),
     start(){
       timer=setInterval(kick,5000);timer.unref();kick();
       routeTimer=setInterval(()=>{for(const [k,proof] of routes)if(k!==DREAMING_PROFILE)void proof.verify({poll:true});},15000);routeTimer.unref();
@@ -648,6 +652,13 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   const mcp=createHubMcp({port,operations:makeMcpOperations({port:()=>port,fleet:()=>fleet,setup:()=>profileSetup,cutover:()=>cutover}),
     authenticate:async token=>{
       if(!paths||!profileSetup||!fleet)return null;
+      // A bearer is useful only while the exact admin bundle is present in
+      // the verified escape profile, including after manual bundle removal.
+      try{
+        const current=store.snapshot(), key=current.escapeProfile, kind=current.profiles?.[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
+        const runner=options.profileRunner??nativeProfileRunner({home:paths.home,entry:options.entry,dshNode:options.dshNode,env:options.env});
+        if(!key||!JSON.parse(await runner(['profiles',kind,key])).adminInstalled)return null;
+      }catch{return null;}
       const file=join(paths.auth,ADMIN_GRANT_FILE);
       try{
         const st=await lstat(file);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2048||await realpath(file)!==file)return null;

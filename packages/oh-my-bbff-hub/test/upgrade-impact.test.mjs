@@ -38,3 +38,10 @@ test('review expires when either the launched generation or local archive change
   const offlineArchive={...input,spec:'file:fixture.tgz'}, second=await h.api.preview(offlineArchive,'owner-one');h.alterArchive();
   await assert.rejects(h.api.consume('work',{...offlineArchive,planId:second.planId},'owner-one'),{code:'STALE_PLAN'});
 });
+
+test('management bundle is refused even through an aliased local archive',async()=>{
+  const id='oh-my-bbff-hub-admin';
+  const resolve=targetResolver({request:async()=>Response.json(manifest(id,'0.1.2')),archive:async spec=>({manifest:manifest(id,'0.1.2'),seal:'fixture',spec})});
+  await assert.rejects(resolve('bundle',id+'@latest'),{code:'PROTECTED_PROFILE'});
+  await assert.rejects(resolve('bundle','file:fixture-unrelated-name.tgz'),{code:'PROTECTED_PROFILE'});
+});
