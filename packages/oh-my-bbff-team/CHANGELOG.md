@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.9 — current capability view compatibility
+
+- Ability to run an MCP tool is checked against the calling Agent's retained native composition, including directly mounted servers. The settings picker waits for the first real capability view without triggering work from tool guards. Older Widgets roots remain supported.
+
 ## 1.0.8 — reduce roster filesystem work
 
 - A roster or panel read validates each shared Team file once and reuses an immutable snapshot across its rows. The next operation sees peer changes. Role admission still takes a fresh observation and writes still use the shared-home lock.

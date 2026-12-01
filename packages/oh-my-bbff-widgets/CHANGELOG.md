@@ -1,6 +1,12 @@
 # Changelog — Oh-My-BBFF Widgets
 
-## 1.0.11 — current-view capability discovery
+## 1.0.12 — stable current-view capability discovery
+
+- Directly mounted MCP servers are attributed in the calling Agent's exact native composition before Team computes permissions. This does not depend on a UI read.
+- An idle panel reuses the same view until a native change. An incomplete skill read retains same-composition and same-workspace last-known rows as stale; an authoritative empty list removes them. The Team picker can await its first actual capability snapshot.
+- Ship with Team 1.0.9. Upgrade Team first and reverse that order when rolling back.
+
+## 1.0.11 — fixture-only candidate, superseded
 
 - Retire the cross-preset Scope inventory, its historical observation ledger and its catalog mutation routes. Existing data files are left intact.
 - The sidebar inspects only the selected session and workspace. Team permission pickers use the current profile's default view. Native MCP namespace attribution, per-session exposure controls, saved views, Notes and Hub session routing remain available.

@@ -84,10 +84,10 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
     if (typeof own.reflect?.trace !== 'function') throw new Error('Agent-own tracing is unavailable for ' + name + '.' + mutation)
     return own.reflect.trace(service)
   }
-  const permissionDecision = (role, name, record) => {
+  const permissionDecision = (role, name, record, agent) => {
     const diagnostics = []
     const family = get(FAMILY_SERVICE)
-    const reason = toolDenied(role, name, { family: family?.contract === 1 ? family : undefined, settings: settings(), onDiagnostic: value => diagnostics.push(value) })
+    const reason = toolDenied(role, name, { family: family?.contract === 1 ? family : undefined, agent, settings: settings(), onDiagnostic: value => diagnostics.push(value) })
     if (record) {
       record.permissionDiagnostics ||= {}
       if (diagnostics.length) record.permissionDiagnostics[name] = diagnostics
@@ -180,7 +180,7 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   function restrictVisibility(agent, role, record) {
     const scoped = agentService(agent, 'tools', 'restrict')
     if (!scoped) return
-    let names = visibleToolNames(agent).filter((name) => permissionDecision(role, name, record) !== null)
+    let names = visibleToolNames(agent).filter((name) => permissionDecision(role, name, record, agent) !== null)
     for (let attempt = 0; attempt < 6 && names.length > 0; attempt += 1) {
       try {
         record.disposers.push(scoped.restrict({ deny: names }))
@@ -236,7 +236,7 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
         const reason = serverDenied(role, server)
         if (reason) return reason
       }
-      return permissionDecision(role, name, record) || undefined
+      return permissionDecision(role, name, record, agent) || undefined
     })
     if(typeof guardDispose!=='function')throw new Error('Native role guard registration did not return an owned disposer')
     record.disposers.push(guardDispose)

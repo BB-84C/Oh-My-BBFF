@@ -28,9 +28,9 @@ export function delegationControls(role) {
   const names=[...nativeToolGroup('delegate').value,...TEAM_DELEGATION_CONTROLS]
   return role?.delegation?.mode==='none'?names:names.filter(name=>name!=='bbff_team_dispatch')
 }
-export function mcpAttribution(name,family,hints=[]) {
-  try { if(family?.catalog?.attributeTool)return family.catalog.attributeTool(name,{serverHints:hints}) }
-  catch(error) { return {server:null,candidates:[],ambiguous:false,diagnostics:[{code:'mcp-attribution',reason:String(error?.message||error)}]} }
+export function mcpAttribution(name,family,hints=[],agent) {
+  try { if(family?.catalog?.attributeTool)return family.catalog.attributeTool(name,{serverHints:hints,...(agent?{agent}:{})}) }
+  catch { return {server:null,candidates:[],ambiguous:false,failed:true,diagnostics:[{code:'mcp-attribution',reason:'The native MCP namespace view could not be read.'}]} }
   const parsed=parseMcpToolName(name,[],hints)
   return parsed.value || {server:null,candidates:[],ambiguous:false,diagnostics:parsed.diagnostics}
 }
@@ -40,7 +40,7 @@ export function serverDenied(role,server) {
   if(Array.isArray(filter.allow)&&!filter.allow.includes(server))return `role "${role.id}" only allows MCP servers: ${filter.allow.join(', ')}`
   return null
 }
-export function roleToolDenied(role,toolName,{family,settings={},onDiagnostic=()=>{}}={}) {
+export function roleToolDenied(role,toolName,{family,agent,settings={},onDiagnostic=()=>{}}={}) {
   if(!role)return null
   const name=String(toolName||'')
   if(reservedTool(name))return null // transport only; terminal calls retain the guard.
@@ -59,7 +59,8 @@ export function roleToolDenied(role,toolName,{family,settings={},onDiagnostic=()
   // Legacy explicit user allow-lists remain authoritative. New defaults and UI
   // use blacklists only; no absent third-party name is denied automatically.
   if(Array.isArray(filter.allow)&&!filter.allow.includes(name))return `role "${role.id}" only allows: ${filter.allow.join(', ')}`
-  const attribution=mcpAttribution(name,family,[...(role.mcp?.allow||[]),...(role.mcp?.deny||[])])
+  const attribution=mcpAttribution(name,family,[...(role.mcp?.allow||[]),...(role.mcp?.deny||[])],agent)
+  if(attribution.failed&&(Array.isArray(role.mcp?.allow)||role.mcp?.deny?.length))return `role "${role.id}" cannot verify MCP tool ownership for ${name}`
   for(const diagnostic of attribution.diagnostics||[])onDiagnostic({...diagnostic,tool:name})
   const candidates=[...new Set([attribution.server,...(attribution.candidates||[]).map(candidate=>candidate.server)].filter(Boolean))]
   for(const server of candidates) { const reason=serverDenied(role,server);if(reason)return reason }

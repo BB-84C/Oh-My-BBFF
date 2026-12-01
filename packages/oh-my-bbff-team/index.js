@@ -121,10 +121,17 @@ export function apply(ctx, config = {}) {
   function peekPermissionCatalog() {
     const family=get(FAMILY_SERVICE),provider=family?.contract===1?family.catalog:null
     if(!provider?.snapshot)return {snapshot:null,part:{status:'unavailable',reason:'The family catalog capability is unavailable; valid manually entered names remain user settings',durationMs:0}}
-    if(permissionRead.provider!==provider){permissionRead.provider=provider;permissionRead.at=null}
+    if(permissionRead.provider!==provider)Object.assign(permissionRead,{provider,value:null,flight:null,at:null,error:''})
     if(!permissionRead.flight && (!permissionRead.at || Date.now()-permissionRead.at>=getTeamSettings().cardRefreshMs)) {
       const started=performance.now()
-      permissionRead.flight=new Promise(resolve=>setImmediate(resolve)).then(()=>{const snapshot=provider.snapshot();if(!snapshot||!Array.isArray(snapshot.entries))throw new Error('Invalid family catalog snapshot');permissionRead.value=snapshot;permissionRead.error='';permissionRead.at=Date.now()}).catch(error=>{permissionRead.error=String(error?.message||error);permissionRead.at=Date.now()}).finally(()=>{permissionRead.durationMs=performance.now()-started;permissionRead.flight=null})
+      const current=()=>permissionRead.flight===flight
+       const flight=new Promise(resolve=>setImmediate(resolve)).then(async()=>{
+         if(!current())return
+         const snapshot=typeof provider.readDefault==='function'?await provider.readDefault():provider.snapshot()
+         if(!snapshot||!Array.isArray(snapshot.entries))throw new Error('Invalid family catalog snapshot')
+         if(current()){permissionRead.value=snapshot;permissionRead.error='';permissionRead.at=Date.now()}
+       }).catch(error=>{if(current()){permissionRead.error=String(error?.message||error);permissionRead.at=Date.now()}}).finally(()=>{if(current()){permissionRead.durationMs=performance.now()-started;permissionRead.flight=null}})
+       permissionRead.flight=flight
     }
     return {snapshot:permissionRead.value,part:{status:permissionRead.flight?(permissionRead.value?'stale':'pending'):permissionRead.error?'unavailable':'ready',pending:!!permissionRead.flight,reason:permissionRead.error||(permissionRead.flight?'Family catalog is loading in one background flight':'Cached Root-owned picker catalog'),durationMs:permissionRead.durationMs,asOf:permissionRead.at?new Date(permissionRead.at).toISOString():null}}
   }

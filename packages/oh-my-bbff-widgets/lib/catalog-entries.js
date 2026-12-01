@@ -23,6 +23,7 @@ export function buildCatalogEntries({facts=[],modules=[],attributeTool,packageVe
     const row=ensure(fact.kind,fact.name)
     if(fact.description)row.description=String(fact.description).slice(0,EXPOSURE_TEXT_MAX_LENGTH)
     row.present||=fact.present!==false
+    row.stale||=fact.stale===true
     row.seenThisRun=true
     row.sources.push(...(fact.sources||[]))
     if(fact.kind==='tool')row.sessionLocal||=fact.sessionLocal===true

@@ -9,18 +9,19 @@ const cwd=path.resolve('one-project'), unrelated=path.resolve('not-requested')
 const names=['mcp__srv__list','mcp__srv__nested__read']
 const definitions=Object.fromEntries(names.map(name=>[name,{name,description:name}]))
 function fixture(){
+ const state={manager:['srv','srv__nested'],direct:[],walks:0}
  const calls=[],standing={},retained={},agentKey={},other={}
  const tools={schemas(key){calls.push(['schemas',key]);return key===undefined?[]:Object.values(definitions)},get(name){return definitions[name]}}
  const localOnly={name:'local_tool',description:'only on requested agent'}
  const own={...tools,schemas(key){return key===agentKey?[...tools.schemas(key),localOnly]:tools.schemas(key)},get(name,key){return name==='local_tool'&&key===agentKey?localOnly:tools.get(name)}}
- const services={tools,systemPrompt:{async assemble({scope}){calls.push(['prompt',scope]);return {sections:[]}}},skills:{async snapshot({scope,cwd}){calls.push(['skills',scope,cwd]);return {complete:true,skills:[{name:'working-skill',provider:'real',source:'bundled',invocation:{modelInvocable:true}},{name:'masked',provider:'widget-mask'}]}}},mcpManager:{list:()=>['srv','srv__nested'].map(name=>({name,configured:true}))}}
+ const services={tools,systemPrompt:{async assemble({scope}){calls.push(['prompt',scope]);return {sections:[]}}},skills:{async snapshot({scope,cwd}){calls.push(['skills',scope,cwd]);return {complete:true,skills:[{name:'working-skill',provider:'real',source:'bundled',invocation:{modelInvocable:true}},{name:'masked',provider:'widget-mask'}]}}},mcpManager:{list:()=>state.manager.map(name=>({name,configured:true}))}}
  const get=name=>services[name]
  const agent={id:'requested',ctx:{get:name=>name==='tools'?own:get(name),key:agentKey},session:{header:{id:'requested',cwd,agentPreset:'work'}}}
  const alien={id:'unrelated',ctx:{get,key:other},session:{header:{id:'unrelated',cwd:unrelated,agentPreset:'alien'}}}
  const agentPresets={defaultId:'work',async list(){calls.push(['list-presets']);return [{id:'work'},{id:'alien'}]},async acquireScope(id){calls.push(['lease',id]);return {key:standing,[Symbol.asyncDispose](){calls.push(['release',id])}}},inspectCompositions(ctx){return [{id:ctx.key===other?'alien':'work'}]},serviceFor(_,name){return get(name)}}
- const ctx={get(name){if(name==='agents')return {list(){calls.push(['list-agents']);return [agent,alien]}};if(name==='agentPresets')return agentPresets;if(name==='workspaceRegistry')return {list(){calls.push(['list-workspaces']);return []}};return get(name)}}
+ const ctx={registry:{values(){state.walks++;return state.direct}},get(name){if(name==='agents')return {list(){calls.push(['list-agents']);return [agent,alien]}};if(name==='agentPresets')return agentPresets;if(name==='workspaceRegistry')return {list(){calls.push(['list-workspaces']);return []}};return get(name)}}
  const scopeAPI={scopeOf:ctx=>ctx.key,scopeParentOf:key=>key===agentKey||key===other?retained:undefined,createScope(ctx,{},{parent}){return {ctx:{get,key:parent},dispose(){calls.push(['dispose-child'])}}}}
- return {ctx,agent,retained,standing,calls,discover:createNativeCatalogDiscovery(ctx,{scopeAPI,getModules:()=>[{skillMaskProviders:['widget-mask']}],readEvidence:()=>({configured:{value:[],diagnostics:[],complete:true},diagnostics:[]})})}
+ return {ctx,agent,retained,standing,calls,state,discover:createNativeCatalogDiscovery(ctx,{scopeAPI,getModules:()=>[{skillMaskProviders:['widget-mask']}],readEvidence:()=>({configured:{value:[],diagnostics:[],complete:true},diagnostics:[]})})}
 }
 
 test('live exposure reads only its retained generation and workspace, never scans other presets or sessions',async()=>{
@@ -63,4 +64,54 @@ test('cache invalidation does no discovery until a real consumer reads it',async
  assert.equal(roleToolDenied({id:'fixture',mcp:{deny:['srv__nested']}},names[0],{family:{catalog:catalog.catalog}}),null)
  assert.match(roleToolDenied({id:'fixture',mcp:{deny:['srv__nested']}},names[1],{family:{catalog:catalog.catalog}}),/denies MCP server srv__nested/)
  assert.equal(calls.filter(([kind])=>kind==='skills').length,1,'evaluating MCP guards needs no skill/preset scan')
+})
+
+test('Team rejects nested direct MCP from the checked retained composition before any UI read',async t=>{
+ const {state,discover,agent,retained,calls}=fixture()
+ state.manager=['srv']
+ const direct=(scope,serverName)=>({state:2,ctx:{key:scope},effectiveConfig:{serverName},getEffects:()=>[{label:'mcp-client.serverName'}]})
+ state.direct=[{name:'mcp-client',fibers:[direct(retained,'srv__nested'),direct({},'srv__nested__read')]}]
+ const {catalog,dispose}=createCatalogProvider({readDiscovery:discover});t.after(dispose)
+ const allowedOnly={id:'fixture',mcp:{allow:['srv']}}
+ assert.match(roleToolDenied(allowedOnly,names[1],{family:{catalog},agent}),/only allows MCP servers/)
+ assert.equal(roleToolDenied(allowedOnly,names[0],{family:{catalog},agent}),null)
+ assert.equal(roleToolDenied(allowedOnly,names[1],{family:{catalog}}),null,'the unrelated host-only view cannot be substituted for this agent')
+ assert.deepEqual(calls,[],'guard must not mount, assemble or wait for a card')
+})
+
+test('an open panel polling unchanged exposure never rebuilds after elapsed time',async t=>{
+ const {discover,agent,calls,state}=fixture()
+ let now=0
+ const catalog=createCatalogProvider({readDiscovery:discover,now:()=>now});t.after(catalog.dispose)
+ const first=await catalog.sessionView({agent,cwd})
+ const observed={walks:state.walks,calls:calls.slice()}
+ for(let i=1;i<=30;i++){now=i*1000;assert.equal(await catalog.sessionView({agent,cwd}),first)}
+ assert.deepEqual({walks:state.walks,calls},observed)
+ catalog.invalidate();assert.notEqual(await catalog.sessionView({agent,cwd}),first)
+ assert.equal(calls.filter(([kind])=>kind==='skills').length,2)
+})
+
+test('enforcement snapshot is side-effect-free and the first picker read awaits actual rows',async t=>{
+ let reads=0, resolve
+ const raw=new Promise(r=>{resolve=r})
+ const result={mode:'preset',facts:[{kind:'tool',name:'native_tool'}],diagnostics:[],complete:true,visibleNames:['native_tool'],globalNames:[],mcpComplete:true}
+ const catalog=createCatalogProvider({readDiscovery:()=>{reads++;return raw}});t.after(()=>{resolve(result);return catalog.dispose()})
+ catalog.catalog.snapshot();await new Promise(r=>setImmediate(r));assert.equal(reads,0)
+ const picked=catalog.catalog.readDefault();assert.equal(reads,1)
+ resolve(result)
+ assert.ok((await picked).entries.some(row=>row.name==='native_tool'&&row.present))
+ assert.equal((await catalog.catalog.readDefault()).entries.length,1);assert.equal(reads,1)
+})
+
+test('partial skills retain only same-generation and same-cwd facts; complete empty clears them',async t=>{
+ let generation={},skillsComplete=true,names=['working-skill']
+ const catalog=createCatalogProvider({readDiscovery:async()=>({generation,skillsComplete,mode:'preset',facts:names.map(name=>({kind:'skill',name})),diagnostics:skillsComplete?[]:[{code:'skills-partial'}],complete:skillsComplete,visibleNames:[],globalNames:[],mcpComplete:true})});t.after(catalog.dispose)
+ const read=async(dir=cwd)=>(await catalog.sessionView({cwd:dir,presetId:'work'})).skills.map(row=>[row.name,row.stale])
+ assert.deepEqual(await read(),[['working-skill',false]])
+ skillsComplete=false;names=[];catalog.invalidate()
+ assert.deepEqual(await read(),[['working-skill',true]])
+ assert.deepEqual(await read(unrelated),[])
+ generation={};catalog.invalidate();assert.deepEqual(await read(),[])
+ skillsComplete=true;names=['working-skill'];catalog.invalidate();assert.deepEqual(await read(),[['working-skill',false]])
+ names=[];catalog.invalidate();assert.deepEqual(await read(),[])
 })

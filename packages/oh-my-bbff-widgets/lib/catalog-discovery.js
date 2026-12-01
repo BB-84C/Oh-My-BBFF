@@ -7,10 +7,30 @@ const schemas=(tools,key)=>{const rows=tools?.schemas?.(key);if(!Array.isArray(r
 const listManager=manager=>{const rows=manager?.list();if(rows!==undefined&&!Array.isArray(rows))throw Error('Malformed MCP manager list');return rows||[]}
 
 export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],readEvidence=readCatalogEvidence}={}){
-  function hostServers(agent){try{return listManager(get(agent?.ctx||ctx,'mcpManager')).map(row=>row.name)}catch{return []}}
+  function currentServers(agent,scope){
+    const key=agent&&(scopeAPI.scopeOf(agent.ctx)||agent),parent=agent?scopeAPI.scopeParentOf(key):scope
+    const visibleScopes=new Set([undefined,parent,...(key?[key]:[])])
+    const names=[]
+    for(const manager of new Set([get(ctx,'mcpManager'),get(agent?.ctx,'mcpManager')])){
+      try{for(const row of listManager(manager))names.push(row.name)}catch{}
+    }
+    // The native client reserves its serverName on the actual registering fiber,
+    // including direct mounts that never appear in mcpManager.list(). Filter its
+    // own runtime and actual scope chain before reading the live reservation.
+    for(const runtime of ctx.registry?.values?.()||[]){
+      if(runtime.name!=='mcp-client')continue
+      for(const fiber of runtime.fibers){
+        if(!visibleScopes.has(scopeAPI.scopeOf(fiber.ctx)))continue
+        if(!fiber.getEffects().some(effect=>effect.label==='mcp-client.serverName'))continue
+        const server=fiber.effectiveConfig?.serverName
+        if(typeof server==='string')names.push(server)
+      }
+    }
+    return [...new Set(names)]
+  }
   const discover=async function({agent,presetId,cwd,signal}={}){
     const presets=get(ctx,'agentPresets'),facts=[],diagnostics=[]
-    let scope,lease,child,reference=agent,mode=agent?'live':'preset',mcpComplete=true,visibleNames=[],globalNames=[]
+    let scope,lease,child,reference=agent,mode=agent?'live':'preset',mcpComplete=true,skillsComplete=false,visibleNames=[],globalNames=[]
     const issue=(code,reason)=>diagnostics.push(diagnostic(code,reason))
     try{
       signal?.throwIfAborted()
@@ -60,15 +80,18 @@ export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],rea
         if(!Array.isArray(observed?.skills))throw Error('Skills unavailable')
         const maskProviders=new Set(getModules().filter(row=>row.compatible!==false).flatMap(row=>row.skillMaskProviders||[]))
         for(const row of observed.skills)if(!maskProviders.has(row.provider))facts.push({kind:'skill',name:row.name,description:row.description,skillSource:row.source,skillProvider:row.provider,sources:[source],modelInvocable:row.invocation?.modelInvocable!==false,userInvocable:row.invocation?.userInvocable!==false})
-        if(observed.complete!==true)issue('project-skills-incomplete','The current skill provider returned partial discovery.')
+        skillsComplete=observed.complete===true
+        if(!skillsComplete)issue('project-skills-incomplete','The current skill provider returned partial discovery.')
       }catch{issue('project-skills-error','The current skill view could not be read.')}
       signal?.throwIfAborted()
       const complete=mode!=='error'&&!diagnostics.length
       const evidence=readEvidence(ctx,getModules(),scopeAPI.scopeOf,scope,agent&&(scopeAPI.scopeOf(agent.ctx)||agent))
       diagnostics.push(...(evidence.diagnostics||[]))
-      return {facts,visibleNames,globalNames,mode,mcpComplete,complete,diagnostics,packageVersions:evidence.packageVersions,nativeResidueProven:evidence.nativeResidueProven}
+      const generation=mode==='error'?undefined:scope||ctx
+      return {generation,skillsComplete,facts,visibleNames,globalNames,mode,mcpComplete,complete,diagnostics,packageVersions:evidence.packageVersions,nativeResidueProven:evidence.nativeResidueProven,servers:currentServers(agent,scope)}
     }finally{try{await child?.dispose()}finally{await lease?.[Symbol.asyncDispose]?.()}}
   }
-  discover.hostServers=hostServers
+  discover.currentServers=currentServers
+  discover.liveGeneration=agent=>scopeAPI.scopeParentOf(scopeAPI.scopeOf(agent.ctx)||agent)||ctx
   return discover
 }
