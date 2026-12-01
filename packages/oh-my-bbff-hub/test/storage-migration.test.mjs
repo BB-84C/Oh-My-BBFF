@@ -6,7 +6,8 @@ import {promisify} from 'node:util';
 import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat,readdir} from 'node:fs/promises';
 import {basename,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/cutover-retry/',import.meta.url));
+import {zstdCompressSync} from 'node:zlib';
+const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/legacy-session-cutover/',import.meta.url));
 const load=async name=>import(name).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(name,import.meta.url).href)return {};throw e;});
 const svc=await load('../lib/migrate-storages.mjs');
 const ownership=await load('../../oh-my-bbff-sdk/storage-ownership.js');
@@ -30,6 +31,56 @@ function source(f){const resident=target('resident-task','session-resident'), or
   }};
 }
 const fspec=async(root, files)=>{for(const [p,b] of Object.entries(files)){const whole=join(root,...p.split('/'));await mkdir(join(whole,'..'),{recursive:true});await writeFile(whole,b);}};
+
+async function mixedNativeInventory(){
+  const f=await fixture(), s=source(f), {readStorages}=await import('../lib/storage-domains.mjs');
+  const metadata=(id,cwd,extra={})=>Buffer.from(JSON.stringify({type:'session',version:4,id,cwd,...extra})+'\n');
+  const unknown={
+    'ordinary/session-legacy/session.jsonl.zstd':zstdCompressSync(codec({type:'session',version:3,id:'session-legacy',cwd:s.owners.dreamingCwd})),
+    'ordinary/session-corrupt/session.v4.jsonl.zstd':Buffer.from('broken zstd'),
+    'ordinary/session-missing-header/session.v4.jsonl':Buffer.from('{"type":"turn/start"}\n'),
+  };
+  await fspec(join(f.home,'sessions'),{...unknown,
+    'dreaming/session-resident/session.v4.jsonl.zstd':zstdCompressSync(metadata('session-resident',s.owners.dreamingCwd,{agentPreset:'oh-my-bbff-memory-dreaming'})),
+    'ordinary/session-web/session.v4.jsonl':metadata('session-web',s.owners.sessionCwds['session-web']),
+  });
+  await fspec(join(f.home,'memory','.dreaming'),{'state.json':codec({version:1,residentSessionId:'session-resident',scheduleTaskId:'resident-task'})});
+  const orphan='.10c47176-d91f-4285-81e0-c92516c3f9eb.tmp', ignored={
+    [orphan]:Buffer.from('root orphan'),['session_projcache/'+orphan]:Buffer.from('cache orphan'),
+    ['session_projcache/sessions/'+orphan]:Buffer.from('session cache orphan'),'session_projcache.json':Buffer.from('old projection unit'),
+  };
+  const files={...s.files,'workspace.json':word({web:{path:s.owners.sessionCwds['session-web'],sessionIds:['session-web']},dream:{path:s.owners.dreamingCwd,sessionIds:['session-resident']}},['web','dream'],{pinnedSessionIds:['session-legacy','session-corrupt','session-missing-header']})};
+  await fspec(f.legacy,{...files,...ignored});
+  return {f,s,unknown,ignored,files,readStorages};
+}
+
+test('legacy Session and unreadable headers do not block unscheduled sessions or copy atomic orphans',async()=>{
+  const {f,s,unknown,ignored,files,readStorages}=await mixedNativeInventory();
+  const {readCutoverOwnership}=await import('../lib/cutover-native.mjs');
+  const own=await readCutoverOwnership(f.home,s.owners,[readStorages(files)]);
+  assert.deepEqual(own.sessionCwds,s.owners.sessionCwds);
+  const config={home:f.home,ownership:own,inspectOffline:()=>[]};
+  const plan=await svc.planMigration(config);await svc.applyMigration(config,plan.id);
+  assert.deepEqual(decode(await readFile(join(f.base,'workspace.json'))).global.pinnedSessionIds,['session-legacy','session-corrupt','session-missing-header']);
+  for(const [path,bytes] of Object.entries(ignored)){
+    assert.deepEqual(await readFile(join(f.frozen,path)),bytes);
+    for(const profile of ['base','re','aip','bbff-dreaming'])await assert.rejects(lstat(join(f.home,'profiles',profile,'storages',path)),{code:'ENOENT'});
+  }
+  for(const [path,bytes] of Object.entries(unknown))assert.deepEqual(await readFile(join(f.home,'sessions',path)),bytes);
+});
+
+test('legacy Session target, corrupt pending destination, and missing target header are named refusals',async()=>{
+  const {f,s,files,readStorages}=await mixedNativeInventory();
+  const {readCutoverOwnership}=await import('../lib/cutover-native.mjs');
+  for(const [id,task] of [
+    ['session-legacy',target('blocked','session-legacy')],
+    ['session-corrupt',{...target('blocked','session-corrupt'),target:{kind:'new',create:{}}}],
+    ['session-missing-header',{...target('blocked','session-missing-header'),target:undefined,sessionId:'session-missing-header'}],
+  ]){
+    const docs=[readStorages({...files,'schedule.json':sched({'resident-task':s.resident,blocked:task})})];
+    await assert.rejects(readCutoverOwnership(f.home,s.owners,docs),new RegExp('Schedule task blocked.*'+id));
+  }
+});
 
 test('maps N-way by membership, path segments, and trusted scheduling facts, copying every cache',async()=>{
   const f=await fixture(), s=source(f), lab=join(f.home,'lab'), analysis=join(f.home,'analysis'), lookalike=lab+'-tools';

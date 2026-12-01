@@ -72,6 +72,7 @@ async function normalize(config){
   return {...p,direction,ownership,roots,names,memory:memory&&{tarball:resolve(memory.tarball),sha256:memory.sha256,patchSha256:{interactive:memory.patchSha256.interactive,dreaming:memory.patchSha256.dreaming}},
     profileStateId:config.profileStateId??null,activationId:config.activationId,offline:()=>requireOffline(config.inspectOffline,p.home),renameDirectory:config.renameDirectory??rename,willWrite};
 }
+const nativeAtomicOrphan=/^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/i;
 export async function snapshotStorages(paths,root){
   await vetPartitionPath(paths.home,root,{required:true});
   const files=Object.create(null);let count=0,total=0;
@@ -83,6 +84,9 @@ export async function snapshotStorages(paths,root){
         if(!['session_projcache','session_projcache/sessions'].includes(rel))throw Error(`Unknown native storage directory: ${rel}`);
         await walk(path,rel+'/');
       }else if(state.isFile()&&state.nlink===1){
+        // Neither failed atomic writes nor the pre-per-session projection unit are
+        // authoritative. The source directory rename keeps their bytes in escrow.
+        if(rel==='session_projcache.json'||nativeAtomicOrphan.test(name))continue;
         if(++count>20000||state.size>32*1024*1024||(total+=state.size)>256*1024*1024)throw Error('Native storage exceeds migration size limit');
         if(rel!==WORKSPACE_FILE&&rel!==SCHEDULE_FILE&&!/^session_projcache\/sessions\/[a-zA-Z0-9][\w-]{0,180}\.json$/.test(rel))throw Error(`Unknown native storage input: ${rel}`);
         files[rel]=await readFile(path);

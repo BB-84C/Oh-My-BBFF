@@ -60,7 +60,7 @@ export async function inspectCutover({home,port,snapshot,adapter,hubIdentity}){
 const SESSION=/^(?:session|worker|agent)-[a-zA-Z0-9_-]{1,172}$/;
 const headerLimit=64*1024;
 async function directIds(home,ids){
-  const root=join(home,'sessions'), headers=Object.create(null), decoder=new TextDecoder('utf-8',{fatal:true});
+  const root=join(home,'sessions'), headers=Object.create(null), seen=new Set(), unreadable=new Set(), decoder=new TextDecoder('utf-8',{fatal:true});
   await vetPartitionPath(home,root,{required:true});
   for(const bucket of await readdir(root,{withFileTypes:true})){
     if(bucket.isSymbolicLink())throw Error('Session catalog contains a link');
@@ -68,26 +68,30 @@ async function directIds(home,ids){
     const dir=await vetPartitionPath(home,join(root,bucket.name),{required:true});
     for(const session of await readdir(dir,{withFileTypes:true})){
       if(!ids.has(session.name))continue;
-      if(!session.isDirectory()||session.isSymbolicLink()||headers[session.name])throw Error('Ambiguous native Session custody');
+      if(!session.isDirectory()||session.isSymbolicLink()||seen.has(session.name))throw Error('Ambiguous native Session custody');
+      seen.add(session.name);
       const p=await vetPartitionPath(home,join(dir,session.name),{required:true});
-      // Only persisted current-format log headers, not decoded messages or
-      // migrated/guessed projections. Old ambiguous formats fail closed.
-      const names=(await readdir(p)).filter(x=>/^session\.v\d+\.jsonl(?:\.zstd)?$/.test(x));
-      if(names.length!==1||!/^session\.v4\.jsonl(?:\.zstd)?$/.test(names[0]))throw Error(`Unsupported native Session log for ${session.name}`);
+      // Only current-format headers supply evidence. Never migrate or inspect
+      // the body of an older session to infer ownership for cutover.
+      const names=(await readdir(p)).filter(x=>/^session\.v4\.jsonl(?:\.zstd)?$/.test(x));
+      if(names.length>1)throw Error(`Ambiguous current native Session logs for ${session.name}`);
+      if(names.length===0){unreadable.add(session.name);continue;}
       const log=await vetPartitionPath(home,join(p,names[0]),{required:true,file:true}), fd=await open(log,'r');
       let data;
       try{const buffer=Buffer.alloc(headerLimit),{bytesRead}=await fd.read(buffer,0,buffer.length,0);data=buffer.subarray(0,bytesRead);}finally{await fd.close();}
-      if(names[0].endsWith('.zstd')){
-        if(typeof zlib.zstdDecompressSync!=='function')throw fail('RESIDENT_UNVERIFIED','The Node runtime that runs Hub cannot read native Zstandard session logs.');
-        data=zlib.zstdDecompressSync(data,{finishFlush:zlib.constants.ZSTD_e_flush,maxOutputLength:4*1024*1024});
-      }
-      const line=data.indexOf(10); if(line<1||line>headerLimit)throw Error('Invalid native Session header');
-      const h=JSON.parse(decoder.decode(data.subarray(0,line)));
-      if(h.type!=='session'&&h.type!=='header'||h.version!==4||h.id!==session.name||h.cwd!==undefined&&!isAbsolute(h.cwd))throw Error('Native Session header identity/cwd mismatch');
-      headers[session.name]={cwd:h.cwd??null,preset:h.agentPreset??null};
+      const compressed=names[0].endsWith('.zstd');
+      if(compressed&&typeof zlib.zstdDecompressSync!=='function')throw fail('RESIDENT_UNVERIFIED','The Node runtime that runs Hub cannot read native Zstandard session logs.');
+      try{
+        if(compressed)data=zlib.zstdDecompressSync(data,{finishFlush:zlib.constants.ZSTD_e_flush,maxOutputLength:4*1024*1024});
+        const line=data.indexOf(10);
+        if(line<1||line>headerLimit)throw Error('Invalid native Session header');
+        const h=JSON.parse(decoder.decode(data.subarray(0,line)));
+        if(!h||h.type!=='session'&&h.type!=='header'||h.version!==4||h.id!==session.name||h.cwd!==undefined&&(typeof h.cwd!=='string'||!isAbsolute(h.cwd)))throw Error('Native Session header identity/cwd mismatch');
+        headers[session.name]={cwd:h.cwd??null,preset:h.agentPreset??null};
+      }catch{unreadable.add(session.name);}
     }
   }
-  return headers;
+  return {headers,unreadable};
 }
 async function legacyResident(home){
   const root=partitionPaths(home), state=await loadPartitionRecord(root,join(home,'memory','.dreaming','state.json'),{required:true});
@@ -96,13 +100,17 @@ async function legacyResident(home){
   if(state.activeRun)throw fail('RESIDENT_ACTIVE','Dreaming still has an active run; let it finish before preparation.');
   return {resident,task,previous};
 }
-async function ownership(home,input,docs){
+export async function readCutoverOwnership(home,input,docs){
   const {resident,task,previous}=await legacyResident(home);
-  const ids=new Set([resident,...previous]);
+  const ids=new Set([resident,...previous]), destinations=[];
   for(const {ws,ts,pins,archives} of docs){
-    for(const id of [...pins,...archives,...Object.values(ws).flatMap(r=>r.sessionIds),...Object.values(ts).flatMap(r=>[r.target?.sessionId,r.sessionId,r.pendingDelivery?.targetSessionId])])if(typeof id==='string')ids.add(id);
+    for(const id of [...pins,...archives,...Object.values(ws).flatMap(r=>r.sessionIds)])ids.add(id);
+    for(const [taskId,row] of Object.entries(ts))for(const id of [row.target?row.target.sessionId:row.sessionId,row.pendingDelivery?.targetSessionId])if(typeof id==='string'){
+      ids.add(id);destinations.push({taskId,id});
+    }
   }
-  const headers=await directIds(home,ids), actual=headers[resident];
+  const {headers,unreadable}=await directIds(home,ids), actual=headers[resident];
+  for(const {taskId,id} of destinations)if(unreadable.has(id))throw fail('SCHEDULE_SESSION_UNREADABLE',`Schedule task ${taskId} targets unreadable native Session ${id}.`);
   if(!actual?.cwd||pathKey(actual.cwd)!==pathKey(join(home,'dreaming'))||actual.preset!=='oh-my-bbff-memory-dreaming')throw Error('The private Resident preset and cwd could not be proved from its native header.');
   return {workProfiles:input.workProfiles,defaultProfile:input.defaultProfile,workspaceRules:input.workspaceRules,dreamingCwd:actual.cwd,residentSessionId:resident,residentTaskId:task,residentPresetId:actual.preset,previousResidentSessionIds:previous,sessionCwds:Object.fromEntries(Object.entries(headers).map(([id,h])=>[id,h.cwd]))};
 }
@@ -207,7 +215,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     if(config.profile!=='web'||!!config.tailscale!==(input.hubHttpsPort!==null))throw Error('Cutover requires the registered legacy Web and matching Tailscale policy.');
     let resident=null;
     if(direction==='apply'){
-      const saved=await legacyResident(home), h=(await directIds(home,new Set([saved.resident])))[saved.resident];
+      const saved=await legacyResident(home), h=(await directIds(home,new Set([saved.resident]))).headers[saved.resident];
       if(h?.preset!=='oh-my-bbff-memory-dreaming'||!h.cwd||pathKey(h.cwd)!==pathKey(join(home,'dreaming')))throw fail('RESIDENT_UNVERIFIED','Cannot prove private Resident preset and workspace from the native log.');
       const schedule=await loadPartitionRecord(paths,join(paths.legacy,'schedule.json'),{required:true}), task=schedule?.tables?.tasks?.[saved.task];
       if(schedule?.unit?.name!=='schedule'||task?.record?.id!==saved.task||(task.target?.sessionId??task.sessionId)!==saved.resident)throw fail('RESIDENT_UNVERIFIED','The active legacy native schedule does not match the saved Resident.');
@@ -278,7 +286,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const custodyRollback=direction==='rollback'?await timeCutover('exact.rollback.profile-state',()=>planProfileStateRollback(relocation,custody.id)):null;
     const roots=direction==='apply'?{legacy:paths.legacy}:Object.fromEntries([...input.workProfiles,DREAMING_PROFILE].map(p=>[p,join(home,'profiles',p,'storages')]));
     const stores=Object.fromEntries(await Promise.all(Object.entries(roots).map(async ([name,path])=>[name,await snapshotStorages(paths,path)])));
-    const docs=Object.values(stores).map(readStorages), own=await ownership(home,input,docs);
+    const docs=Object.values(stores).map(readStorages), own=await readCutoverOwnership(home,input,docs);
     const activationId=direction==='apply'?undefined:record.prior.topology.activationId;
     const migration=await timeCutover(`exact.${direction}.storage`,()=>planMigration({home,ownership:own,memory:input.memory,profileStateId:custody.id,inspectOffline,direction:direction==='apply'?'split':'merge',activationId}));
     const custodySeal=direction==='apply'?{targetBefore:custody.targetBefore,targetAfter:custody.targetAfter,uiRows:custody.uiRows}:null;
