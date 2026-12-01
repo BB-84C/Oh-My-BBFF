@@ -5,6 +5,7 @@
 - Hub-managed work profiles can use native per-instance archives to hide sessions belonging elsewhere. Archived foreign rows show their owning profile. The feature does not edit session logs or force-stop activity.
 - When the policy revision changes, sessions newly assigned to this profile are restored. This includes a session manually archived here before it moved away and moved back. Sessions with unchanged ownership are not automatically restored.
 - Standalone Widgets has no routing configuration and keeps its existing behavior. Hub rollout requires a later launch overlay to supply the opt-in routing field.
+- Archives protect the normal sidebar path and block foreign model steps. They are not an API access-control boundary. A direct API call can still attach the session and acquire its native writer lease before the step guard runs.
 
 ## 1.0.8 — profile-owned session views
 
