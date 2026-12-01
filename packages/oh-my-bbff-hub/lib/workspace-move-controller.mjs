@@ -23,6 +23,27 @@ async function bytes(home,file,limit=16*1024*1024){
 }
 async function save(home,file,content){await vetPartitionPath(home,file,{file:true});await writeFileAtomic(file,content);}
 
+export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,after}){
+  const root=join(paths.run,'workspace-moves');
+  if(await absent(root))return shape(before)===shape(after);
+  await vetPartitionPath(paths.home,root,{required:true});
+  const rows=[];
+  for(const id of await readdir(root))if(guid.test(id)){
+    const f=join(root,id,'receipt.json');if(await absent(f))continue;
+    const r=JSON.parse(await bytes(paths.home,f,256*1024));
+    if(r?.id!==id||r.version!==1||r.homeId!==homeId)throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED');
+    if(r.activationId!==activationId)continue;
+    if(r.phase!=='committed'||!Number.isSafeInteger(r.finishedRevision)||r.rulesAfter!==shape(r.workspaceRules))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED');
+    rows.push(r);
+  }
+  let current=shape(before), last=-1;
+  for(const row of rows.sort((a,b)=>a.finishedRevision-b.finishedRevision)){
+    if(row.rulesBefore!==current||row.finishedRevision<=last)return false;
+    current=row.rulesAfter;last=row.finishedRevision;
+  }
+  return current===shape(after);
+}
+
 /** One confirmed move, one preserved receipt. Interrupted writes are held
  * for the recovery manual, never replayed automatically. */
 export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verifyOffline,start,readSessionCwds,busy=()=>false,writeNative=save,now=Date.now}){

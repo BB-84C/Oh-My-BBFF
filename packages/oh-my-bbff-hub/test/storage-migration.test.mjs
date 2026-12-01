@@ -222,18 +222,29 @@ test('partial rollback scratch is archived and rebuilt on exact retry without ov
   assert.equal(parked.length,1);assert.deepEqual(await readFile(join(f.home,parked[0],'schedule.json')),partial);
 });
 
-test('rollback escrows proven stock header bootstrap but refuses owner decisions in stock',async()=>{
+test('Undo merges independent escape writes and preserves the complete stock preimage',async()=>{
   const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
   const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]}, p=await svc.planMigration(cfg);await svc.applyMigration(cfg,p.id);
   const cwd=s.owners.sessionCwds['session-web'],stamp='2026-11-30T03:05:00Z', stockRow={path:cwd,title:basename(cwd),sessionIds:['session-web'],createdAt:stamp,updatedAt:stamp};
-  const stock=word({boot:stockRow},['boot']);
-  await fspec(f.legacy,{'workspace.json':word({boot:{...stockRow,title:'User-owned stock title'}},['boot']),'schedule.json':sched({})});
-  const rollback={...cfg,direction:'merge',activationId:p.id};
-  await assert.rejects(svc.planMigration(rollback),/stock escape has user workspace state/i);
-  await writeFile(join(f.legacy,'workspace.json'),stock);
+  const newCwd=join(f.home,'new-stock-workspace'), newId='session-stock';
+  const stockTask=target('stock-task',newId);delete stockTask.pendingDelivery;
+  const stock=word({boot:stockRow,created:{...stockRow,path:newCwd,title:'New stock workspace',sessionIds:[newId]}},['boot','created']);
+  await fspec(f.legacy,{'workspace.json':stock,'schedule.json':sched({'stock-task':stockTask})});
+  const rollback={...cfg,ownership:{...s.owners,sessionCwds:{...s.owners.sessionCwds,[newId]:newCwd}},direction:'merge',activationId:p.id};
   const approved=await svc.planMigration(rollback);await svc.applyMigration(rollback,approved.id);
   assert.deepEqual(await readFile(join(f.home,'storages.bbff-escape-before-rollback','workspace.json')),stock);
-  assert.equal(decode(await readFile(join(f.legacy,'workspace.json'))).tables.workspaces.boot,undefined);
+  const merged=decode(await readFile(join(f.legacy,'workspace.json')));
+  assert.equal(merged.tables.workspaces.boot,undefined);assert.deepEqual(merged.tables.workspaces.created.sessionIds,[newId]);
+  assert.deepEqual(decode(await readFile(join(f.legacy,'schedule.json'))).tables.tasks['stock-task'],stockTask);
+});
+test('Undo refuses a competing escape schedule ID before writes',async()=>{
+  const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);
+  const cfg={home:f.home,ownership:s.owners,inspectOffline:()=>[]}, p=await svc.planMigration(cfg);await svc.applyMigration(cfg,p.id);
+  const current=sched({'web-task':target('web-task','session-web')});
+  await fspec(f.legacy,{'schedule.json':current});
+  const rollback={...cfg,direction:'merge',activationId:p.id};
+  await assert.rejects(svc.planMigration(rollback),/Schedule web-task is also present/i);
+  assert.deepEqual(await readFile(join(f.legacy,'schedule.json')),current);
 });
 test('refuses alias, an active process, pre-existing target, unknown domain and mutated approval',async()=>{
   const f=await fixture(),s=source(f);await fspec(f.legacy,s.files);

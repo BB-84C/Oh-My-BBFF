@@ -1,4 +1,6 @@
+import {readUndoMerge} from './migrate-storages.mjs';
 import {execFile} from 'node:child_process';
+import {readEscapeStorage} from './escape-undo-merge.mjs';
 import {promisify} from 'node:util';
 import {createReadStream} from 'node:fs';
 import {open,lstat,readFile,readdir,writeFile,realpath,unlink} from 'node:fs/promises';
@@ -293,12 +295,16 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const custodyRollback=direction==='rollback'?await timeCutover('exact.rollback.profile-state',()=>planProfileStateRollback(relocation,custody.id)):null;
     const roots=direction==='apply'?{legacy:paths.legacy}:Object.fromEntries([...input.workProfiles,DREAMING_PROFILE].map(p=>[p,join(home,'profiles',p,'storages')]));
     const stores=Object.fromEntries(await Promise.all(Object.entries(roots).map(async ([name,path])=>[name,await snapshotStorages(paths,path)])));
-    const docs=Object.values(stores).map(readStorages), own=await readCutoverOwnership(home,input,docs);
+    const docs=Object.values(stores).map(readStorages);
+    if(direction==='rollback'&&await maybe(paths.legacy))docs.push(readEscapeStorage(await snapshotStorages(paths,paths.legacy)));
+    const own=await readCutoverOwnership(home,direction==='rollback'?{...input,workspaceRules:record.prior.workspaceRules}:input,docs);
     const activationId=direction==='apply'?undefined:record.prior.topology.activationId;
-    const migration=await timeCutover(`exact.${direction}.storage`,()=>planMigration({home,ownership:own,memory:input.memory,profileStateId:custody.id,inspectOffline,direction:direction==='apply'?'split':'merge',activationId}));
+    const migrationInput={home,ownership:own,memory:input.memory,profileStateId:custody.id,inspectOffline,direction:direction==='apply'?'split':'merge',activationId};
+    const undo=direction==='rollback'?await timeCutover('exact.rollback.storage',()=>readUndoMerge(migrationInput)):null;
+    const migration=undo?.descriptor??await timeCutover('exact.apply.storage',()=>planMigration(migrationInput));
     const custodySeal=direction==='apply'?{targetBefore:custody.targetBefore,targetAfter:custody.targetAfter,uiRows:custody.uiRows}:null;
     const compositions=direction==='apply'?await timeCutover('exact.apply.composition',()=>dryRun(input,migration.id,migration.residentPreviousStatus,inspectOffline,custodySeal)):null;
-    const native=direction==='apply'?splitStorages(stores.legacy,own).partitions:stores;
+    const native=direction==='apply'?splitStorages(stores.legacy,own).partitions:{web:undo.files};
     const workspaces=[], schedule=[];
     for(const [name,files] of Object.entries(native)){
       const {ws,ts}=readStorages(files);

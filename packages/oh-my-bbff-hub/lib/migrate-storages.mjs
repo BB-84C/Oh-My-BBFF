@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {mergeEscapeUndo} from './escape-undo-merge.mjs';
 import {isAbsolute,relative,resolve,join,dirname,basename,sep} from 'node:path';
 import {lstat,mkdir,readFile,readdir,realpath,rename,open} from 'node:fs/promises';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
@@ -187,7 +188,13 @@ async function rollbackFacts(c,journal){
   const preimage=existing?.preimage??(journal.phase==='prepared'&&!await stat(c.frozen)?'already-live':'frozen');
   const {sessionCwds,residentSessionId,previousResidentSessionIds,...policy}=c.ownership;
   const {residentSessionId:prior,previousResidentSessionIds:retired,...saved}=activation.ownership;
-  if(!same(c.roots,activation.destinations)||!same(policy,saved)||residentSessionId!==prior&&(restoring||!previousResidentSessionIds.includes(prior)))throw Error('Rollback ownership differs from approved partition');
+  const {workspaceRules:currentRules,...rest}=policy, {workspaceRules:sealedRules,...restSaved}=saved;
+  if(!same(c.roots,activation.destinations)||!same(rest,restSaved)||residentSessionId!==prior&&(restoring||!previousResidentSessionIds.includes(prior)))throw Error('Rollback ownership differs from approved partition');
+  if(!restoring){
+    const state=await loadPartitionRecord(c,join(c.home,'hub','state.json'));
+    const {proveWorkspaceMoveChain}=await import('./workspace-move-controller.mjs');
+    if(!await proveWorkspaceMoveChain({home:c.home,run:join(c.home,'hub','run')},{homeId:state?.homeId,activationId:activation.id,before:sealedRules,after:currentRules}))throw Error('Workspace ownership differs from the approved reassignment receipts');
+  }else if(!same(currentRules,sealedRules))throw Error('Compensation cannot include workspace reassignments');
   if(preimage==='already-live'&&(!restoring||await stat(c.frozen)))throw Error('Prepared split has conflicting original roots');
   const original=await snapshotStorages(c,preimage==='already-live'?c.legacy:c.frozen);
   if(!same(storageApprovalHashes(original),authority(activation.legacyHashes)))throw Error('Original native store does not match approval');
@@ -203,7 +210,7 @@ async function rollbackFacts(c,journal){
   const armed=await commissioned(c,activation);
   const virgin=!armed&&Object.entries(inputs).every(([name,hashes])=>hashes===null||same(hashes,authority(activation.outputs[name])));
   if(restoring&&!virgin)throw Error('Partition data changed; preview reverse merge rather than restoring stale bytes');
-  const files=restoring?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
+  let files=restoring?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
   let escapeHashes=null;
   if(preimage!=='already-live'){
     if(existing){
@@ -211,7 +218,12 @@ async function rollbackFacts(c,journal){
       if(escapeHashes===null){
         if(await stat(c.legacy)||await stat(c.escapeBackup))throw Error('Unexpected stock root during interrupted rollback');
       }else await prove(c,await stat(c.escapeBackup)?c.escapeBackup:c.legacy,escapeHashes);
-    }else escapeHashes=await escapeSnapshot(c,[original,...Object.values(partitions)]);
+    }else if(restoring)escapeHashes=await escapeSnapshot(c,[original,...Object.values(partitions)]);
+    else if(await stat(c.legacy))escapeHashes=storageApprovalHashes(await snapshotStorages(c,c.legacy));
+    if(!restoring&&escapeHashes!==null){
+      const escape=await snapshotStorages(c,await stat(c.escapeBackup)?c.escapeBackup:c.legacy);
+      files=mergeEscapeUndo({work:files,escape,original,ownership:c.ownership});
+    }
   }
   return {descriptor:approve({version:2,direction:c.direction,activationId:activation.id,home:c.home,preimage,inputs,escapeHashes,legacy:c.legacy,output:storageApprovalHashes(files)}),files};
 }
@@ -228,6 +240,12 @@ async function resumedRollback(c,journal,expectedId){
   }
   return null;
 }
+export async function readUndoMerge(config){
+  const c=await normalize({...config,direction:'merge'});await c.offline();
+  if(await partitionArchivePending(c))throw Error('Storage archive is pending');
+  return rollbackFacts(c,await loadPartitionRecord(c,c.journal,{required:true}));
+}
+
 /** Read-only fingerprint. Launchers must keep the complete home quiesced across apply. */
 export async function planMigration(config){
   const c=await normalize(config);await c.offline();
