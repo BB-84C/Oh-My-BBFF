@@ -218,6 +218,68 @@ if (process.argv[2] === 'writer') {
       assert.equal((await get(route.value,'',local)).data.commissioning.armed,false)
     } finally { await dispose() }
   })
+  test('one wake admission budget bounds looping steps and retries, preserves evidence, and permits a normal commit', async t => {
+    const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
+    process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
+    t.after(()=>{for(const [key,value] of [['DSH_HOME',previousHome],['BBFF_DREAMING_CONTROL_TOKEN',oldToken]])if(value===undefined)delete process.env[key];else process.env[key]=value})
+    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), events={}, hooks={}, definitions=new Map(), http={}
+    const id='fixture-resident', taskId='fixture-task', checkpoint={at:42,sessions:{other:{cursor:1,byteOffset:0,complete:true}}}
+    fixtureArmed(paths,id,taskId);writeFileSync(paths.statePath,JSON.stringify({residentSessionId:id,scheduleTaskId:taskId,checkpoint}))
+    const sourceRoute={provider:'fixture-owner',model:'fixture-model',reasoningEffort:'high'}, cancellations=[]
+    let controller=new AbortController()
+    const tools={restrict:()=>()=>{},guard:()=>()=>{},register(def){definitions.set(def.name,def);return ()=>definitions.delete(def.name)},get:name=>definitions.get(name)}
+    const prompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
+    const agentCtx={get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(name,fn){hooks[name]=fn;return ()=>{delete hooks[name]}},effect(){return ()=>{}}}
+    const agent={id,ctx:agentCtx,session:{id},model:{current:()=>sourceRoute,select(route){assert.deepEqual(route,sourceRoute)}},cancel(cause){cancellations.push(cause);controller.abort()}}
+    const task={id:taskId,status:'paused',target:{kind:'session',sessionId:id},title:'BBFF Dreaming Resident 🌙'}, schedule={view:async()=>task,create:()=>assert.fail('must not create'),edit:()=>assert.fail('must not reschedule'),run:()=>assert.fail('must not replay')}
+    const agents={get:()=>undefined,list:()=>[],create:()=>assert.fail('must not replace'),async resume({setup}){await setup(agentCtx,agent);return {agent,async dispose(){}}}}
+    const services={agents,schedule,agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}}}
+    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
+    const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+    const dispose=entry.apply(ctx,{...workerConfig,dreamAutoWake:false,rotationEnabled:false,maxWakeAdmissions:3})
+    const message=(receipt)=>({id:receipt,source:{kind:'schedule'},content:[{type:'text',text:`[SCHEDULE REMINDER]\nschedule_id_json: ${JSON.stringify(taskId)}`}]})
+    let calls=0
+    const step=async(turn,step,receipt,owner=agent)=>{const messages=receipt?[message(receipt)]:[];const result=await hooks['agent/pre-step']({agent:owner,turn,step,signal:controller.signal,messages},async()=>({kind:'enter',messages}));if(owner===agent&&result.kind==='enter')calls++;return result}
+    const retry=async(turn,step,owner=agent)=>{const result=await hooks['agent/request-error']({agent:owner,turn,step,signal:controller.signal},async()=>({kind:'retry'}));if(owner===agent&&result?.kind==='retry')calls++;return result}
+    try {
+      await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
+      assert.equal(typeof hooks['agent/request-error'],'function','wake must guard the native retry admission path')
+      assert.equal(hooks['agent/request'],undefined,'do not add a deprecated hook')
+      assert.equal((await step(1,1,'receipt-loop')).kind,'enter')
+      const runId=JSON.parse(readFileSync(paths.statePath,'utf8')).activeRun.runId
+      const staged=await definitions.get('dream_stage').execute({file:'fixture-draft.md',content:'# Candidate',reason:'fixture',evidence:'fixture'})
+      assert.equal(staged.staged.changed,1)
+      for(let i=2;i<=3;i++)assert.equal((await step(1,i)).kind,'enter')
+      assert.equal((await step(1,4)).kind,'reject');assert.equal(calls,3)
+      const blocked=JSON.parse(readFileSync(paths.statePath,'utf8'))
+      assert.deepEqual(blocked.checkpoint,checkpoint);assert.equal(blocked.scheduleLastMessageId,'receipt-loop');assert.equal(blocked.lastCommitAt,null)
+      assert.equal(blocked.activeRun.runId,runId);assert.equal(existsSync(join(paths.memoryRoot,'fixture-draft.md')),false)
+      assert.equal(await definitions.get('dream_status').execute({}).then(s=>s.staging.changed),1)
+      const health=(await get(http.value,'',local)).data.health
+      assert.deepEqual(health,{code:'wake-budget-exceeded',at:blocked.wakeBudget.exhaustedAt})
+      assert.equal((await step(2,1,'receipt-loop')).kind,'reject','duplicate native occurrence must not get a fresh budget')
+      assert.equal((await step(3,1,'receipt-retry')).kind,'enter')
+      for(let i=0;i<2;i++)assert.equal((await retry(3,1)).kind,'retry')
+      const foreign={id:'ordinary',cancel:()=>assert.fail('must not cancel another process-local agent')}
+      assert.equal((await retry(3,1,foreign)).kind,'retry');assert.equal(cancellations.length,0)
+      // A different turn of the same Resident is not part of this native wake.
+      assert.deepEqual(await hooks['agent/request-error']({agent,turn:99,step:1,signal:controller.signal},async()=>({kind:'retry'})),{kind:'retry'})
+      assert.equal(cancellations.length,0)
+      assert.equal(await retry(3,1),undefined);assert.equal(calls,6)
+      assert.deepEqual(cancellations,[{kind:'hook',reason:'wake-budget-exceeded'}])
+      assert.equal((await get(http.value,'',local)).data.health.code,'wake-budget-exceeded')
+      controller=new AbortController()
+      assert.equal((await step(4,1,'receipt-normal')).kind,'enter')
+      await definitions.get('dream_delta').execute({});assert.equal((await step(4,2)).kind,'enter')
+      await definitions.get('dream_commit').execute({note:'No-change fixture'})
+      const normal=JSON.parse(readFileSync(paths.statePath,'utf8'))
+      assert.ok(normal.lastCommitAt);assert.equal(normal.activeRun,null);assert.equal(calls,8)
+      assert.equal((await get(http.value,'',local)).data.health.code,null)
+      assert.equal((await step(4,3)).kind,'enter')
+      assert.equal((await step(4,4)).kind,'reject','a model cannot spin after commit in the same wake turn')
+      assert.equal(JSON.parse(readFileSync(paths.statePath,'utf8')).lastCommitAt,normal.lastCommitAt)
+    } finally { await dispose() }
+  })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {
     const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
