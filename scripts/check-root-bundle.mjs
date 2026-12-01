@@ -43,6 +43,6 @@ assert.equal(entry, 'export {};', 'the bundle entry module must only export noth
 const patch = read('cordis.patch.yml')
 assert.equal(patch, read('packages/oh-my-bbff/cordis.patch.yml'), 'the root patch must equal the npm bundle patch')
 const rows = [...patch.matchAll(/^ {4}- id: (\S+)$/gm)].map(match => match[1])
-assert.deepEqual(rows, [...FAMILY.slice(0, 2), 'bbff-memory-client', 'bbff-memory-dreaming-status', ...FAMILY.slice(2)], 'the root patch inserts the five family packages and Memory UI in order')
+assert.deepEqual(rows, [...FAMILY.slice(0, 2), 'bbff-memory-client', ...FAMILY.slice(2)], 'the root patch inserts the five family packages and Memory UI in order')
 assert(/^<svg[\s>]/.test(read('icon.svg').trim()), 'icon.svg must be an SVG document')
 console.log('PASS root bundle gate: ' + manifest.name + '@' + manifest.version + ' — five exact pins, the npm bundle patch, the family icon, no lifecycle scripts')

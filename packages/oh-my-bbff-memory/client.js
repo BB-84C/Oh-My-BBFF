@@ -132,19 +132,8 @@ window.__ModuleLoader__.load({ id: 'oh-my-bbff-memory', factory(require) {
   }
 
   function DreamingCard(props) {
-    const kit = props.kit, sessionId = sessionOf(props), readback = useRemote(kit, API + '/dreaming-status', value => value.pollMs), remote = useRemote(kit, readback.data?.dreaming?.kind === 'standalone' ? API + '?dream=state&sessionId=' + encodeURIComponent(sessionId || '') : null, value => value.dreaming?.settings?.memoryPollMs), [now, setNow] = React.useState(Date.now()), [panel, setPanel] = React.useState(null), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [explorerDiagnostic, setExplorerDiagnostic] = React.useState(null), data = readback.data?.dreaming?.kind === 'hub' ? readback.data.dreaming : remote.data?.dreaming
+    const kit = props.kit, sessionId = sessionOf(props), remote = useRemote(kit, API + '?dream=state&sessionId=' + encodeURIComponent(sessionId || ''), value => value.dreaming?.settings?.memoryPollMs), [now, setNow] = React.useState(Date.now()), [panel, setPanel] = React.useState(null), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [explorerDiagnostic, setExplorerDiagnostic] = React.useState(null), data = remote.data?.dreaming
     React.useEffect(() => { const delay = data?.settings?.clockTickMs;if (!Number.isFinite(delay) || delay <= 0) return;const timer = setInterval(() => setNow(Date.now()), delay);return () => clearInterval(timer) }, [data?.settings?.clockTickMs])
-    if (data?.kind === 'hub') return h('div', { style: column, 'data-dreaming-card': true, 'data-worker-dreaming': data.available ? 'durable' : 'unavailable' },
-      h('div', { 'data-single-readout': 'dreaming' }, data.available ? kit.t(data.schedule.status === 'active' ? 'workerScheduleActive' : 'workerSchedulePaused') : kit.t('workerBackgroundFallback')),
-      data.available ? h(React.Fragment, null,
-        h('div', { style: thin }, kit.t(data.commissioning === 'armed' ? 'workerCommissioned' : data.commissioning === 'required' ? 'workerCommissionRequired' : 'workerStatusInHub')),
-        data.schedule.nextDueAt !== null ? h('div', { style: thin }, kit.t('nextScheduled', { when: date(data.schedule.nextDueAt) })) : null,
-        data.lastCommitAt ? h('div', { style: thin }, kit.t('workerLastCommit', { when: date(data.lastCommitAt) })) : null,
-        data.latestDeliveryConsumed && data.wakeBudget ? h('div', { style: thin }, kit.t('workerBudgetUse', data.wakeBudget)) : null,
-        data.healthCode ? h('div', { style: thin, role: 'status' }, kit.t(data.healthCode === 'wake-budget-exceeded' ? 'workerBudgetExceeded' : 'workerReviewError')) : null) : null,
-      data.hubUrl ? h('a', { href: data.hubUrl, target: '_blank', rel: 'noopener noreferrer' }, kit.t('openHubForDreaming')) : null,
-      !data.available || readback.error ? diagnosticPanel(kit, { available: data.available, error: readback.error }) : null)
-    if (readback.error || remote.error) return h('div', { style: column, 'data-dreaming-card': true, 'data-worker-dreaming': 'unavailable' }, kit.t(readback.error ? 'workerBackgroundFallback' : 'dreamingStatusUnavailable'), diagnosticPanel(kit, { error: readback.error || remote.error }))
     if (!data || !data.capabilities || !data.model || !data.settings) return h('div', { style: column }, loading(kit), diagnosticPanel(kit, { response: remote.data, error: remote.error }))
     const nextDueAt = data.schedule?.nextDueAt, remaining = Number.isFinite(nextDueAt) ? Math.max(0, Math.ceil((nextDueAt - now) / 1000)) : null, status = data.residentStatus
     const routeText = route => [route?.provider, route?.model, route?.effort].filter(Boolean).join(' / ') || '?', routeBasis = { 'memory-fixed': kit.t('routeFixedSetting'), 'resident-session-selection': kit.t('routeResidentSelection'), 'owner-route-unavailable': kit.t('routeOwnerUnavailable') }
@@ -297,5 +286,23 @@ window.__ModuleLoader__.load({ id: 'oh-my-bbff-memory', factory(require) {
     return h('div', { style: column }, h(MemorySettingsDataDriven, { ...props, onDiagnostic: update.current }), settingsDiagnostics(kit, reports.settings?.view, reports.settings))
   }
   const withKit = (component, kit) => props => h(component, { ...(props || {}), kit: props?.kit || kit })
-  return { inject: [], apply(ctx) { if (!ctx?.inject) return;ctx.inject(['bbffUi'], scope => { const ui = scope.get?.('bbffUi');if (ui?.contract !== 1 || !ui.kit) return;const effect = (factory, label) => scope.effect ? scope.effect(factory, label) : factory();effect(() => ui.registerCard({ id: 'memory', title: ui.kit.msg('card.memory.title'), order: 10, defaultHeight: 360, legacyIds: ['memory'], component: withKit(MemoryCard, ui.kit) }), 'memory:card');effect(() => ui.registerCard({ id: 'dreaming', title: ui.kit.msg('card.dreaming.title'), order: 11, defaultHeight: 280, legacyIds: ['dreaming'], component: withKit(DreamingCard, ui.kit) }), 'memory:dreaming-card');effect(() => ui.registerSettingsSection({ moduleId: MODULE_ID, id: MODULE_ID + '-settings', title: ui.kit.msg('settings.title'), order: 10, component: withKit(MemorySettings, ui.kit) }), 'memory:settings') }) } }
+  function registerStandaloneDreaming(ui) {
+    // The already-running 1.0.8/1.0.9 interactive Host returns this same
+    // successful status response, but has no local Resident projection.
+    let disposed = false, timer, release, reads = 0
+    async function check() {
+      try {
+        const value = await ui.kit.getJson(API)
+        if (disposed || value?.ok !== true) return
+        if (value.pending && ++reads < 40) {
+          timer = setTimeout(check, Math.max(250, Math.min(1000, value.readPolicy?.pendingPollMs || 500)))
+        } else if (value.dreaming && !value.pending) {
+          release = ui.registerCard({ id: 'dreaming', title: ui.kit.msg('card.dreaming.title'), order: 11, defaultHeight: 280, legacyIds: ['dreaming'], component: withKit(DreamingCard, ui.kit) })
+        }
+      } catch { /* No local Resident contract was established; keep the card hidden. */ }
+    }
+    void check()
+    return () => { disposed = true;clearTimeout(timer);release?.() }
+  }
+  return { inject: [], apply(ctx) { if (!ctx?.inject) return;ctx.inject(['bbffUi'], scope => { const ui = scope.get?.('bbffUi');if (ui?.contract !== 1 || !ui.kit) return;const effect = (factory, label) => scope.effect ? scope.effect(factory, label) : factory();effect(() => ui.registerCard({ id: 'memory', title: ui.kit.msg('card.memory.title'), order: 10, defaultHeight: 360, legacyIds: ['memory'], component: withKit(MemoryCard, ui.kit) }), 'memory:card');effect(() => registerStandaloneDreaming(ui), 'memory:dreaming-card');effect(() => ui.registerSettingsSection({ moduleId: MODULE_ID, id: MODULE_ID + '-settings', title: ui.kit.msg('settings.title'), order: 10, component: withKit(MemorySettings, ui.kit) }), 'memory:settings') }) } }
 } })

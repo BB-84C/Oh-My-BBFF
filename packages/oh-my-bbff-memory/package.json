@@ -32,7 +32,6 @@
     "./legacy": "./index.js",
     "./interactive": "./interactive.js",
     "./dreaming": "./dreaming.js",
-    "./dreaming-status": "./lib/dreaming/worker-readback.js",
     "./profile-persistence": "./lib/profile-persistence.js",
     "./interactive.patch.yml": "./interactive.patch.yml",
     "./dreaming.patch.yml": "./dreaming.patch.yml",

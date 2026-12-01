@@ -1,9 +1,8 @@
 # Changelog — Oh-My-BBFF Memory
 
-## 1.0.10 — read Dreaming status after a hot upgrade
+## 1.0.10 — keep worker controls in Hub
 
-- Mount the read-only Dreaming status route independently of cached Host modules. Work profiles show the saved worker schedule and review details, with a link to Hub for controls.
-- When worker records are unavailable, show a plain message instead of a perpetual loading indicator.
+- Hide the Dreaming card in Hub-managed work profiles. Use Hub for the private worker's status and controls. Standalone profiles keep their full Dreaming card and controls.
 
 ## 1.0.9 — restore Memory in split-profile Web
 

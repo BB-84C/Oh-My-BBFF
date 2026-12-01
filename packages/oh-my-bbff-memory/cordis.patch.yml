@@ -32,11 +32,6 @@
       name: 'oh-my-bbff-memory'
       config:
         clientOnly: true
-    - id: bbff-memory-dreaming-status
-      name: 'oh-my-bbff-memory/dreaming-status'
-      inject:
-        - webServer
-        - sessionPersistence
     - id: oh-my-bbff-memory
       name: 'oh-my-bbff-memory/legacy'
       inject:

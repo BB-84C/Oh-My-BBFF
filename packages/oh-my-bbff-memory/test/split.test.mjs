@@ -82,42 +82,19 @@ if (process.argv[2] === 'writer') {
     } finally { await dispose() }
     assert.ok(legacy.FAMILY_DESCRIPTOR.tools.includes('dream_commit'))
   })
-  test('new readback Host mounts only in Web profiles and refuses writes', async t => {
-    const home=fixture(t), old=process.env.DSH_HOME;process.env.DSH_HOME=home
-    t.after(()=>{if(old===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=old})
-    const api=await import('../lib/dreaming/worker-readback.js'), paths=dreamingPaths({home})
-    const hub=join(home,'hub','state.json');mkdirSync(dirname(hub));writeFileSync(hub,JSON.stringify({hubPort:12590}))
-    for(const role of ['interactive',undefined,'dreaming']){
-      let registered
-      api.apply({get(name){if(name==='sessionPersistence')return {memoryProfileRole:role};assert.equal(name,'webServer');assert.notEqual(role,'dreaming');return {register(row){assert.equal(registered,undefined);registered=row;return ()=>{}}}}})
-      if(role==='dreaming'){assert.equal(registered,undefined);continue}
-      assert.equal(registered.path,api.WORKER_READBACK_PATH)
-      const v=await get(registered,'',{headers:{host:'127.0.0.1:12591'}})
-      assert.deepEqual(v.data.dreaming,role==='interactive'?{kind:'hub',available:false,hubUrl:'http://127.0.0.1:12590/#dreaming'}:{kind:'standalone'})
-      const res={setHeader(){},end(content){assert.equal(content,undefined)}}
-      await registered.handler({method:'POST'},res);assert.equal(res.statusCode,405)
-      assert.equal(existsSync(paths.statePath),false)
+  test('client registers Dreaming only with the standalone projection', async () => {
+    const {runInNewContext}=await import('node:vm'), source=readFileSync(new URL('../client.js',import.meta.url),'utf8')
+    for(const dreaming of [null,{residentStatus:'idle'}]) {
+      const cards=[], disposals=[];let client
+      runInNewContext(source,{window:{__ModuleLoader__:{load({factory}){client=factory(()=>({createElement(){}}))}}},setTimeout,clearTimeout})
+      const ui={contract:1,kit:{msg:x=>x,getJson:async()=>({ok:true,moduleId:'memory',...(dreaming?{dreaming}:{})})},registerCard(row){cards.push(row.id);return ()=>cards.splice(cards.indexOf(row.id),1)},registerSettingsSection(){return ()=>{}}}
+      client.apply({inject(_keys,apply){apply({get:()=>ui,effect(fn){disposals.push(fn())}})}})
+      await delay(0)
+      assert.deepEqual(cards,dreaming?['memory','dreaming']:['memory'])
+      for(const dispose of disposals.reverse())dispose()
+      assert.deepEqual(cards,[])
     }
     legacy.apply({get(){assert.fail('client carrier accessed Host services')}},{clientOnly:true})
-  })
-  test('interactive Dreaming projects only matching durable worker facts and a verified Hub link', async t => {
-    const home=fixture(t), paths=dreamingPaths({home}), {readWorkerDreaming}=await import('../lib/dreaming/worker-readback.js')
-    const workerRoot=join(home,'profiles','bbff-dreaming','storages'), act='a'.repeat(64), resident='session-resident', task='schedule-resident', due='2037-12-01T05:36:32Z'
-    const save=(path,value)=>{mkdirSync(dirname(path),{recursive:true});writeFileSync(path,JSON.stringify(value))}
-    save(join(home,'hub','state.json'),{hubPort:12590,topology:{phase:'partitioned',activationId:act}})
-    save(join(home,'hub','partition','activation.json'),{phase:'activated',approval:{id:act,destinations:{'bbff-dreaming':workerRoot}}})
-    save(join(home,'hub','run','routes.json'),{schema:1,hubPort:12590,remoteEntry:'https://fixture.invalid/',routes:[{authorities:['fixture.invalid:8443']}]})
-    save(join(paths.dreamingRoot,'worker-commissioning.json'),{phase:'armed',id:act,taskId:task,route:{provider:'do-not-return',model:'do-not-return'}})
-    save(paths.statePath,{residentSessionId:resident,scheduleTaskId:task,scheduleLastMessageId:'receipt',lastCommitAt:73,wakeBudget:{used:13,limit:120,messageId:'receipt'}})
-    const schedule=join(workerRoot,'schedule.json')
-    const row={record:{id:task,scheduledAt:due},status:'active',target:{sessionId:resident},lastDelivery:{messageId:'receipt',deliveredAt:'2037-12-01T00:00:00Z'}}
-    save(schedule,{unit:{name:'schedule',version:2},tables:{tasks:{[task]:row}}})
-    const before=readFileSync(schedule), view=await readWorkerDreaming({paths,host:'fixture.invalid:8443'})
-    assert.deepEqual(view,{kind:'hub',available:true,hubUrl:'https://fixture.invalid/#dreaming',commissioning:'armed',schedule:{status:'active',nextDueAt:Date.parse(due)},lastWakeAt:null,lastCommitAt:73,lastDeliveryAt:Date.parse(row.lastDelivery.deliveredAt),latestDeliveryConsumed:true,wakeBudget:{limit:120,used:13},healthCode:null})
-    assert.deepEqual(before,readFileSync(schedule))
-    assert.equal((await readWorkerDreaming({paths,host:'elsewhere.invalid'})).hubUrl,null)
-    save(schedule,{unit:{name:'schedule',version:2},tables:{tasks:{[task]:{...row,target:{sessionId:'another-resident'}}}}})
-    assert.deepEqual(await readWorkerDreaming({paths,host:'127.0.0.1:12591'}),{kind:'hub',available:false,hubUrl:'http://127.0.0.1:12590/#dreaming'})
   })
   test('wrong split layering refuses role mismatches before registering any hooks', async t => {
     const home=fixture(t), interactive=await import('../interactive.js'), oldHome=process.env.DSH_HOME
