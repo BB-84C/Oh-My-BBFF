@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const app=$('app'), unitsEl=$('units');
-const units=new Map(), pending=new Set(), flashTimers=new Map();
+const units=new Map(), pending=new Set(), flashTimers=new Map(), directOpening=new Set();
 let rows=[], online=false, inflight=false, lastContact=null, skew=0, pipKey='';
 // What this viewer may do comes from the Hub (`viewer.can`), never from the address in the browser.
 let viewer=null, roster=null, remoteInfo=null, rosterKey='', reachKey='', reachBusy=false;
@@ -85,6 +85,7 @@ function unitFor(profile){
   const ref=Object.fromEntries([...root.querySelectorAll('[data-ref]')].map(el=>[el.dataset.ref,el]));
   root.id=`unit-${profile}`;root.dataset.profile=profile;
   ref.name.id=`unit-${profile}-name`;ref.name.textContent=profile;root.setAttribute('aria-labelledby',ref.name.id);
+  ref.directHint.id=`unit-${profile}-direct-hint`;
   ref.more.addEventListener('toggle',()=>{if(ref.more.open)void loadLogs(profile);});
   for(const name of ['auto','publish']){ref[`${name}Name`].id=`unit-${profile}-${name}`;ref[name].setAttribute('aria-labelledby',ref[`${name}Name`].id);}
   unitsEl.append(root);
@@ -97,6 +98,8 @@ const RUNNING=['STARTING','READY','UNHEALTHY','STOPPING'];
 const PUBLISH={off:'Only this computer can open it',on:'Paired devices open it at',pending:'Applying…',unavailable:'Remote access is not available right now',conflict:'Another Tailscale rule uses its address'};
 // Why Open is greyed out, for the reasons the status word does not already give.
 const HINTS={NOT_PUBLISHED:'Not published to paired devices. Turn that on at the computer that runs the Hub.',UNAVAILABLE:'It cannot be opened from this device right now.'};
+const DIRECT_HINTS={RESTART_REQUIRED:'Available after the next restart of this instance',NOT_READY:'This instance is not ready to open directly.'};
+const hasDirectOpen=row=>viewer?.local===true&&typeof row.can?.openDirect==='boolean';
 const MODELS={'hub-managed':'Set by the Hub','native-default':'DSH defaults'};
 // An address is shown without the closing slash, so a long one does not wrap with a lone "/" on its own line.
 const bare=url=>String(url??'').replace(/\/$/,'');
@@ -129,6 +132,11 @@ function paintUnit(row){
   // The reason is given only where the card otherwise looks ready to open; a stopped or failed card already says why.
   const hint=v2&&status==='READY'?HINTS[row.openUnavailableReason]??'':'';
   ref.hint.hidden=!hint;put(ref.hint,hint);
+  ref.direct.hidden=!hasDirectOpen(row);
+  const directHint=ref.direct.hidden||row.can.openDirect?'':DIRECT_HINTS[row.directOpenUnavailableReason]??DIRECT_HINTS.NOT_READY;
+  ref.openDirect.disabled=ref.direct.hidden||locked||directOpening.has(row.profile)||row.can.openDirect!==true;
+  ref.directHint.hidden=!directHint;put(ref.directHint,directHint);
+  if(directHint)ref.openDirect.setAttribute('aria-describedby',ref.directHint.id);else ref.openDirect.removeAttribute('aria-describedby');
   const prefs=may('instanceSettings'), plan=prefs?plans.get(row.profile):null;
   ref.prefs.hidden=!prefs;
   if(prefs){
@@ -1242,11 +1250,38 @@ async function openInstance(profile){
   }catch{tab.close();flash(profile,'Unable to open DSH. Check the status and try again.');}
 }
 
+async function openDirectInstance(profile){
+  const row=rows.find(item=>item.profile===profile);
+  if(!online||!row||!hasDirectOpen(row)||row.can.openDirect!==true||pending.has(profile)||row.operation||directOpening.has(profile))return;
+  const tab=window.open('about:blank','_blank');
+  if(!tab){flash(profile,'Allow pop-ups to open DSH in a new tab.');return;}
+  directOpening.add(profile);paint();
+  try{
+    tab.opener=null;
+    const policy=tab.document.createElement('meta');policy.name='referrer';policy.content='no-referrer';tab.document.head.append(policy);
+    const response=await fetch(`./api/v1/instances/${encodeURIComponent(profile)}/open-direct`,{method:'POST',cache:'no-store',signal:AbortSignal.timeout(5000)});
+    const body=await response.json().catch(()=>null);
+    if(!response.ok){
+      tab.close();
+      flash(profile,body?.code==='DIRECT_OPEN_RESTART_REQUIRED'?DIRECT_HINTS.RESTART_REQUIRED:body?.code==='NOT_READY'?DIRECT_HINTS.NOT_READY:
+        body?.code==='LOCAL_ONLY'?'Direct Open is only available on the computer that runs the Hub.':'Could not open this instance directly.');
+      return;
+    }
+    if(viewer?.local!==true||typeof body?.url!=='string'||!/^http:\/\/127\.0\.0\.1:\d+\/\?token=/.test(body.url))throw Error('Invalid local launch');
+    const url=new URL(body.url);
+    if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port||url.pathname!=='/'||url.username||url.password||url.hash||
+       url.searchParams.size!==1||!url.searchParams.get('token'))throw Error('Invalid local launch');
+    tab.location.replace(url.href);
+  }catch{tab.close();flash(profile,'Could not open this instance directly.');}
+  finally{directOpening.delete(profile);paint();void refresh();}
+}
+
 unitsEl.addEventListener('click',event=>{
   const button=event.target.closest('button'), profile=button?.closest('.unit')?.dataset.profile;
   if(!button||button.disabled||!profile)return;
   const {action,pref,plan}=button.dataset;
-  if(action)void (action==='open'?openInstance(profile):act(profile,action));
+  if(action==='open-direct')void openDirectInstance(profile);
+  else if(action)void (action==='open'?openInstance(profile):act(profile,action));
   else if(pref)void (pref==='auto'?setAutoStart(profile):previewPublish(profile));
   else if(plan==='confirm')void confirmPublish(profile);
   else if(plan==='cancel')cancelPublish(profile);

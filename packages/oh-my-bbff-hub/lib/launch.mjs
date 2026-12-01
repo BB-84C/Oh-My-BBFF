@@ -95,7 +95,20 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest||r.activationDigest!==row.launch.activationDigest||r.storageRoot!==row.launch.storageRoot)throw Error('Launch receipt disagrees with the saved generation');
     return r;
   }
+  const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
   return {
+    hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
+    async directUrl(row,verified){
+      // Raw startup logs remain in the ACL-protected Hub directory. Only this
+      // local-owner endpoint may return the exact native generation token.
+      try{
+        const path=paths.generation(row.launch.generation).log, item=await lstat(path);
+        if(!item.isFile()||item.isSymbolicLink()||item.nlink!==1||await realpath(path)!==path)return null;
+        if(!matchesSpec(row.process,await receipt(row)))return null;
+        const token=parseLaunchToken(await readHead(path),row.backendPort);
+        return validDirectToken(token)&&verified()?`http://127.0.0.1:${row.backendPort}/?token=${token}`:null;
+      }catch{return null;}
+    },
     async preflight(){
       if(!adapter.supported)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows'),{code:'UNSUPPORTED'});
       const own=await occupied();

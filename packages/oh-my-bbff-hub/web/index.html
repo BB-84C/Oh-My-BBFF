@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
   <title>Oh-My-BBFF Hub</title>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.mjs"></script>
@@ -454,6 +455,10 @@
         <button class="button action-stop" type="button" data-action="stop" data-ref="stop" disabled>Stop</button>
       </div>
       <p class="unit-hint" data-ref="hint" hidden></p>
+      <div class="direct-open" data-ref="direct" hidden>
+        <button class="button button-small" type="button" data-action="open-direct" data-ref="openDirect" disabled>Open directly (this computer)</button>
+        <p data-ref="directHint" hidden></p>
+      </div>
 
       <!-- Two standing choices per profile. They are separate from Start and Stop, which act now. -->
       <ul class="prefs" data-ref="prefs" hidden>

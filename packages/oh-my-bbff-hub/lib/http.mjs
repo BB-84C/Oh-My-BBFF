@@ -11,7 +11,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -43,6 +43,8 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         res.writeHead(200,{...baseHeaders,'Content-Type':type});res.end(bytes);return;
       }
       if(!path.startsWith('/api/v1/'))return send(res,404,{code:'NOT_FOUND'});
+      const direct=method==='POST'&&path.match(/^\/api\/v1\/instances\/([\w.-]{1,64})\/open-direct$/);
+      if(direct&&!local)return send(res,403,{code:'LOCAL_ONLY'});
       if(path==='/api/v1/local-session'&&method==='POST'){
         if(!local||req.headers['sec-fetch-site']!=='same-origin')return send(res,403,{code:'LOCAL_ONLY'});
         const cookie=auth()?.localSession();return cookie?send(res,204,undefined,{'Set-Cookie':cookie}):send(res,503,{code:'NOT_READY'});
@@ -83,6 +85,12 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
       const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
       if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
       const extended=multi(), viewer={local,deviceId:device?.id??null,authority:route.authority,session};
+      if(direct){
+        if(!localValue?.startsWith('v2.'))return send(res,403,{code:'LOCAL_ONLY'});
+        const answer=extended?await extended.openDirect(direct[1]):direct[1]===profile()?await openDirect?.():null;
+        if(!answer)return send(res,404,{code:'NOT_FOUND'});
+        return send(res,answer.url?200:409,answer);
+      }
       if(extended&&method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,...await extended.instances(viewer)});
       if(extended){
         const answer=await extended.call({method,path,u,viewer,body:async()=>{
@@ -109,7 +117,10 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,dra
         return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:launch?.code??'NOT_READY'});
       }
       if(extended)return send(res,404,{code:'NOT_FOUND'});
-      if(method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[ctl.view()]});
+      if(method==='GET'&&path==='/api/v1/instances'){
+        const row=ctl.view(), direct=local&&directAvailability?.();
+        return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[direct?{...row,can:{...row.can,openDirect:direct.openDirect},directOpenUnavailableReason:direct.reason}:row]});
+      }
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);
         if(!/^\d{1,3}$/.test(param)||n<1||n>200)return send(res,400,{code:'INVALID_LINES'});

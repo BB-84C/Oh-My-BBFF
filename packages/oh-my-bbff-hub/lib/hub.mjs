@@ -27,6 +27,13 @@ import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishR
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
 const shape=(enabled,expectedRevision)=>typeof enabled==='boolean'&&typeof expectedRevision==='string';
+const directState=(row,ops)=>({openDirect:!!row&&!!ops?.hasDirectToken?.(row),reason:row?(ops?.hasDirectToken?.(row)?null:'RESTART_REQUIRED'):'NOT_READY'});
+async function launchDirect(current,ops){
+  const r=current();if(!r)return {code:'NOT_READY'};
+  const matches=()=>{const live=current();return live?.launch.generation===r.launch.generation&&live.backendPort===r.backendPort&&sameIdentity(live.process,r.process);};
+  const url=await ops?.directUrl?.(r,matches);
+  return url?{url}:{code:matches()?'DIRECT_OPEN_RESTART_REQUIRED':'NOT_READY'};
+}
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local});
 
 async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
@@ -218,10 +225,11 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     const status=!gate&&v.status==='STOPPED'?'CONFLICT':v.status;
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
     const {backendPort,competingPids,...safe}=v;
+    const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     return {...safe,status,lastError:!gate?'Assigned public port is unavailable':local?v.lastError:v.lastError?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
       sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
-      can:{open,start:!busy&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable};
+      can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
   }
   function queue(kind,target,viewer,fn,{resource=target,className=kind}={}){
     if(closed||pending.has(resource))throw failure('ACTION_PENDING');
@@ -445,6 +453,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     start(){timer=setInterval(kick,5000);timer.unref();kick();},
     async close(){closed=true;clearInterval(timer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
     instances:viewer=>({schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:censusStatus(),unmanaged:{detected:unmanaged},viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local))}),
+    openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,cookie){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};
       const external=viewer.local?null:expose?.route('web',key);
@@ -487,6 +496,8 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     tailscale:()=>fleet?.tailscale??tailControl,
     multi:()=>fleet,cutover:()=>cutover,
     published:host=>fleet?fleet.published(host):(()=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};})(),
+    openDirect:()=>launchDirect(()=>legacyProof?.current(),ops),
+    directAvailability:()=>directState(legacyProof?.current(),ops),
     openInstance:async (generation,authority,cookie)=>{
       const r=legacyProof?.current();if(!r)return null;
       if(generation===undefined)return {generation:r.launch.generation};

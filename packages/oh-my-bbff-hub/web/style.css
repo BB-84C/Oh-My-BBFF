@@ -1490,6 +1490,15 @@ a.button {
   line-height: 21px;
   color: var(--dsw-alias-label-secondary);
 }
+.direct-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 8px;
+}
+.direct-open .button { min-height: 44px; }
+.direct-open p { margin: 0; color: var(--dsw-alias-label-secondary); font-size: .8125rem; }
 
 .prefs {
   display: grid;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {get} from 'node:http';
+import {get,request} from 'node:http';
 import {mkdir,mkdtemp} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
@@ -14,14 +14,16 @@ async function fixture(t){
   await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
   let now=Date.now(),port;const calls=[];
   const ctl={view:()=>({status:'STOPPED',operation:null}),logs:async n=>({lines:[String(n)]}),isBusy:()=>false,action:async n=>calls.push(n)};
-  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
+  const directToken='A'.repeat(43);
+  const paired={cookieValue:()=>null,authenticate:async h=>h==='paired=fixture'?{id:'fixture-device'}:null,renew:()=> 'paired=fixture'};
+  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
   srv.listen(0,'127.0.0.1');await once(srv,'listening');port=srv.address().port;
   t.after(()=>{srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
   const auth=await openAuth(paths,`127.0.0.1:${port}`,{now:()=>now});
   const origin=`http://127.0.0.1:${port}`;
   const req=(path,options={})=>fetch(origin+path,{redirect:'manual',...options});
   const signin=async()=>{const token=await auth.mint();const r=await req('/?token='+token);return {r,token,cookie:r.headers.get('set-cookie')?.split(';')[0]};};
-  return {req,origin,auth,signin,calls,advance:n=>now+=n};
+  return {req,origin,port,auth,signin,calls,directToken,advance:n=>now+=n};
 }
 test('one-time bootstrap issues strict signed cookie; replay and expiry denied',async t=>{
   const f=await fixture(t);const {r,token,cookie}=await f.signin();assert.equal(r.status,303);assert.equal(r.headers.get('location'),'./');
@@ -64,6 +66,24 @@ test('Host/Origin, unknown profile, action schema and log limits are enforced',a
   assert.deepEqual(f.calls,['start']);
   assert.equal((await f.req('/api/v1/instances/web/logs?lines=10000',{headers:{Cookie:cookie}})).status,400);
 });
+test('direct-open reveals only to the signed local browser, never status, service or paired callers',async t=>{
+  const f=await fixture(t),{cookie}=await f.signin(), path='/api/v1/instances/web/open-direct';
+  const post=(Cookie,more={})=>f.req(path,{method:'POST',headers:{Cookie,Origin:f.origin,...more}});
+  const reply=await post(cookie);assert.equal(reply.status,200);
+  assert.equal(reply.headers.get('cache-control'),'no-store');assert.equal(reply.headers.get('referrer-policy'),'no-referrer');
+  const url=new URL((await reply.json()).url);assert.equal(url.origin,'http://127.0.0.1:40929');assert.equal(url.searchParams.get('token'),f.directToken);
+  for(const r of [await post(f.auth.serviceCookie()),await post(cookie,{Origin:'https://fixture.invalid'}),await post('paired=fixture')]){
+    assert.ok([401,403].includes(r.status));assert.ok(!(await r.text()).includes(f.directToken));
+  }
+  const remote=await new Promise((resolve,reject)=>{
+    const r=request({host:'127.0.0.1',port:f.port,path,method:'POST',headers:{Host:'fixture.invalid',Origin:'https://fixture.invalid',Cookie:'paired=fixture'}},res=>{
+      let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text}));
+    });r.on('error',reject);r.end();
+  });assert.deepEqual(remote,{status:403,text:'{"code":"LOCAL_ONLY"}'});
+  for(const path of ['/api/v1/instances','/api/v1/instances/web/logs'])assert.ok(!(await (await f.req(path,{headers:{Cookie:cookie}})).text()).includes(f.directToken));
+  assert.equal((await f.req(path,{headers:{Cookie:cookie}})).status,404);
+});
+
 test('instance Open ticket is cookie-bound, single-use and does not return the native token in JSON',async t=>{
   const f=await fixture(t),{cookie}=await f.signin();
   const denied=await f.req('/api/v1/instances/web/open',{method:'POST',headers:{Origin:'http://foreign.invalid',Cookie:cookie}});assert.equal(denied.status,403);

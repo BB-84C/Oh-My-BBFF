@@ -1,4 +1,12 @@
-# Repair an interrupted Hub profile switch
+# Recover Hub access or repair an interrupted profile switch
+
+## Open a running instance if the Hub is unavailable
+
+On the computer running Hub, **Open directly (this computer)** opens the managed DSH backend without its public gate. An already-open direct tab keeps working while the Hub is down, as long as that DSH instance is still running.
+
+If the Hub page itself is unavailable, use the local target home’s `hub/state.json` to find the instance’s current saved generation, PID and `backendPort`. First verify that the registered DSH process and creation identity still own that loopback backend. The generation’s private startup log is `hub/logs/<profile>-<generation>.log` beneath the same DSH home. In that exact log, open the `dsh web:` URL only in a local browser, and only if it points to `http://127.0.0.1:<backendPort>/`. The URL is a credential for that generation. Do not copy it into issue reports, chat, scripts, shared logs, shell history, or remote devices. Hub’s public log view redacts it. Do not expose the backend by changing Serve or firewall rules. If the startup URL is absent or its generation/listener is uncertain, do not use an older log. Wait for a verified instance restart and use the new generation.
+
+## Repair an interrupted profile switch
 
 Use this guide only when the local Hub reports **Repair needed**. Before any storage write, a verified failure can just be canceled in the Hub. A successful switch has a separate, normally supported **Undo**. This guide does not authorize an unattended repair, production changes, installing another profile, or resetting native configuration.
 
