@@ -1,5 +1,5 @@
 import {join} from 'node:path';
-import {hubPaths,isHubProfile,BACKEND_RESERVED_PORTS} from './hub-paths.js';
+import {hubPaths,isHubProfile,BACKEND_RESERVED_PORTS} from './door-paths.js';
 import {isPort} from './door-contract.mjs';
 import {privateSnapshot} from './private-snapshot.mjs';
 

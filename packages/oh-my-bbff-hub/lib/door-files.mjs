@@ -7,11 +7,11 @@ import {doorDirectory,doorReleasePaths} from './door-control.mjs';
 
 const require=createRequire(import.meta.url), pkg=fileURLToPath(new URL('../',import.meta.url));
 const closure=[
-  'bin/bbff-door.mjs','scripts/run-door-hidden.vbs','scripts/service.ps1',
-  'lib/atomic.mjs','lib/storage-atomic.js','lib/door-contract.mjs','lib/hub-paths.js',
+  'bin/bbff-door.mjs','scripts/run-door-hidden.vbs','scripts/door-service.ps1',
+  'lib/atomic.mjs','lib/storage-atomic.js','lib/door-contract.mjs','lib/door-paths.js',
   'lib/door-control.mjs','lib/door-files.mjs','lib/door-route-reader.mjs','lib/door-runtime.mjs','lib/private-snapshot.mjs',
   'lib/native-route.mjs','lib/native-handle.mjs','lib/native-handshake.mjs',
-  'lib/remote/door-devices.mjs','lib/remote/gate.mjs'
+  'lib/remote/door-devices.mjs','lib/remote/door-gate.mjs'
 ];
 
 async function filesAt(root,dir=root){

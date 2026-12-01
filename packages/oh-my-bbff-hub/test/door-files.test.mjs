@@ -18,8 +18,8 @@ test('the versioned door runtime is self-contained, stable, and refuses changed 
 
 
 const exec=promisify(execFile);
-const homeOnly=['lib/state.mjs','lib/generation-handle.mjs','lib/remote/devices.mjs','lib/auth.mjs','lib/door-routes.mjs','lib/hub.mjs','web/app.mjs'];
-const allowed=['bin/bbff-door.mjs','lib/door-contract.mjs','lib/hub-paths.js','lib/door-control.mjs','lib/door-files.mjs','lib/door-route-reader.mjs','lib/door-runtime.mjs','lib/private-snapshot.mjs','lib/native-route.mjs','lib/native-handle.mjs','lib/native-handshake.mjs','lib/remote/door-devices.mjs','lib/remote/gate.mjs','lib/atomic.mjs','lib/storage-atomic.js'];
+const homeOnly=['lib/state.mjs','lib/generation-handle.mjs','lib/remote/devices.mjs','lib/auth.mjs','lib/door-routes.mjs','lib/hub.mjs','web/app.mjs','scripts/service.ps1','lib/hub-paths.js','lib/remote/gate.mjs'];
+const allowed=['bin/bbff-door.mjs','lib/door-contract.mjs','lib/door-paths.js','lib/door-control.mjs','lib/door-files.mjs','lib/door-route-reader.mjs','lib/door-runtime.mjs','lib/private-snapshot.mjs','lib/native-route.mjs','lib/native-handle.mjs','lib/native-handshake.mjs','lib/remote/door-devices.mjs','lib/remote/door-gate.mjs','lib/atomic.mjs','lib/storage-atomic.js'];
 
 test('the real door entry resolves only door runtime modules and pinned dependencies',{skip:process.platform!=='win32',timeout:16000},async()=>{
   await mkdir(area,{recursive:true});const root=await mkdtemp(join(area,'door-graph-')), paths=hubPaths(root);await mkdir(paths.root,{recursive:true});

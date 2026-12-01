@@ -4,7 +4,7 @@ import {makeHandleAdapter} from './native-handle.mjs';
 import {nativeHandshake,nativeSigningKey,privateLaunchToken} from './native-handshake.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {openDoorDevices} from './remote/door-devices.mjs';
-import {createGate,listenPublic} from './remote/gate.mjs';
+import {createGate,listenPublic} from './remote/door-gate.mjs';
 
 const routeKey=r=>r?.generation?`${r.generation}:${r.pid}:${r.filetime}:${r.backendPort}:${r.logPath}`:null;
 

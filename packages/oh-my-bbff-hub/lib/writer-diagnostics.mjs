@@ -5,7 +5,16 @@ export function writerHint(row){
   let profile=null;
   if(row.commandLine&&servingDsh(row)){
     const {args,entry}=nodeScript(row.commandLine), cli=args.slice(/[\\/]dsh\.exe$/i.test(row.executable??'')?1:entry+1);
-    const candidate=cli[0]==='--profile'?cli[1]:cli[0]?.startsWith('--profile=')?cli[0].slice(10):cli[0]?.startsWith('-')?'web':cli[0]??'web';
+    let candidate='web';
+    for(let i=0;i<cli.length;i++){
+      const arg=cli[i];
+      if(arg==='--')break;
+      if(arg==='--profile'){candidate=cli[i+1];break;}
+      if(arg.startsWith('--profile=')){candidate=arg.slice(10);break;}
+      if(arg==='--trusted-host'||arg.startsWith('--trusted-host=')){while(cli[i+1]&&!cli[i+1].startsWith('-'))i++;continue;}
+      if(['--host','--port','--patch','--from-default-profile','--public-url','--tls-cert','--tls-key'].includes(arg)){i++;continue;}
+      if(!arg.startsWith('-')){candidate=arg;break;}
+    }
     if(typeof candidate==='string'&&/^[a-zA-Z0-9][\w.-]{0,63}$/.test(candidate))profile=candidate;
   }
   let started=null;

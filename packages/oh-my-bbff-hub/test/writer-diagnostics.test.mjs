@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createLaunchOps} from '../lib/launch.mjs';
 import {makeSupervisor} from '../lib/supervisor.mjs';
-import {competingWritersMessage} from '../lib/writer-diagnostics.mjs';
+import {competingWritersMessage,writerHint} from '../lib/writer-diagnostics.mjs';
 const start='2026-12-01T10:15:00.000Z';
 const foreign={pid:58152,executable:'C:\\Tools\\node.exe',commandLine:'node --require shim.cjs "C:\\Tools\\@deepseek-ai\\dsh\\lib\\bin.js" --profile recovery --port 5038 --patch "C:\\private\\secret.yaml"',creationKey:(621355968000000000n+BigInt(Date.parse(start))*10000n).toString()};
 
@@ -22,4 +22,13 @@ test('a fresh Start re-scans immediately after a writer refusal and the owner se
 });
 test('uninspectable writer is identified without inventing argv or birth',()=>{
   assert.match(competingWritersMessage([], [77]),/PID 77 \(DSH profile unavailable, start time unavailable\)/);
+});
+
+
+test('writer hint finds the profile after another option but not after positional arguments',()=>{
+  const entry='node "C:\\Tools\\@deepseek-ai\\dsh\\lib\\bin.js"';
+  const inspect=args=>writerHint({...foreign,commandLine:`${entry} ${args}`}).profile;
+  assert.equal(inspect('--host 127.0.0.1 --patch "fixture name.yaml" --profile recovery --port 5300'),'recovery');
+  assert.equal(inspect('--port=5300 --profile=aip'),'aip');
+  assert.equal(inspect('--host 127.0.0.1 recovery --profile re'),'recovery');
 });

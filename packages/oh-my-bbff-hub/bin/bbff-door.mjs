@@ -2,7 +2,7 @@
 import {parseArgs} from 'node:util';
 import {realpath} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {hubPaths,resolveDshHome} from '../lib/hub-paths.js';
+import {hubPaths,resolveDshHome} from '../lib/door-paths.js';
 import {controlDoor,doorRegistrationPath,readDoorRegistration,runDoor} from '../lib/door-control.mjs';
 import {verifyDoorFiles} from '../lib/door-files.mjs';
 

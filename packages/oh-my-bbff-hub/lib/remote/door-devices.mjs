@@ -5,9 +5,9 @@ import {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
 
 const isId=id=>id==='local-owner'||typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 const timestamp=value=>Number.isSafeInteger(value)&&value>=0;
-export function parseDoorLedger(raw){
+export function parseDoorLedger(raw,{allowEmpty=false}={}){
   const reject=()=>{throw Error('Unverifiable device ledger');};
-  if(raw?.version!==1||!Array.isArray(raw.devices)||!raw.devices.length||raw.devices.length>257||!Array.isArray(raw.sessions)||raw.sessions.length>272||!Array.isArray(raw.pairings)||raw.pairings.length>20)reject();
+  if(raw?.version!==1||!Array.isArray(raw.devices)||!allowEmpty&&!raw.devices.length||raw.devices.length>257||!Array.isArray(raw.sessions)||raw.sessions.length>272||!Array.isArray(raw.pairings)||raw.pairings.length>20)reject();
   const devices=new Map(), sessions=new Map();
   for(const d of raw.devices){
     if(!isId(d?.id)||devices.has(d.id)||!['web','operator'].includes(d.access)||typeof d.name!=='string'||!timestamp(d.lastSeenAt)||!(d.revokedAt===null||timestamp(d.revokedAt)))reject();

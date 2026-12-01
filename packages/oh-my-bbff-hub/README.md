@@ -43,7 +43,9 @@ Hub 0.5.2 passes the approved workspace ownership rules to Widgets 1.0.9+ when l
 
 The door reserves all configured instance ports even when a profile is stopped, including the stock escape slot on `3080`. For a manually launched fallback, choose an unused port, for example `dsh web --port <other>`. Do not launch another process against storage already used by a managed profile.
 
-To roll back from 0.5 to a 0.4.x bundle, first run `dsh bbff-hub setup --rollback-door` **while 0.5 is still installed**. It drains and unregisters the independently verified door, leaving managed DSH processes running. Only after it confirms that the door task is absent and the public ports are free, add the pinned 0.4.x bundle and run `dsh bbff-hub setup`. Instance traffic is briefly interrupted on this rollback. Do not rebind a legacy Hub over an installed door.
+**Upgrading to 0.6.4 replaces the door once.** Connections through the door may briefly disconnect, although the managed DSH processes stay running. Later Hub-only changes do not require replacing the door.
+
+Before downgrading below 0.6.3, run `dsh bbff-hub setup --rollback-door` **while 0.6.3 or later is still installed**. Earlier builds cannot verify the short door directory IDs. The command drains the door and unregisters its task without stopping DSH. After it confirms that the public ports are free, add the pinned older bundle and run `dsh bbff-hub setup`. This rollback briefly interrupts instance connections. Use the same removal sequence while a 0.5.x bundle is still installed if downgrading from it to 0.4.x.
 
 For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the new bundle and run `dsh bbff-hub setup`. Version 0.2.1 holds the package directory open. This one-time upgrade restarts DSH and leaves your configuration and session data in place.
 

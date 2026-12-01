@@ -18,9 +18,9 @@ test('the existing device ledger must validate before any staging or Scheduler a
   await assert.rejects(door.configure(saved,state),/invalid or unreadable device ledger/i);
   assert.deepEqual(calls,[]);assert.equal(await readFile(paths.deviceState,'utf8'),'{');
   await writeFile(paths.deviceState,JSON.stringify({version:1,devices:[],pairings:[],sessions:[]}));
-  await assert.rejects(door.configure(saved,state),/invalid or unreadable device ledger/i);assert.deepEqual(calls,[]);
-  const writer=await openDevices(paths);await writer.pair((await writer.issue({name:'Fixture',access:'web'})).code);
   await assert.rejects(door.configure(saved,state),e=>e===stop);assert.deepEqual(calls,['stage']);
+  const writer=await openDevices(paths);await writer.pair((await writer.issue({name:'Fixture',access:'web'})).code);
+  await assert.rejects(door.configure(saved,state),e=>e===stop);assert.deepEqual(calls,['stage','stage']);
 });
 
 

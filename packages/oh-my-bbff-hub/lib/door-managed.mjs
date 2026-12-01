@@ -13,7 +13,7 @@ import {publishDoorRoutes} from './door-routes.mjs';
 import {portIsFree} from './service.mjs';
 
 export function nativeDoorService(paths,reg){
-  const {script,entry}=doorReleasePaths(paths,reg.digest,reg.directoryLayout??'full');
+  const {script,entry}=doorReleasePaths(paths,reg.digest,reg.directoryLayout??'full',reg.schedulerScript??'service.ps1');
   return async action=>{
     try{
       const r=await windowsPowerShell(['-File',script,action,'-TaskName',reg.taskName,'-DshHome',reg.home,'-Port',String(reg.port),'-Node',reg.exe,'-Cli',entry,'-DshEntry',reg.dshEntry,'-ManagedConfig',doorRegistrationPath(paths)],{timeout:75000,maxBuffer:65536});
@@ -40,10 +40,10 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
     // A brand-new home can have no ledger yet. Existing homes must prove that
     // the actual reader will accept their committed grants before any drain.
     const fresh=!state&&!current&&await lstat(paths.deviceState).then(()=>false,e=>e.code==='ENOENT');
-    if(!fresh&&!await privateSnapshot(paths.deviceState,{parse:parseDoorLedger}).refresh())throw Error('Invalid or unreadable device ledger; door activation refused. The existing Hub was not stopped.');
+    if(!fresh&&!await privateSnapshot(paths.deviceState,{parse:raw=>parseDoorLedger(raw,{allowEmpty:true})}).refresh())throw Error('Invalid or unreadable device ledger; door activation refused. The existing Hub was not stopped.');
     const staged=await stage(paths), old=current&&service(paths,current);
     const excludes=[saved.config.hubPort,...(Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort])),state?.worker?.backendPort];
-    const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,directoryLayout:'short',home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,token:randomBytes(32).toString('base64url')};
+    const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,directoryLayout:'short',schedulerScript:'door-service.ps1',home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,token:randomBytes(32).toString('base64url')};
     const persist=r=>writeFileAtomic(file,JSON.stringify(r)+'\n');
     const launch=async r=>{
       const ctl=service(paths,r), installed=await ctl('install');if(installed.installed!==true)throw Error('Door task not installed');
