@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { statSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { createReadPartCache } from './read-parts.js'
+import { registerOwnedRoute } from './owned-route.js'
 import { homedir } from 'node:os'
 import { DEFAULT_DATA, renderPrompt, promptVariables } from './defaults.js'
 import { PACKAGE_NAME, MODULE_ID, VERSION, API_BASE } from './identity.js'
@@ -181,7 +182,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
       if (output?.read) output.read.responsePathMs = performance.now() - requestStarted
       res.statusCode = status;res.setHeader('content-type', 'application/json; charset=utf-8');res.end(JSON.stringify(output))
     } }
-    try { const release = web.register(route);if (typeof release === 'function') releases.push(release) } catch { warn('API route collision; no private route table was mutated.') }
+    try { releases.push(registerOwnedRoute(ctx, web, route)) } catch { warn('API route collision; no private route table was mutated.') }
   }
   releases.push(registerMemoryTools(ctx, { dshHome: home, getSettings: settings, resolveRoot: (id, exec) => resolveRoot(id, { agent: exec?.agent, header: exec?.agent?.session?.header }), getDisabledKeys: async exec => { const root = await resolveRoot(exec.agent.id, { agent: exec.agent });if (!root.resolved) throw localeError(msg('error.rootUnavailable'));return disabledKeysFor(toggles(), root.rootSessionId) }, getNativeInstructionFacts: exec => native.read(exec.agent.id) }))
   try { registerFamilyModule(ctx, descriptor);resident?.registerExposure() } catch { warn('Optional family registration is unavailable.') }

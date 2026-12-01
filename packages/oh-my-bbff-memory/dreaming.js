@@ -13,6 +13,7 @@ import { dreamingPaths } from './lib/dreaming/state.js'
 import { createResidentRuntime } from './lib/resident-runtime.js'
 import { ResidentWriterHeldError, WAKE_BUDGET_EXCEEDED } from './lib/dreaming/resident.js'
 import { CommissioningError, createWorkerCommissioning } from './lib/dreaming/commissioning.js'
+import { registerOwnedRoute } from './lib/owned-route.js'
 
 export const name = PACKAGE_NAME + '-worker'
 export const inject = ['webServer', 'tools', 'sessionPersistence']
@@ -38,7 +39,7 @@ export function apply(ctx, config = {}) {
   const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true, isArmed: () => commissioning.armed() })
   const commissioning = createWorkerCommissioning({ paths, id: config.commissioningId, resume: config.commissioningResume, readState: () => resident.kernel.readState().state, getSchedule: () => get('schedule'), verifyRoute: resident.verifyCommissioningRoute, isClosed: () => closed })
   const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
-  const web = get('webServer'), release = web.register({ kind:'exact', path:CONTROL_PATH, async handler(req, res) {
+  const web = get('webServer'), release = registerOwnedRoute(ctx, web, { kind:'exact', path:CONTROL_PATH, async handler(req, res) {
     function respond(code, value) { res.statusCode=code;res.setHeader('content-type','application/json; charset=utf-8');res.setHeader('cache-control','no-store');res.end(JSON.stringify(value)) }
     if (closed) return respond(503, { ok:false, code:'unavailable' })
     if (!canControl(req)) return respond(403, { ok:false, code:'control-denied' })

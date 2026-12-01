@@ -94,7 +94,7 @@ if (process.argv[2] === 'writer') {
       for(const dispose of disposals.reverse())dispose()
       assert.deepEqual(cards,[])
     }
-    legacy.apply({get(key){assert.equal(key,'sessionPersistence');return {memoryProfileRole:'dreaming'}}},{clientOnly:true})
+    legacy.apply({get(){assert.fail('client-only carrier attempted to register on the Host')}},{clientOnly:true})
   })
   test('wrong split layering refuses role mismatches before registering any hooks', async t => {
     const home=fixture(t), interactive=await import('../interactive.js'), oldHome=process.env.DSH_HOME

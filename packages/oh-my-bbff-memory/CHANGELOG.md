@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.11 — scope Memory web routes to their owner
+
+- Remove the unused worker-readback endpoint from the browser bundle carrier. Its old registration can no longer block an update.
+- Bind the remaining Memory endpoints to their owning plugin fibers, so replacing an entry releases its routes.
+
 ## 1.0.10 — keep worker controls in Hub
 
 - Hide the Dreaming card in Hub-managed work profiles. Use Hub for the private worker's status and controls. Standalone profiles keep their full Dreaming card and controls.
