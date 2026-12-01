@@ -14,7 +14,7 @@ async function main([command,...args]){
   const {values}=parseArgs({args,options:{port:{type:'string'},'service-id':{type:'string'},'dsh-entry':{type:'string'},'managed-config':{type:'string'}}});
   const registration=await readDoorRegistration(paths);
   if(!registration||Number(values.port)!==registration.port||values['managed-config']!==doorRegistrationPath(paths)||values['dsh-entry']!==registration.dshEntry||await realpath(process.execPath)!==registration.exe)throw Error('Door task registration does not match');
-  const {entry}=await verifyDoorFiles(paths,registration.digest);
+  const {entry}=await verifyDoorFiles(paths,registration.digest,registration.directoryLayout??'full');
   if(await realpath(process.argv[1])!==entry)throw Error('Door task must use the pinned file set');
   const onError=()=>console.error('Hub door: listener or diagnostic update failed');
   const door=await runDoor({paths,registration,serviceId:values['service-id'],onError});

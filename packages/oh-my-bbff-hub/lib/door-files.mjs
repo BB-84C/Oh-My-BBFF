@@ -49,8 +49,8 @@ async function dependencyRoot(name,from){
   }
 }
 
-export async function verifyDoorFiles(paths,digest){
-  const release=doorReleasePaths(paths,digest);
+export async function verifyDoorFiles(paths,digest,layout='short'){
+  const release=doorReleasePaths(paths,digest,layout);
   if(await realpath(release.dir)!==release.dir||hashFiles(await readRows(await filesAt(release.dir)))!==digest)throw Error('Staged door file-set verification failed');
   return release;
 }

@@ -17,7 +17,7 @@ export async function excludeVerifiedDoor(observed,handles,{home=resolveDshHome,
     const paths=hubPaths(await realpath(home())), reg=await readRegistration(paths), stamp=await readStatus(paths);
     if(!reg||stamp?.digest!==reg.digest||stamp.port!==reg.port)return observed;
     const row=candidates.find(x=>x.pid===stamp.pid);
-    if(!row||!samePath(row.executable,reg.exe)||!samePath(launcher(row),doorReleasePaths(paths,reg.digest).entry))return observed;
+    if(!row||!samePath(row.executable,reg.exe)||!samePath(launcher(row),doorReleasePaths(paths,reg.digest,reg.directoryLayout??'full').entry))return observed;
     held=handles.open(row.pid,{filetime:stamp.filetime});
     if(!held?.active()||held.filetime!==stamp.filetime)return observed;
     const live=held.metadata();

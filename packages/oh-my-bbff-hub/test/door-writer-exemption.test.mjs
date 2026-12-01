@@ -13,7 +13,7 @@ test('only verified door PID and FILETIME can be removed from a writer snapshot'
   const digest='a'.repeat(64), {entry}=doorReleasePaths(paths,digest), exe=process.execPath;
   const row={pid:87,creationKey:'639000000000000000',executable:exe,commandLine:`"${exe}" "${entry}" serve`,ownerId:' fixture',sessionId:2};
   const other={...row,pid:88}, observed={ownerId:row.ownerId,sessionId:row.sessionId,processes:[row,other]};
-  const stamp={pid:row.pid,filetime:'134405989396434421',digest,port:41904}, reg={digest,port:41904,exe};
+  const stamp={pid:row.pid,filetime:'134405989396434421',digest,port:41904}, reg={directoryLayout:'short',digest,port:41904,exe};
   const opts={home:()=>home,readRegistration:async()=>reg,readStatus:async()=>stamp};
   let reused=false, closed=0;
   const handles={open(pid,proof){assert.equal(pid,87);assert.deepEqual(proof,{filetime:stamp.filetime});return {active:()=>true,filetime:reused?'134405989396434422':stamp.filetime,metadata:()=>row,close:()=>closed++};}};

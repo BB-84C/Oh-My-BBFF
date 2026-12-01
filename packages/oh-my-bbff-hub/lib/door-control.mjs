@@ -14,9 +14,11 @@ export const doorDirectory=paths=>join(paths.root,'door');
 export const doorRegistrationPath=paths=>join(paths.run,'door-registration.json');
 export const doorStatusPath=paths=>join(paths.run,'door-status.json');
 export const doorTaskName=home=>'Oh-My-BBFF-Door-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
-export const doorReleasePaths=(paths,digest)=>{
+export const doorReleasePaths=(paths,digest,layout='short')=>{
   if(typeof digest!=='string'||!hashRx.test(digest))throw Error('Invalid door file-set hash');
-  const dir=join(doorDirectory(paths),digest);return {dir,entry:join(dir,'bin','bbff-door.mjs'),script:join(dir,'scripts','service.ps1')};
+  if(!['short','full'].includes(layout))throw Error('Invalid door directory layout');
+  const dir=join(doorDirectory(paths),layout==='short'?digest.slice(0,16):digest);
+  return {dir,entry:join(dir,'bin','bbff-door.mjs'),script:join(dir,'scripts','service.ps1'),wrapper:join(dir,'scripts','run-door-hidden.vbs')};
 };
 async function privateJSON(path,limit){
   try{
@@ -26,7 +28,7 @@ async function privateJSON(path,limit){
 }
 export async function readDoorRegistration(paths){
   const r=await privateJSON(doorRegistrationPath(paths),16*1024);if(!r)return null;
-  if(r.schema!==1||r.home!==paths.home||r.taskName!==doorTaskName(paths.home)||!hashRx.test(r.digest??'')||!isPort(r.port)||!tokenRx.test(r.token??'')||![r.exe,r.dshEntry].every(s=>typeof s==='string'&&isAbsolute(s)))throw Error('Invalid door registration');
+  if(r.schema!==1||r.directoryLayout!==undefined&&r.directoryLayout!=='short'||r.home!==paths.home||r.taskName!==doorTaskName(paths.home)||!hashRx.test(r.digest??'')||!isPort(r.port)||!tokenRx.test(r.token??'')||![r.exe,r.dshEntry].every(s=>typeof s==='string'&&isAbsolute(s)))throw Error('Invalid door registration');
   return r;
 }
 export async function readDoorStatus(paths){

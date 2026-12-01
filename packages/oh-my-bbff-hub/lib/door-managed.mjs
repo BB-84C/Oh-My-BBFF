@@ -13,7 +13,7 @@ import {publishDoorRoutes} from './door-routes.mjs';
 import {portIsFree} from './service.mjs';
 
 export function nativeDoorService(paths,reg){
-  const {script,entry}=doorReleasePaths(paths,reg.digest);
+  const {script,entry}=doorReleasePaths(paths,reg.digest,reg.directoryLayout??'full');
   return async action=>{
     try{
       const r=await windowsPowerShell(['-File',script,action,'-TaskName',reg.taskName,'-DshHome',reg.home,'-Port',String(reg.port),'-Node',reg.exe,'-Cli',entry,'-DshEntry',reg.dshEntry,'-ManagedConfig',doorRegistrationPath(paths)],{timeout:75000,maxBuffer:65536});
@@ -33,6 +33,9 @@ async function freeControl(excluded){
 export function doorManagement(home,adapter,{service=nativeDoorService,stage=stageDoorFiles,verify=verifyDoorFiles,publish=publishDoorRoutes}={}){
   const paths=hubPaths(home), file=doorRegistrationPath(paths);
   async function configure(saved,state){
+    const proposed=doorReleasePaths(paths,'0'.repeat(64));
+    const longest=Math.max(...[proposed.wrapper,proposed.script,proposed.entry,doorRegistrationPath(paths),paths.home,saved.exe,saved.entry].filter(p=>typeof p==='string').map(p=>p.length));
+    if(longest>=260)throw Object.assign(Error(`Door Scheduler paths require a shorter DSH_HOME or DSH/Node installation path (longest path is ${longest} characters; limit is 259). The existing door was not stopped.`),{code:'DOOR_PATH_TOO_LONG'});
     const current=await readDoorRegistration(paths);
     // A brand-new home can have no ledger yet. Existing homes must prove that
     // the actual reader will accept their committed grants before any drain.
@@ -40,14 +43,14 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
     if(!fresh&&!await privateSnapshot(paths.deviceState,{parse:parseDoorLedger}).refresh())throw Error('Invalid or unreadable device ledger; door activation refused. The existing Hub was not stopped.');
     const staged=await stage(paths), old=current&&service(paths,current);
     const excludes=[saved.config.hubPort,...(Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort])),state?.worker?.backendPort];
-    const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,token:randomBytes(32).toString('base64url')};
+    const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,directoryLayout:'short',home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,token:randomBytes(32).toString('base64url')};
     const persist=r=>writeFileAtomic(file,JSON.stringify(r)+'\n');
     const launch=async r=>{
       const ctl=service(paths,r), installed=await ctl('install');if(installed.installed!==true)throw Error('Door task not installed');
       const started=await ctl('start');if(started.running!==true)throw Error('Door task did not start');
       return started;
     };
-    if(current){await verify(paths,current.digest);await old('status');}
+    if(current){await verify(paths,current.digest,current.directoryLayout??'full');await old('status');}
     else if((await service(paths,next)('check-empty')).installed!==false)throw Error('Door task name is not available');
     if(state)await publish(paths,state,{tailscale:saved.config.tailscale});
     return {
@@ -67,7 +70,7 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
   }
   async function remove({state}={}){
     const current=await readDoorRegistration(paths);if(!current)return false;
-    await verify(paths,current.digest);
+    await verify(paths,current.digest,current.directoryLayout??'full');
     const result=await service(paths,current)('uninstall');
     if(result.installed!==false||!await portIsFree(current.port))throw Error('Door task or control port did not release');
     for(const r of Object.values(state?.instances??{}))if(r.publicPort!==null&&!await portIsFree(r.publicPort))throw Error('A configured door port is still held');
