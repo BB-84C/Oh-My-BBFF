@@ -109,7 +109,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       }
       const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36}|local-owner)\/revoke$/);
       if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);if(localGrant?.id===device?.id&&device)res.removeHeader('Set-Cookie');return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
-      const extended=multi(), viewer={local,deviceId:device?.id??null,authority:route.authority,session};
+      const extended=multi(), viewer={local,browserOwner:!!(local&&localValue?.startsWith('v2.')),deviceId:device?.id??null,authority:route.authority,session};
       if(direct){
         if(!localValue?.startsWith('v2.'))return send(res,403,{code:'LOCAL_ONLY'});
         const answer=extended?await extended.openDirect(direct[1]):direct[1]===profile()?await openDirect?.():null;

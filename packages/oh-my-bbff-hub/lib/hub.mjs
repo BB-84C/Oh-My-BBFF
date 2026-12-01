@@ -39,6 +39,7 @@ import {openProfileEscrow} from './profile-escrow.mjs';
 import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
 import {resolveOpenIntent} from './hub-open-intent.mjs';
+import {normalizeDreamingManage,writesDreaming} from './dreaming-manage.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -270,6 +271,13 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     },change:input=>{
       const r=verify.current(), binding=bindingFor(DREAMING_PROFILE);
       return control(()=>r&&binding&&base.handle(r)?.active()?endpoint(r):null,()=>secretFor(r)).change(input);
+    },async manage(input){
+      const r=verify.current(), binding=bindingFor(DREAMING_PROFILE), generation=r?.launch?.generation;
+      const active=()=>!!(generation&&binding&&workerReady()?.launch?.generation===generation&&verify.current()?.launch?.generation===generation&&base.handle(r)?.active());
+      if(!active())throw failure('DREAMING_UNAVAILABLE',503);
+      const result=await control(()=>active()?endpoint(r):null,()=>secretFor(r)).manage(input);
+      if(!active())throw failure(writesDreaming(input.command)?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE',503);
+      return result;
     }};
     const ops={...base,preflight:async r=>{await authorized(DREAMING_PROFILE,{start:true});await assertConcurrency(DREAMING_PROFILE);return base.preflight(r);}};
     workerSupervisor=makeSupervisor({store:workerStore,ops,profile:DREAMING_PROFILE,exclusive,memoryLimit:options.memoryLimit});
@@ -279,7 +287,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const processStatus=['STOPPING','BACKOFF'].includes(status)?status==='STOPPING'?'STOPPED':'FAILED':status;
     const off=health=>({revision:`${snapshot().topology.phase}:${processStatus}`,processStatus,schedule:{state:'unavailable',nextDueAt:null},commissioning:proof?{armed:false}:null,health,can:{pause:false,resume:false}});
     if(!workerControl||runtime?.verificationPending||processStatus!=='READY')return off(runtime?.lastError?{code:'worker-unavailable',...(viewer.local?{message:runtime.lastError}:{})}:null);
-    try{const v=await workerControl.status();return {...v,processStatus,can:{pause:viewer.local&&!pending.has('dreaming')&&v.can.pause,resume:viewer.local&&!pending.has('dreaming')&&v.can.resume}};}
+    try{const {manageVersion,...v}=await workerControl.status();return {...v,processStatus,can:{pause:viewer.local&&!pending.has('dreaming')&&v.can.pause,resume:viewer.local&&!pending.has('dreaming')&&v.can.resume,manage:viewer.browserOwner===true&&manageVersion===1}};}
     catch(e){return off({code:e.code==='DREAMING_WRITER_HELD'?'writer-held':e.code==='PARTITION_RECOVERY_REQUIRED'?'commissioning-recovery-required':'worker-unavailable'});}
   }
   const publicTarget=key=>hasGate(key)?`http://127.0.0.1:${row(key).publicPort}`:null;
@@ -505,6 +513,18 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         return [200,{...await workspaces(),repairs:workspaceMoves?.repairs()??[]}];
       }
       if(method==='GET'&&path==='/api/v1/dreaming')return [200,await dreaming(viewer)];
+      if(method==='POST'&&path==='/api/v1/dreaming/manage'){
+        if(!viewer.local||!viewer.browserOwner||viewer.managementGrant)return [403,{ok:false,code:'LOCAL_ONLY'}];
+        const input=await body(), command=normalizeDreamingManage(input);
+        if(!command)return [400,{ok:false,code:'invalid-manage-command'}];
+        if(!workerControl?.manage)return [503,{ok:false,code:'worker-state-unavailable'}];
+        const write=writesDreaming(command.command);
+        if(pending.has(DREAMING_PROFILE)||workerSupervisor?.isActionPending()||pending.has('dreaming'))return [409,{ok:false,code:'worker-busy'}];
+        if(write)pending.set('dreaming','owner-management');
+        try{return await workerControl.manage(input);}
+        catch(e){return [503,{ok:false,code:write&&(e.code==='DREAMING_OUTCOME_UNKNOWN'||!e.status)?'DREAMING_OUTCOME_UNKNOWN':'worker-state-unavailable'}];}
+        finally{if(write)pending.delete('dreaming');}
+      }
       if(method==='POST'&&path==='/api/v1/dreaming/schedule'){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         if(pending.has('dreaming')||pending.has(DREAMING_PROFILE)||workerSupervisor?.isActionPending())throw failure('ACTION_PENDING');

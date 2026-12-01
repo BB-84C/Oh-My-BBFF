@@ -1,4 +1,5 @@
 import {createHash,randomBytes} from 'node:crypto';
+import {knownDreamingManageError,normalizeDreamingManage,projectDreamingManage,writesDreaming} from './dreaming-manage.mjs';
 import {createReadStream} from 'node:fs';
 import {lstat,readFile,realpath,mkdir,writeFile,unlink} from 'node:fs/promises';
 import {isAbsolute,join,resolve} from 'node:path';
@@ -270,10 +271,10 @@ export function peerOf(store,profile,proof){
     return false;
   };
 }
-async function boundedJson(response){
+async function boundedJson(response,limit=64*1024){
   const reader=response.body?.getReader();if(!reader)throw error('DREAMING_UNAVAILABLE');
   const chunks=[];let total=0;
-  try{for(;;){const {done,value}=await reader.read();if(done)break;if((total+=value.length)>64*1024)throw error('DREAMING_UNAVAILABLE');chunks.push(Buffer.from(value));}}
+  try{for(;;){const {done,value}=await reader.read();if(done)break;if((total+=value.length)>limit)throw error('DREAMING_UNAVAILABLE');chunks.push(Buffer.from(value));}}
   finally{await reader.cancel().catch(()=>{});}
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('DREAMING_UNAVAILABLE');}
 }
@@ -300,13 +301,14 @@ function lastDreamingRun(raw){
 }
 export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fetch}){
   const serial=partitionStartup();
-  async function request(body){
+  async function request(body,{management=false}={}){
     const endpoint=await getEndpoint(), secret=await getSecret();
     if(typeof endpoint!=='string'||!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(endpoint)||Number(endpoint.split(':').at(-1))>65535||typeof secret!=='string'||!/^[\w-]{43}$/.test(secret))throw error('DREAMING_UNAVAILABLE');
     let response;
     try{response=await fetchImpl(endpoint+CONTROL_PATH,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(body?20000:5000),headers:{Authorization:'Bearer '+secret,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});}
     catch{throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');}
-    let data;try{data=await boundedJson(response);}catch{throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');}
+    let data;try{data=await boundedJson(response,management&&body.command==='models'?1024*1024:64*1024);}catch{throw error(body?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');}
+    if(management)return {status:response.status,data};
     if(!response.ok||data?.ok!==true){
       const code=data?.code;
       if(code==='writer-held')throw error('DREAMING_WRITER_HELD');
@@ -327,10 +329,22 @@ export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fet
     const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)||recovery&&['paused','active'].includes(state)};
     const lastRun=lastDreamingRun(data.lastRun);
     const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled,lastRun===undefined?'unavailable':lastRun]);
-    return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps,...(lastRun===undefined?{}:{lastRun})},autoWake:data.autoWake};
+    return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps,...(data.manageVersion===1?{manageVersion:1}:{}),...(lastRun===undefined?{}:{lastRun})},autoWake:data.autoWake};
   }
   return {
     status:async()=>(await current()).view,
+    manage:input=>serial(async()=>{
+      const command=normalizeDreamingManage(input);if(!command)return [400,{ok:false,code:'invalid-manage-command'}];
+      const live=(await current()).view;
+      if(live.manageVersion!==1)return [409,{ok:false,code:'manage-unavailable'}];
+      if(!live.commissioning.armed&&!['view','models','configure'].includes(command.command))return [409,{ok:false,code:'commissioning-required'}];
+      const {status,data}=await request(command,{management:true});
+      if(data?.ok===false&&knownDreamingManageError(status,data.code))return [status,{ok:false,code:data.code}];
+      const pending=status===202&&['configure','retry-apply'].includes(command.command), result=data?.ok===true&&projectDreamingManage(command,data.result);
+      if(!result||!(status===200||pending)||pending&&!result.pending?.length||status===200&&['configure','retry-apply'].includes(command.command)&&result.pending?.length)
+        throw error(writesDreaming(command.command)?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE');
+      return [status,{ok:true,result}];
+    }),
     change:input=>serial(async()=>{
       const {action,expectedRevision,confirm}=input??{};
       if(!['pause','resume'].includes(action)||typeof expectedRevision!=='string'||Object.keys(input).some(k=>!['action','expectedRevision','confirm'].includes(k)))throw error('BAD_REQUEST');

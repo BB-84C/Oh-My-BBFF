@@ -172,6 +172,12 @@ test('initial local confirmation restores prior policy with arm, later pause/res
     assert.equal(url,'http://127.0.0.1:57001'+api.CONTROL_PATH);assert.equal(options.headers.Authorization,'Bearer '+secret);assert.equal(options.redirect,'error');
     if(!options.body)return Response.json(view);
     const args=JSON.parse(options.body);calls.push(args);
+    if(args.action==='manage'){
+      assert.equal(args.version,1);
+      if(args.command==='rotate')return Response.json({ok:false,code:'worker-busy',private:'do not expose'},{status:409});
+      if(args.command==='configure')return Response.json({ok:true,result:{revision:'owner-revision',settings:{modelRoute:null,wakeIntervalHours:6,rotationEnabled:true,rotationContextRatio:0.8},effective:{modelRoute:null,lastRequestRoute:null,wakeIntervalHours:6},pending:['commissioning'],private:'do not expose'}},{status:202});
+      assert.fail('Unexpected management command');
+    }
     if(args.action==='arm'){
       assert.deepEqual(args,{action:'arm',confirm:true,commissioningId:f.activationId,residentSessionId:proof.residentSessionId,taskId:proof.residentTaskId});
       view.commissioning={armed:true,route:{provider:'owner-private',model:'saved-model'}};view.schedule.status='active';view.health={code:null};return Response.json({ok:true,commissioning:view.commissioning});
@@ -187,6 +193,14 @@ test('initial local confirmation restores prior policy with arm, later pause/res
   assert.notEqual(completed.revision,initial.revision,'a finished run changes the card revision even if schedule and commissioning did not change');
   view.lastRun={...lastRun,endedAt:lastRun.startedAt-1};assert.equal(Object.hasOwn(await controller.status(),'lastRun'),false);
   await assert.rejects(controller.change({action:'resume',expectedRevision:initial.revision}),{code:'CONFIRMATION_REQUIRED'});assert.deepEqual(calls,[]);
+  assert.deepEqual(await controller.manage({version:1,command:'view'}),[409,{ok:false,code:'manage-unavailable'}]);
+  view.manageVersion=1;
+  assert.deepEqual(await controller.manage({version:1,command:'view',confirm:true}),[400,{ok:false,code:'invalid-manage-command'}]);
+  assert.deepEqual(await controller.manage({version:1,command:'rotate',expectedRevision:'owner-revision',confirm:true}),[409,{ok:false,code:'commissioning-required'}]);
+  assert.deepEqual(calls,[]);
+  const [saved,answer]=await controller.manage({version:1,command:'configure',expectedRevision:'owner-revision',confirm:true,settings:{wakeIntervalHours:6}});
+  assert.equal(saved,202);assert.deepEqual(answer.result.pending,['commissioning']);assert.equal(answer.result.private,undefined);
+  calls.length=0;
   const done=await controller.change({action:'resume',expectedRevision:initial.revision,confirm:true});assert.equal(done.schedule.state,'active');assert.equal(done.commissioning.armed,true);assert.ok(!JSON.stringify(done).includes('owner-private'));
   await assert.rejects(controller.change({action:'pause',expectedRevision:initial.revision}),{code:'STALE_REVISION'});
   const paused=await controller.change({action:'pause',expectedRevision:done.revision});assert.equal(paused.schedule.state,'paused');assert.equal(calls.length,2);
