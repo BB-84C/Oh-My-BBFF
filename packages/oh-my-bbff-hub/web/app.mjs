@@ -1195,6 +1195,106 @@ async function createProfile(){
   paint();
 }
 
+// Workspace reassignment: the Hub supplies the plan and owns all process changes.
+const moveWorkspace={choices:[],busy:false,plan:null,epoch:0};
+const workspaceMoveAllowed=()=>viewer?.local===true&&may('moveWorkspaces');
+const workspaceMoveTargets=from=>rows.filter(row=>row.role==='work'&&row.profile!==from).map(row=>row.profile);
+function workspaceMoveChoices(){
+  return (atlas?.items??[]).filter(row=>typeof row.workspaceId==='string'&&rows.some(instance=>instance.profile===row.profile&&instance.role==='work')&&workspaceMoveTargets(row.profile).length);
+}
+function paintWorkspaceMove(){
+  const button=$('workspaceMoveGo'), dialog=$('workspaceMoveDialog');
+  button.hidden=!workspaceMoveAllowed()||!atlas?.revision||!workspaceMoveChoices().length;
+  button.disabled=!online||moveWorkspace.busy;
+  const review=moveWorkspace.plan;
+  if(dialog.open&&(!workspaceMoveAllowed()||!atlas))dialog.close();
+  if(dialog.open&&review&&!moveWorkspace.busy&&review.revision!==atlas?.revision){
+    moveWorkspace.plan=null;$('workspaceMoveApply').hidden=true;
+    workspaceMoveNote('The workspace assignments changed. Cancel and review again.');
+  }
+}
+function workspaceMoveNote(text){const p=$('workspaceMoveNotice');p.hidden=!text;put(p,text);}
+function openWorkspaceMove(){
+  if(!workspaceMoveAllowed()||!online||moveWorkspace.busy||!atlas?.revision)return;
+  const dialog=$('workspaceMoveDialog'), source=$('workspaceMoveSource');
+  moveWorkspace.choices=workspaceMoveChoices();
+  const counts=new Map();for(const row of moveWorkspace.choices){const key=row.name??row.path;counts.set(key,(counts.get(key)??0)+1);}
+  source.replaceChildren(new Option('Choose a workspace',''),...moveWorkspace.choices.map(row=>{
+    const name=row.name??row.path;
+    return new Option(counts.get(name)>1&&row.path!==name?`${name} · ${row.path} (${row.profile})`:`${name} (${row.profile})`,row.workspaceId);
+  }));
+  moveWorkspace.plan=null;
+  $('workspaceMoveForm').hidden=false;$('workspaceMoveReview').hidden=false;$('workspaceMoveApply').hidden=true;
+  $('workspaceMoveBlockers').hidden=true;workspaceMoveNote('');
+  put($('workspaceMoveTitle'),'Move a workspace');put($('workspaceMoveLine'),'Choose a workspace and the profile it should open in.');
+  chooseWorkspace();dialog.showModal();
+}
+function chooseWorkspace(){
+  const row=moveWorkspace.choices.find(item=>item.workspaceId===$('workspaceMoveSource').value);
+  const targets=row?workspaceMoveTargets(row.profile):[], select=$('workspaceMoveTarget');
+  select.replaceChildren(new Option('Choose a profile',''),...targets.map(profile=>new Option(profile,profile)));select.disabled=!targets.length;
+  $('workspaceMoveReview').disabled=true;
+  const path=$('workspaceMovePath');path.hidden=!row?.path;put(path,row?.path??'');
+}
+async function previewWorkspaceMove(){
+  const dialog=$('workspaceMoveDialog'), row=moveWorkspace.choices.find(item=>item.workspaceId===$('workspaceMoveSource').value), to=$('workspaceMoveTarget').value;
+  const current=atlas?.items?.find(item=>item.workspaceId===row?.workspaceId);
+  if(!workspaceMoveAllowed()||!online||moveWorkspace.busy||!row||!atlas?.revision||current?.profile!==row.profile||!workspaceMoveTargets(row.profile).includes(to)){
+    workspaceMoveNote('The workspace assignments changed. Cancel and review again.');return;
+  }
+  const revision=atlas.revision, epoch=++moveWorkspace.epoch;
+  moveWorkspace.busy=true;paintWorkspaceMove();$('workspaceMoveReview').disabled=true;$('workspaceMoveSource').disabled=$('workspaceMoveTarget').disabled=true;
+  workspaceMoveNote('Checking this move. Nothing has changed.');
+  try{
+    const sent=await call('workspaces/move/preview',{workspaceId:row.workspaceId,from:row.profile,to,expectedRevision:revision}), plan=sent.body;
+    if(epoch!==moveWorkspace.epoch||!dialog.open)return;
+    if(!sent.ok||plan?.from!==row.profile||plan?.to!==to||typeof plan.planId!=='string'||typeof plan.path!=='string'||!plan.path)throw Error(refusal(plan,'Could not review this move. Nothing was changed.'));
+    if(revision!==atlas?.revision)throw Error('The workspace assignments changed. Cancel and review again.');
+    moveWorkspace.plan={id:plan.planId,revision,workspaceId:row.workspaceId,name:row.name??row.path,to};
+    put($('workspaceMoveTitle'),'Review workspace move');
+    put($('workspaceMoveLine'),`${row.name??plan.path} · ${plan.from} → ${plan.to}`);
+    put($('workspaceMovePath'),plan.path);$('workspaceMovePath').hidden=false;
+    $('workspaceMoveForm').hidden=true;$('workspaceMoveReview').hidden=true;
+    const blockers=Array.isArray(plan.blockers)?plan.blockers:[], stopped=Array.isArray(plan.profilesToStop)?plan.profilesToStop:[];
+    const stopNames=stopped.filter(id=>typeof id==='string').join(' and '), canApply=plan.canApply===true&&!blockers.length;
+    cutoverList($('workspaceMoveBlockers'),blockers.map(item=>item.reason??'The Hub could not verify this move.'));
+    $('workspaceMoveBlockers').hidden=!blockers.length;
+    workspaceMoveNote(canApply?(stopNames?`The Hub will briefly stop ${stopNames} to move this workspace.`:'No instance needs to stop for this move.'):'This workspace cannot be moved as shown. Nothing has changed.');
+    $('workspaceMoveApply').hidden=!canApply;
+    if(!canApply)moveWorkspace.plan=null;
+    $('workspaceMoveBack').focus();
+  }catch(e){if(epoch===moveWorkspace.epoch&&dialog.open)workspaceMoveNote(e.message);}
+  finally{
+    moveWorkspace.busy=false;paintWorkspaceMove();$('workspaceMoveSource').disabled=false;
+    $('workspaceMoveTarget').disabled=!row;$('workspaceMoveReview').disabled=!row||!to;
+  }
+}
+async function applyWorkspaceMove(){
+  const plan=moveWorkspace.plan;
+  if(!plan||moveWorkspace.busy||!online||!workspaceMoveAllowed()||plan.revision!==atlas?.revision)return;
+  moveWorkspace.plan=null;moveWorkspace.busy=true;$('workspaceMoveDialog').close();paintWorkspaceMove();
+  note('atlasFlash','Moving the workspace…');
+  try{
+    const done=await submit('workspaces/move',{planId:plan.id,confirm:true},message=>note('atlasFlash',message));
+    if(!done)return;
+    const fresh=await get('workspaces'), current=fresh.ok?await fresh.json():null;
+    if(Array.isArray(current?.items)&&current.items.some(item=>item.workspaceId===plan.workspaceId&&item.profile===plan.to)){
+      atlas=current;paintAtlas();note('atlasFlash',`${plan.name} now opens in ${plan.to}.`);
+    }else note('atlasFlash','The Hub finished the move, but the new assignment could not be read back. Refresh the page before trying again.');
+  }catch{note('atlasFlash','Could not verify the result. Check the current profile before trying again.');}
+  finally{moveWorkspace.busy=false;paintWorkspaceMove();}
+}
+function wireWorkspaceMove(){
+  const dialog=$('workspaceMoveDialog');
+  $('workspaceMoveGo').onclick=openWorkspaceMove;
+  $('workspaceMoveSource').onchange=chooseWorkspace;
+  $('workspaceMoveTarget').onchange=()=>{$('workspaceMoveReview').disabled=!$('workspaceMoveTarget').value;};
+  $('workspaceMoveForm').onsubmit=e=>{e.preventDefault();void previewWorkspaceMove();};
+  $('workspaceMoveBack').onclick=()=>dialog.close();
+  $('workspaceMoveApply').onclick=()=>void applyWorkspaceMove();
+  dialog.addEventListener('close',()=>{moveWorkspace.epoch++;moveWorkspace.plan=null;});
+}
+
 function placeRow(item){
   const row=$('placeTemplate').content.firstElementChild.cloneNode(true), path=row.querySelector('[data-ref=path]');
   row.querySelector('[data-ref=name]').textContent=String(item.name??item.path??'');
@@ -1205,6 +1305,8 @@ function placeRow(item){
 function paintAtlas(){
   const view=app.dataset.view, shown=!!atlas&&may('workspaces')&&(view==='live'||view==='offline');
   $('workspaces').hidden=!shown;
+  paintWorkspaceMove();
+  if($('laterWorkspaceMove'))$('laterWorkspaceMove').hidden=workspaceMoveAllowed();
   if(!shown)return;
   const fallback=atlas.defaultProfile, own=atlas.items.filter(item=>item.source==='explicit'), rest=atlas.items.filter(item=>item.source!=='explicit');
   put($('atlasCount'),String(atlas.items.length));
@@ -1707,6 +1809,7 @@ function createFromSource(){
 
 wireProfileSetup();
 wireImpact();
+wireWorkspaceMove();
 $('hubHost').textContent=location.host;
 void refresh();
 setInterval(refresh,2500);

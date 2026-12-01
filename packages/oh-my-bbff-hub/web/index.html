@@ -333,6 +333,8 @@
           </header>
           <article id="atlas" class="card shelf" aria-labelledby="workspacesTitle">
             <p id="atlasLine" class="shelf-line shelf-lead"></p>
+            <div class="workspace-move-actions"><button id="workspaceMoveGo" class="button button-primary" type="button" hidden>Move a workspace</button></div>
+            <p id="atlasFlash" class="unit-flash" role="status" hidden></p>
             <ul id="atlasRows" class="places"></ul>
             <details id="atlasRest" class="more" hidden>
               <summary><span class="more-label" id="atlasRestLabel"></span></summary>
@@ -378,7 +380,7 @@
             <details class="more">
               <summary><span class="more-label">Not yet available</span><span class="more-preview">5</span></summary>
               <ul class="later">
-                <li><p>Move a workspace to another profile</p><p>Its sessions and scheduled tasks would have to move with it.</p></li>
+                <li id="laterWorkspaceMove"><p>Move a workspace to another profile</p><p>Its sessions and scheduled tasks would have to move with it.</p></li>
                 <li><p>Delete a profile</p><p>A workspace, a running instance or a scheduled task may still depend on it.</p></li>
                 <li><p>Change Dreaming settings here</p><p>From this page it can only be paused and resumed.</p></li>
                 <li><p>Open DSH straight into a workspace</p><p>Open takes you to the profile. You choose the workspace there.</p></li>
@@ -397,6 +399,24 @@
           <div class="cutover-actions">
             <button id="impactClose" class="button" type="button" autofocus>Close</button>
             <button id="impactApply" class="button button-primary" type="button" hidden>Apply change</button>
+          </div>
+        </div>
+      </dialog>
+      <dialog id="workspaceMoveDialog" class="cutover-dialog" aria-labelledby="workspaceMoveTitle" aria-describedby="workspaceMoveLine">
+        <div class="cutover-dialog-body">
+          <h3 id="workspaceMoveTitle">Move a workspace</h3>
+          <p id="workspaceMoveLine">Choose a workspace and the profile it should open in.</p>
+          <form id="workspaceMoveForm" class="workspace-move-form">
+            <label class="bootstrap-field">Workspace<select id="workspaceMoveSource" class="field field-select" required autofocus></select></label>
+            <label class="bootstrap-field">Move to<select id="workspaceMoveTarget" class="field field-select" required></select></label>
+          </form>
+          <p id="workspaceMovePath" class="shelf-note workspace-move-path" hidden></p>
+          <ul id="workspaceMoveBlockers" class="cutover-list" hidden></ul>
+          <p id="workspaceMoveNotice" class="shelf-note" role="status" hidden></p>
+          <div class="cutover-actions">
+            <button id="workspaceMoveBack" class="button" type="button">Cancel</button>
+            <button id="workspaceMoveReview" class="button button-primary" type="submit" form="workspaceMoveForm">Review move</button>
+            <button id="workspaceMoveApply" class="button button-primary" type="button" hidden>Move workspace</button>
           </div>
         </div>
       </dialog>

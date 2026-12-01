@@ -59,6 +59,11 @@ export async function inspectCutover({home,port,snapshot,adapter,hubIdentity}){
   return {prior,stop,blockers,stamp:runtimeStamp(prior)};
 }
 const SESSION=/^(?:session|worker|agent)-[a-zA-Z0-9_-]{1,172}$/;
+export async function readWorkspaceMoveSessionCwds(home,ids){
+  const wanted=new Set(ids);if(wanted.size>4096||[...wanted].some(id=>!SESSION.test(id)))throw fail('WORKSPACE_TASK_OWNER_UNKNOWN','Verify the native session targets before reassigning this workspace.');
+  if(!wanted.size)return {};
+  const {headers}=await directIds(home,wanted);return Object.fromEntries(Object.entries(headers).filter(([,h])=>typeof h.cwd==='string').map(([id,h])=>[id,h.cwd]));
+}
 const headerLimit=64*1024;
 async function directIds(home,ids){
   const root=join(home,'sessions'), headers=Object.create(null), seen=new Set(), unreadable=new Set(), decoder=new TextDecoder('utf-8',{fatal:true});

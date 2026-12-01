@@ -12,6 +12,10 @@ If the management tool prevents the escape instance from opening, stop that exac
 
 On the next `dsh bbff-hub setup`, with the escape instance stopped, Hub detects the removal and revokes only its dedicated management credential. It does not reinstall the removed bundle. If the current Hub has not provisioned the bundle because the escape instance was running, stop only that instance and rerun setup. Do not add a bearer token to the profile patch or the command line.
 
+## Recover an interrupted workspace move
+
+If the Hub reports a workspace move needs repair, keep the two named work profiles stopped. Their hold is persisted under `hub/run/workspace-moves/<id>/receipt.json` for the verified target home. The `0-before-*` and `1-before-*` files are the source and destination preimages; the corresponding `*-after-*` files are the planned outputs. Compare their hashes with the receipt before any repair. The goal is exactly one owner of the native workspace record, its session memberships and its schedule rows, with the matching Hub workspace rule. Do not touch shared session logs, Team bindings, the approved partition activation, or any other profile. Do not retry a partial move or clear its hold by deleting the receipt. If any root or writer is uncertain, stop and preserve the evidence for the recovery assistant.
+
 ## Recover an interrupted profile escrow
 
 If Profiles shows **Recovery needed**, do not start, recreate, or reuse that profile name. The hold survives Hub restart. The receipt is `hub/run/profile-escrow/<id>/receipt.json` in the verified target home. The original directory is either still under `profiles/<name>` or preserved at `hub/run/profile-escrow/<id>/profile`. Verify its exact physical birth and same volume against the receipt. Preserve both paths and the receipt until the owner approves repair; never overwrite an existing path or recursively delete either directory. A fully archived entry has one Restore action which restores the same directory stopped.

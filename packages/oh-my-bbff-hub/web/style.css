@@ -2145,3 +2145,11 @@ a.button {
 .phase-impact li { padding: 9px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .phase-impact li p { margin: 3px 0 0; font-size: .875rem; }
 #impactNotice { margin-top: 10px; }
+
+/* Workspace move review reuses Hub's confirmation dialog and fields. */
+.workspace-move-actions:has(button:not([hidden])) { padding: 0 24px 14px; }
+.workspace-move-form { display: grid; gap: 8px; margin-top: 12px; }
+.workspace-move-path { overflow-wrap: anywhere; }
+#workspaceMoveNotice { margin-top: 12px; }
+#workspaceMoveDialog .button, .workspace-move-actions .button { min-height: 44px; }
+@media (max-width: 540px) { .workspace-move-actions:has(button:not([hidden])) { padding-inline: 16px; } }
