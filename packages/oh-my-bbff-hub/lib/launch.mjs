@@ -103,12 +103,12 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
       return own;
     },
-    async attestPeer(row,candidate,expected){
+    async attestPeer(row,candidate,expected,{requireListener=true}={}){
       if(expected&&(row?.launch?.activationDigest!==expected.activationDigest||row?.launch?.storageRoot!==expected.storageRoot))return false;
       // A matching PID is not enough: verify the saved birth, owner/session,
       // actual executable/argv, and immutable launch receipt for this profile.
       if(!row?.launch||!sameIdentity(row.process,candidate))return false;
-      try{return matchesSpec(candidate,await receipt(row))&&await adapter.listener(row.backendPort)===candidate.pid;}catch{return false;}
+      try{return matchesSpec(candidate,await receipt(row))&&(!requireListener||await adapter.listener(row.backendPort)===candidate.pid);}catch{return false;}
     },
     async prepare(generation,row){
       const port=stablePort&&row.backendPort!==null?row.backendPort:await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
@@ -176,9 +176,9 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(r.status===401)canaryCookie=null;
       return {...sample,healthy:r.status===200&&text.includes('DeepSeek Harness')};
     },
-    async exchangeAt(row,authority){
+    async exchangeAt(row,authority,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      if(!token||await adapter.listener(row.backendPort)!==row.process?.pid)return null;
+      if(!token||!(verified?verified():await adapter.listener(row.backendPort)===row.process?.pid))return null;
       return new Promise((resolve,reject)=>{
         const req=httpGet({hostname:'127.0.0.1',port:row.backendPort,path:'/?token='+token,headers:{Host:authority},signal:AbortSignal.timeout(2500)},res=>{
           res.resume();const cookies=res.headers['set-cookie']??[], cookie=cookies[0];
@@ -186,9 +186,9 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
         });req.on('error',()=>reject(Error('Native sign-in request failed')));
       });
     },
-    async openNative(row){
+    async openNative(row,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      if(!token||await adapter.listener(row.backendPort)!==row.process?.pid)return null;
+      if(!token||!(verified?verified():await adapter.listener(row.backendPort)===row.process?.pid))return null;
       const location=`http://127.0.0.1:${row.backendPort}/`;
       const response=await fetch(location+'?token='+token,{redirect:'manual',signal:AbortSignal.timeout(2500)});
       await response.body?.cancel();

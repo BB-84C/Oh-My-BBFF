@@ -94,7 +94,7 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, queued=null, busy=false, cached=null, sampling=null, armingRepair=false;
   const save=async next=>{await j.save(next);current=next;};
@@ -112,7 +112,7 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
   const observe=()=>{
     if(!sampling&&(!cached||now()-cached.at>=5000)){
       const record=current;
-      sampling=Promise.resolve().then(inspect).then(async result=>{
+      sampling=Promise.resolve().then(observeInspect).then(async result=>{
         if(record?.phase==='rolled-back'&&terminalUndo)try{await terminalUndo(record);return {...result,undoId:record.plan.id};}
         catch(e){return {...result,undoId:record.plan.id,undoError:e.message};}
         return result;

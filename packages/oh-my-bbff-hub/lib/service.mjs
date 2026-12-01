@@ -39,24 +39,38 @@ export async function requestVerifiedDrain(record,{adapter,sessionCookie,request
   const res=await request(origin+'/api/v1/hub/shutdown',{method:'POST',redirect:'manual',headers:{Origin:origin,Cookie:await sessionCookie(),'X-BBFF-Hub-Service':record.serviceId},signal:AbortSignal.timeout(5000)});
   if(res.status!==202)throw Error(`Owned Hub rejected drain (${res.status})`);
 }
-export async function controlService(action,serviceId,port,{home=resolveDshHome(),adapter=windowsAdapter()}={}){
+export async function controlService(action,serviceId,port,{home=resolveDshHome(),adapter=windowsAdapter(),readReceipt=()=>readServiceReceipt(home),request=fetch,now=Date.now,sleep:delay=sleep,sessionCookie}={}){
   if(!validServiceId(serviceId)||!isPort(port))throw Error('Invalid service registration parameters');
-  const record=await readServiceReceipt(home), listener=await adapter.listener(port);
+  const record=await readReceipt(), listener=await adapter.listener(port);
   if(listener===null){
-    if(record?.serviceId===serviceId&&sameIdentity(await adapter.inspect(record.id.pid),record.id))throw Error('Hub process lives without its expected listener; refusing blind termination');
+    if(record?.serviceId===serviceId&&record.port===port&&sameIdentity(await adapter.inspect(record.id.pid),record.id)){
+      if(action==='status')return {running:false,port,pid:record.id.pid,creationKey:record.id.creationKey,listenerMissing:true};
+      throw Error('Hub process lives without its expected listener; refusing blind termination');
+    }
     return {running:false,port};
   }
   if(!record||record.serviceId!==serviceId||record.port!==port||record.id?.pid!==listener||!sameIdentity(await adapter.inspect(listener),record.id))throw Error('Port is occupied by an unverified service');
   if(action==='status')return {running:true,port,pid:listener,creationKey:record.id.creationKey};
   if(action!=='drain')throw Error('Unknown service control');
-  await requestVerifiedDrain(record,{adapter,sessionCookie:async()=>{
+  await requestVerifiedDrain(record,{adapter,request,sessionCookie:sessionCookie??(async()=>{
     const authority=`127.0.0.1:${port}`, auth=await openAuth(hubPaths(home),authority,{initialize:false});
     return auth.serviceCookie();
-  }});
-  const end=Date.now()+30000;
-  while(Date.now()<end){
-    if(!sameIdentity(await adapter.inspect(listener),record.id)&&await adapter.listener(port)===null)return {running:false,port,stoppedPid:listener};
-    await sleep(500);
-  }
-  throw Error('Verified Hub has not stopped; task is disabled, DSH child was not signalled');
+  })});
+  const gone=async()=>{
+    const socket=await adapter.listener(port), alive=sameIdentity(await adapter.inspect(listener),record.id);
+    if(socket!==null&&(socket!==listener||!alive))throw Error('An unverified listener appeared during Hub drain');
+    return socket===null&&!alive;
+  };
+  const until=async ms=>{const end=now()+ms;while(now()<end){if(await gone())return true;await delay(500);}return gone();};
+  const done={running:false,port,stoppedPid:listener};
+  if(await until(30000))return done;
+  // Legacy Hub may close its sockets yet hold a native probe/operation open.
+  // This fallback requires the authenticated drain acknowledgement above,
+  // plus unchanged durable identity and an empty listener at time of signal.
+  const latest=await readReceipt();
+  if(latest?.serviceId!==serviceId||latest.port!==port||!sameIdentity(latest.id,record.id)||await adapter.listener(port)!==null)throw Error('Verified Hub drain did not finish; no process was signalled');
+  if(await gone())return done;
+  await adapter.terminateHub(record.id); // Exact root handle only; never walk detached DSH descendants.
+  if(await until(5000))return {...done,completedBySignal:true};
+  throw Error('Verified Hub did not exit after drain; no DSH child was signalled');
 }

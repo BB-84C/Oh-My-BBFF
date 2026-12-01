@@ -88,7 +88,7 @@ export function makePairHandler(devices,{returnProfile}={}){
   }
   return pair;
 }
-export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
+export function createGate({endpoint,devices,target,exchange,onError=()=>{},onConnectError=()=>{}}){
   const tickets=new Map(), exchanged=new Map(), sockets=new Set(), tracked=new Map(), revoked=new Set();
   const pair=makePairHandler(devices);
   const release=devices.onRevoke(id=>{revoked.add(id);for(const s of tracked.get(id)??[])s.destroy();tracked.delete(id);});
@@ -144,7 +144,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       const id=u.pathname.slice(launchPath.length), t=tickets.get(id);
       if(!t||t.expires<=Date.now()||t.device!==device.id||t.cookie!==cookieKey(devices.cookieValue(req.headers.cookie))||t.authority!==route.authority||t.generation!==up.generation)return send(res,401,'Launch expired. Open DSH again from the Hub.');
       tickets.delete(id);
-      const cookie=await exchange(up,route.authority);
+      const cookie=await Promise.resolve().then(()=>exchange(up,route.authority)).catch(e=>{onConnectError(up);throw e;});
       if(!cookie)return send(res,401,'DSH sign-in failed. Open DSH again from the Hub.');
       if(req.socket.destroyed||revoked.has(device.id))return;
       const native=route.scheme==='https'&&!/;\s*Secure(?:;|$)/i.test(cookie)?cookie+'; Secure':cookie;
@@ -172,7 +172,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       res.writeHead(incoming.statusCode,headers);res.flushHeaders();incoming.pipe(res);
       incoming.on('error',()=>res.destroy());res.on('close',()=>incoming.destroy());
     });
-    out.on('error',()=>{if(!res.headersSent)send(res,502,'DSH connection unavailable.');else res.destroy();});
+    out.on('error',()=>{onConnectError(up);if(!res.headersSent)send(res,502,'DSH connection unavailable.');else res.destroy();});
     res.on('close',()=>out.destroy());req.pipe(out);
   })().catch(e=>{onError(e);if(!res.headersSent)send(res,500,'Hub request failed.');else res.destroy();}));
   server.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});
@@ -191,7 +191,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{}}){
       if(first.length)socket.write(first);if(head.length)peer.write(head);
       peer.on('error',()=>socket.destroy());socket.once('close',()=>peer.destroy());peer.once('close',()=>socket.destroy());socket.pipe(peer).pipe(socket);
     });
-    out.on('response',reply=>{reply.resume();reject(reply.statusCode,'Upgrade rejected');});out.on('error',()=>socket.destroy());socket.once('close',()=>out.destroy());out.end();
+    out.on('response',reply=>{reply.resume();reject(reply.statusCode,'Upgrade rejected');});out.on('error',()=>{onConnectError(up);socket.destroy();});socket.once('close',()=>out.destroy());out.end();
   })().catch(()=>socket.destroy()));
   return {server,dropAuthority(authority){for(const s of sockets)if(s.bbffAuthority===authority)s.destroy();},dropOld(generation){for(const s of sockets)if(s.bbffGeneration&&s.bbffGeneration!==generation)s.destroy();},async close(){release();for(const socket of sockets)socket.destroy();if(server.listening)await new Promise(resolve=>server.close(resolve));}};
 }

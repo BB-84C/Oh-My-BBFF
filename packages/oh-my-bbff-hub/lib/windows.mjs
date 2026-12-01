@@ -7,13 +7,18 @@ export function windowsAdapter(platform=process.platform) {
   const call=async args=>{
     if(platform!=='win32')throw Object.assign(Error('UNSUPPORTED: Hub child lifecycle has only a Windows implementation'),{code:'UNSUPPORTED'});
     let stdout;
-    try{({stdout}=await windowsPowerShell(['-File',helper,...args],{timeout:args[0]==='terminate'?65000:12000,maxBuffer:2*1024*1024}));}
+    try{({stdout}=await windowsPowerShell(['-File',helper,...args],{timeout:args[0].startsWith('terminate')?65000:12000,maxBuffer:2*1024*1024}));}
     catch(e){throw Error('Windows process verification failed; no replacement was started',{cause:e});}
     return JSON.parse(stdout.trim());
   };
   return {
     get supported(){return platform==='win32';},
     inspect:pid=>call(['identity',String(pid)]),inventory:()=>call(['inventory',String(process.pid)]),listener:port=>call(['listener',String(port)]),
+    census:ports=>call(['census',String(process.pid),Buffer.from(JSON.stringify([...new Set(ports)])).toString('base64')]),
+    async terminateHub(expected){
+      const confirmed=await call(['terminate-hub',String(expected.pid),Buffer.from(JSON.stringify(expected)).toString('base64')]);
+      if(!confirmed)throw Error('STOP_UNVERIFIED: exact Hub process handle was not terminated');
+    },
     async terminate(expected){
       const confirmed=await call(['terminate',String(expected.pid),Buffer.from(JSON.stringify(expected)).toString('base64')]);
       if(!confirmed)throw Error('STOP_UNVERIFIED: exact process handle was not terminated');

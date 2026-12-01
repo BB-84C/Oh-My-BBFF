@@ -23,6 +23,7 @@ import {tailscalePlan} from './remote/transports.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
+import {hubCommand} from './command-proof.mjs';
 
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
@@ -62,13 +63,7 @@ export async function dshInvocation(scriptPath=process.argv[1],exe=process.execP
   }
   throw Error('Run this command through the installed DSH launcher: dsh bbff-hub');
 }
-export function isSetupCarrier(identity,{entry,exe}){
-  const argv=[...(identity?.commandLine??'').matchAll(/"([^"]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
-  const casePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
-  if(!casePath(identity?.executable,exe)||!(/^(?:node|node\.exe)$/i.test(argv[0]??'')||casePath(argv[0],exe))||!casePath(argv[1],entry))return false;
-  const args=argv.slice(2), control=args[0]==='--profile'?args.splice(0,2)[1]:args.shift();
-  return control==='bbff-hub'&&args.shift()==='setup'&&(args.length===0||args.length===2&&args[0]==='--profile'&&isHubProfile(args[1]));
-}
+export const isSetupCarrier=(identity,native)=>hubCommand(identity,native)==='setup';
 export async function readManagement(home,path=managementPath(home)){
   const s=await json(path);if(!s)return null;
   if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s)||s.factoryFresh!==undefined&&typeof s.factoryFresh!=='boolean')throw Error('Invalid Hub registration receipt');
@@ -338,26 +333,41 @@ async function restartHub(saved,service,adapter,web,task){
     }
   };
   await attest(before);
+  let stopAttempted=false,startAttempted=false;
   try{
-    // The service action drains only Hub, not the detached child. Recheck the
-    // same generation before giving the task permission to run again.
+    // Preserve existing child policy even if the legacy stop path stalls
+    // after disabling its task and recovery must re-enable it.
+    if(isV2(before))await writeFileAtomic(join(hubPaths(home,profile).run,'adopt-only.json'),JSON.stringify({stamp:runtimeStamp(before)})+'\n');
+    stopAttempted=true;
     const stopped=await service('stop');
     if(stopped.running!==false||await adapter.listener(hubPort)!==null)throw Error('The old Hub did not drain');
     await attest(await readRow());
-    if(isV2(before))await writeFileAtomic(join(hubPaths(home,profile).run,'adopt-only.json'),JSON.stringify({stamp:runtimeStamp(before)})+'\n');
+    startAttempted=true;
     const started=await service('start');
     if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey||await adapter.listener(hubPort)!==started.pid)throw Error('The new Hub listener could not be verified');
     const result=await wait('Timed out waiting for the new Hub to adopt DSH',async()=>{
-      const view=await web.status();
-      if(view.hubVersion!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);
-      if(view.pid!==(primary.process?.pid??null)||view.desired!==primary.desired)throw Error('The new Hub did not retain the saved DSH generation');
-      if(!view.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(view.status))throw Error('The new Hub could not adopt DSH: '+view.status);
-      return !view.verificationPending&&view.status===(primary.process?'READY':'STOPPED')?view:null;
+      const data=await web.instances();
+      if(data.version!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);
+      for(const [name,row] of Object.entries(before.instances)){
+        const view=data.instances?.find(x=>x.profile===name);
+        if(!view||view.pid!==(row.process?.pid??null)||view.desired!==row.desired)throw Error(`The new Hub did not retain the saved DSH generation (${name})`);
+        // A stopped escape with an occupied public port needs no adoption.
+        if(isV2(before)&&name===before.escapeProfile&&!row.process&&row.desired==='stopped'&&view.status==='CONFLICT')continue;
+        if(!view.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(view.status))throw Error(`The new Hub could not adopt DSH (${name}): ${view.status}`);
+        if(view.verificationPending||view.status!==(row.process?'READY':'STOPPED'))return null;
+      }
+      return {hubVersion:data.version,pid:primary.process?.pid??null};
     },config.setupTimeoutSeconds*1000);
     await attest(await readRow());
     return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid};
   }catch(error){
-    throw Error(`${error.message}. No DSH stop or restart was requested. Run dsh bbff-hub status before retrying setup.`,{cause:error});
+    let recovery='';
+    if(stopAttempted&&!startAttempted){
+      // A failure after DisableOwned must not abandon the scheduled task disabled.
+      try{await service('start');recovery=' The registered Hub task was re-enabled.';}
+      catch(e){recovery=` Hub task recovery did not verify (${e.message}).`;}
+    }
+    throw Error(`${error.message}. No DSH stop or restart was requested.${recovery} Run dsh bbff-hub status before retrying setup.`,{cause:error});
   }
 }
 async function compose(native,home,config){

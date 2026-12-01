@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('identity','inventory','terminate','private','listener')][string]$Action,[int]$ProcessId,[string]$Payload)
+param([Parameter(Mandatory=$true)][ValidateSet('identity','inventory','census','terminate','terminate-hub','private','listener')][string]$Action,[int]$ProcessId,[string]$Payload)
 $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $own=$identity.User.Value
@@ -32,7 +32,7 @@ if($Action -eq 'listener'){
   return
 }
 if($ProcessId -lt 1){throw 'Invalid PID'}
-if($Action -eq 'inventory'){
+if($Action -in @('inventory','census')){
   $caller=ProcessRow $ProcessId
   if(!$caller -or $caller.SessionId -eq 0){throw 'An interactive session is required'}
   $snapshot=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,SessionId,CommandLine,ExecutablePath,WorkingSetSize)
@@ -40,7 +40,19 @@ if($Action -eq 'inventory'){
   $uninspected=@($nodes|Where-Object {!$_.CommandLine -and $_.SessionId -ne 0}|ForEach-Object {[int]$_.ProcessId})
   $items=@($nodes | Where-Object {$_.CommandLine -and $_.CommandLine -notmatch '^[^\r\n]*?\s+"?[^"\r\n]*[\\/]dsh-subprocess-local[\\/][^"\r\n]*[\\/]runner\b' -and (($_.Name -ieq 'dsh.exe' -and $_.CommandLine -match '--port|\bweb\b') -or $_.CommandLine -match '([\\/]bin\.js(["\s]|$)|@deepseek-ai[\\/]dsh)') } | ForEach-Object {try{Row $_}catch{[ordered]@{pid=[int]$_.ProcessId;sessionId=[int]$_.SessionId}}})
   $parents=@($snapshot|Where-Object {$_.CreationDate}|ForEach-Object {@{pid=[int]$_.ProcessId;parentPid=[int]$_.ParentProcessId;creationKey=$_.CreationDate.ToUniversalTime().Ticks.ToString()}})
-  [ordered]@{ownerId=$own;sessionId=[int]$caller.SessionId;processes=$items;parents=$parents;uninspectablePids=$uninspected}|ConvertTo-Json -Depth 5 -Compress;return
+  $output=[ordered]@{ownerId=$own;sessionId=[int]$caller.SessionId;processes=$items;parents=$parents;uninspectablePids=$uninspected}
+  if($Action -eq 'census'){
+    $ports=@((Packed|ConvertFrom-Json))
+    if($ports.Count -gt 160 -or @($ports|Where-Object {$_ -lt 1 -or $_ -gt 65535}).Count){throw 'Invalid census ports'}
+    $listeners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -in $ports -and $_.LocalAddress -in @('127.0.0.1','0.0.0.0','::1','::')})
+    $output.self=Row $caller
+    $output.listeners=@{}
+    foreach($port in $ports){
+      $owners=@($listeners|Where-Object {$_.LocalPort -eq $port}|Select-Object -ExpandProperty OwningProcess -Unique)
+      $output.listeners[[string]$port]=if($owners.Count -gt 1){-1}elseif($owners.Count -eq 1){[int]$owners[0]}else{$null}
+    }
+  }
+  $output|ConvertTo-Json -Depth 5 -Compress;return
 }
 $p=ProcessRow $ProcessId
 if(!$p){'null';return}
@@ -76,6 +88,11 @@ public static class BbffHubProcessHandle {
   }
 }
 '@
+if($Action -eq 'terminate-hub'){
+  # A Hub-only drain must never terminate its detached DSH children.
+  if([BbffHubProcessHandle]::Stop($ProcessId,[long]::Parse($current.creationKey))){'true'}else{'false'}
+  return
+}
 # Capture exact descendant identities while the attested root still owns its PID.
 $tree=@(Get-CimInstance Win32_Process -Filter "SessionId=$($current.sessionId)")
 $frontier=[Collections.Generic.Queue[object]]::new();$frontier.Enqueue($current)

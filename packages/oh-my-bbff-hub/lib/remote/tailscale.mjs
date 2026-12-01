@@ -42,8 +42,9 @@ export function tailscaleControl(plan,{snapshotDir,run=cli,now=Date.now}={}){
   }
   let cached,inflight,changing=false;
   return {
-    async status(){
+    async status({passive=false}={}){
       if(!plan)return offline();
+      if(passive)return cached&&now()-cached.checkedAt<=30_000?cached:offline();
       if(cached&&now()-cached.checkedAt<10_000)return cached;
       inflight??=read().then(sample).catch(e=>e.code==='REMOTE_CONFLICT'?{...offline(),state:'conflict',lastError:'Another Tailscale Serve configuration is active.'}:offline()).finally(()=>{inflight=null;});
       return cached=await inflight;
@@ -132,6 +133,7 @@ export function multiTailscaleControl({hostname,snapshotDir,run=cli,getPolicy,se
   }
   function status(viewer){
     if(fenced||changing)return format(null,viewer);
+    if(viewer?.passive)return format(cached&&now()-cached.time<=10_000?cached.raw:null,viewer);
     if(cached&&now()-cached.time<3000)return format(cached.raw,viewer);
     inflight??=read().then(raw=>cached={raw,time:now()}).catch(()=>null).finally(()=>{inflight=null;});
     return inflight.then(x=>format(x?.raw??null,viewer));
