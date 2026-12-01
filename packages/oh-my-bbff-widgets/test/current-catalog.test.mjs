@@ -9,7 +9,7 @@ const cwd=path.resolve('one-project'), unrelated=path.resolve('not-requested')
 const names=['mcp__srv__list','mcp__srv__nested__read']
 const definitions=Object.fromEntries(names.map(name=>[name,{name,description:name}]))
 function fixture(){
- const state={manager:['srv','srv__nested'],direct:[],walks:0,skillFailure:false}
+ const state={manager:['srv','srv__nested'],direct:[],walks:0,skillFailure:false,missingPreset:false}
  const calls=[],standing={},retained={},agentKey={},other={}
  const tools={schemas(key){calls.push(['schemas',key]);return key===undefined?[]:Object.values(definitions)},get(name,key){return state.nativeDefinition?.name===name&&key!==undefined?state.nativeDefinition:definitions[name]}}
  const localOnly={name:'local_tool',description:'only on requested agent'}
@@ -18,7 +18,7 @@ function fixture(){
  const get=name=>services[name]
  const agent={id:'requested',ctx:{get:name=>name==='tools'?own:get(name),key:agentKey},session:{header:{id:'requested',cwd,agentPreset:'work'}}}
  const alien={id:'unrelated',ctx:{get,key:other},session:{header:{id:'unrelated',cwd:unrelated,agentPreset:'alien'}}}
- const agentPresets={defaultId:'work',async list(){calls.push(['list-presets']);return [{id:'work'},{id:'alien'}]},async acquireScope(id){calls.push(['lease',id]);return {key:standing,[Symbol.asyncDispose](){calls.push(['release',id])}}},inspectCompositions(ctx){return [{id:ctx.key===other?'alien':'work'}]},serviceFor(_,name){return get(name)}}
+ const agentPresets={defaultId:'work',async list(){calls.push(['list-presets']);return [{id:'work'},{id:'alien'}]},async acquireScope(id){calls.push(['lease',id]);if(state.missingPreset)throw Object.assign(Error('Unknown preset'),{code:'agent-preset/not-found'});return {key:standing,[Symbol.asyncDispose](){calls.push(['release',id])}}},inspectCompositions(ctx){return [{id:ctx.key===other?'alien':'work'}]},serviceFor(_,name){return get(name)}}
  const ctx={registry:{values(){state.walks++;return state.direct}},get(name){if(name==='agents')return {list(){calls.push(['list-agents']);return [agent,alien]}};if(name==='agentPresets')return agentPresets;if(name==='workspaceRegistry')return {list(){calls.push(['list-workspaces']);return []}};return get(name)}}
  const scopeAPI={scopeOf:ctx=>ctx.key,scopeParentOf:key=>key===agentKey||key===other?retained:undefined,createScope(ctx,{},{parent}){return {ctx:{get,key:parent},dispose(){calls.push(['dispose-child'])}}}}
  return {ctx,agent,agentKey,scopeAPI,services,retained,standing,calls,state,discover:createNativeCatalogDiscovery(ctx,{scopeAPI,getModules:()=>[{skillMaskProviders:['widget-mask']}],readEvidence:()=>({configured:{value:[],diagnostics:[],complete:true},diagnostics:[]})})}
@@ -145,4 +145,19 @@ test('strict read-only enforces proven native effect gaps with no picker and no 
  assert.match(roleToolDenied(role,tool,opts),/rejects unknown native tool effect/)
  assert.equal(roleToolDenied({...role,readOnly:false},tool,opts),null)
  assert.deepEqual(calls,[],'no inspector lease, picker, prompt or skills read is required')
+})
+
+test('a missing saved preset is reported once, with no host discovery during repeated cold panel polls',async t=>{
+ const {discover,state,calls}=fixture();state.missingPreset=true
+ const root=createCatalogProvider({readDiscovery:discover});t.after(root.dispose)
+ const target={presetId:'work',cwd},missing=await root.sessionView(target)
+ assert.equal(missing.mode,'error')
+ assert.equal(missing.complete,false)
+ assert.deepEqual(calls,[['lease','work']]);assert.equal(state.walks,0)
+ for(let i=0;i<30;i++)assert.equal(await root.sessionView(target),missing)
+ root.invalidate();assert.equal(await root.sessionView(target),missing,'unrelated tool/skill registration does not restore the preset')
+ assert.deepEqual(calls,[['lease','work']]);assert.equal(state.walks,0)
+ state.missingPreset=false;root.invalidatePreset()
+ assert.equal((await root.sessionView(target)).complete,true)
+ assert.equal(calls.filter(row=>row[0]==='lease').length,2)
 })

@@ -47,12 +47,12 @@ export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],rea
           const [inspection,...others]=presets.inspectCompositions(child.ctx)
           if(!inspection||others.length||(presetId&&inspection.id!==presetId))throw Error('Unconfirmed composition')
           presetId=inspection.id
-        }catch{mode='error';issue('preset-view-error','The requested preset could not be read.');reference=undefined;scope=undefined}
-      }else if(presetId){mode='error';issue('preset-view-error','The requested preset service is unavailable.')}
+        }catch{mode='preset-unavailable';issue('preset-view-error','The requested preset could not be read.')}
+      }else if(presetId){mode='preset-unavailable';issue('preset-view-error','The requested preset service is unavailable.')}
       signal?.throwIfAborted()
       const service=name=>(reference&&presets?.serviceFor?.(reference,name))||get(ctx,name)
       const source=presetId&&scope?'preset:'+presetId:'host'
-      const generation=mode==='error'||diagnostics.length?undefined:scope||ctx
+      const generation=diagnostics.length?undefined:scope||ctx
       return await use({scope,service,source,generation,mode,diagnostics})
     }finally{try{await child?.dispose()}finally{await lease?.[Symbol.asyncDispose]?.()}}
   }
@@ -61,7 +61,7 @@ export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],rea
     let complete=false
     try{
       signal?.throwIfAborted()
-      if(mode==='error')throw Error('Preset unavailable')
+      if(mode==='preset-unavailable')throw Error('Preset unavailable')
       const observed=await service('skills')?.snapshot?.({...scope?{scope}:{},...(cwd?{cwd}:{}),signal})
       if(!Array.isArray(observed?.skills))throw Error('Skills unavailable')
       const masks=new Set(getModules().filter(row=>row.compatible!==false).flatMap(row=>row.skillMaskProviders||[]))
@@ -76,6 +76,7 @@ export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],rea
     const {agent,signal}=target
     return withView(target,async view=>{
       const {scope,service,source,mode,generation,diagnostics}=view,facts=[]
+      if(mode==='preset-unavailable')return {presetUnavailable:true,mode:'error',facts,visibleNames:[],globalNames:[],mcpComplete:false,complete:false,diagnostics}
       let mcpComplete=true,visibleNames=[],globalNames=[]
       const issue=(code,reason)=>diagnostics.push(diagnostic(code,reason))
       const addTool=(row,origin,local=false)=>facts.push({kind:'tool',name:row.name,description:row.description,sources:[origin],sessionLocal:local})

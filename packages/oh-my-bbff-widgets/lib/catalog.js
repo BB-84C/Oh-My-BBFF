@@ -23,10 +23,11 @@ export function createMcpAttributor(servers=[]){
 export function createCatalogProvider({getModules=()=>[],readDiscovery,now=Date.now}={}){
   const lifetime=new AbortController(),identity=randomUUID(),coldViews=new Map(),flights=new Set(),liveViews=new WeakMap(),liveAttribution=new WeakMap()
   const defaultEntry={},ownership=new WeakMap()
-  let revision=0,serial=0,fallback,hostAttribute,disposed=false
+  let revision=0,presetRevision=0,serial=0,fallback,hostAttribute,disposed=false
   const makeSnapshot=(entries,complete,diagnostics)=>Object.freeze({contract:1,revision:identity+':'+(++serial),generatedAt:new Date(now()).toISOString(),origin:'live',complete,diagnostics:Object.freeze(diagnostics),entries})
   function track(promise){flights.add(promise);promise.then(()=>flights.delete(promise),()=>flights.delete(promise));return promise}
   function invalidate(){revision++;fallback=undefined;hostAttribute=undefined}
+  function invalidatePreset(){presetRevision++;invalidate()}
   async function collect(target,previous){
     const input={...target,signal:lifetime.signal}
     try{
@@ -62,9 +63,9 @@ export function createCatalogProvider({getModules=()=>[],readDiscovery,now=Date.
     if(entry.flight)return entry.flight
     const liveGeneration=target.agent?readDiscovery.liveGeneration?.(target.agent):undefined
     const current=entry.revision===revision&&entry.liveGeneration===liveGeneration
-    if(current&&entry.raw.skillsComplete!==false)return Promise.resolve(entry.value)
-    const generation=revision
-    entry.flight=track(materialize(target,entry,current?entry.raw:undefined).then(value=>{entry.revision=generation;entry.liveGeneration=liveGeneration;entry.value=value;return value}).finally(()=>{entry.flight=null}))
+    if(entry.raw?.presetUnavailable?entry.presetRevision===presetRevision:current&&entry.raw.skillsComplete!==false)return Promise.resolve(entry.value)
+    const generation=revision,presetEpoch=presetRevision
+    entry.flight=track(materialize(target,entry,current?entry.raw:undefined).then(value=>{entry.revision=generation;entry.presetRevision=presetEpoch;entry.liveGeneration=liveGeneration;entry.value=value;return value}).finally(()=>{entry.flight=null}))
     return entry.flight
   }
   function sessionView({agent,presetId,cwd}={}){
@@ -107,5 +108,5 @@ export function createCatalogProvider({getModules=()=>[],readDiscovery,now=Date.
     }catch{return undefined}
   }
   const catalog=Object.freeze({snapshot,readDefault,attributeTool,nativeToolOwner})
-  return {catalog,sessionView,invalidate,declarationsChanged:invalidate,dispose,attributeTool:(agent,name,options)=>attributeTool(name,{...options,agent}),peek:()=>defaultEntry.value?.snapshot}
+  return {catalog,sessionView,invalidate,invalidatePreset,declarationsChanged:invalidate,dispose,attributeTool:(agent,name,options)=>attributeTool(name,{...options,agent}),peek:()=>defaultEntry.value?.snapshot}
 }

@@ -83,7 +83,8 @@ export function apply(ctx,config={}) {
   const locales = createLocaleSource({ home, templateStorage:storage.localeTemplate, getModules: () => family?.list() || [], logger: ctx.logger })
   const readHuman = committedJson(storage.notes.path,decodeHuman)
   // Invalidate only cached current views. Opening a card or the Team picker drives reads.
-  for(const event of ['tools/change','mcp-manager/status','skills/change','system-prompt/change','loader/config-update','app-boot/config-reload','plugin-manager/changed'])ctx.on?.(event,()=>{catalogProvider.invalidate()})
+  for(const event of ['tools/change','mcp-manager/status','skills/change','system-prompt/change'])ctx.on?.(event,()=>{catalogProvider.invalidate()})
+  for(const event of ['agent-preset/selected','loader/config-update','app-boot/config-reload','plugin-manager/changed'])ctx.on?.(event,()=>{catalogProvider.invalidatePreset()})
   ctx.effect?.(()=>()=>catalogProvider.dispose())
 
   let humanWriteQueue=Promise.resolve()
