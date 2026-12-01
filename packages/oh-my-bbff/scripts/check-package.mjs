@@ -67,7 +67,7 @@ const ownRows = FAMILY.flatMap(id => {
   assert.equal(sibling.version, manifest.dependencies[id], id + ' must be released at the version the bundle pins')
   assert.equal(sibling.dsh?.bundle?.patch, './cordis.patch.yml', id + ' must itself be a bundle')
   const own = rows(read(join('..', id, 'cordis.patch.yml')), id + '/cordis.patch.yml')
-  assert.deepEqual(own.map(row => row.id), id === 'oh-my-bbff-memory' ? ['bbff-memory-client', id] : [id])
+  assert.deepEqual(own.map(row => row.id), id === 'oh-my-bbff-memory' ? ['bbff-memory-ui', id] : [id])
   return own
 })
 assert.deepEqual(patchRows, ownRows, 'meta bundle rows must match the package declarations')
@@ -103,11 +103,11 @@ function rows(text, label) {
       current.name = name[1]
       continue
     }
-    if (line === '      config:' && current.id === 'bbff-memory-client' && current.clientOnly === undefined) {
+    if (line === '      config:' && current.id === 'bbff-memory-ui' && current.clientOnly === undefined) {
       current.clientOnly = false
       continue
     }
-    if (line === '        clientOnly: true' && current.id === 'bbff-memory-client' && current.clientOnly === false) {
+    if (line === '        clientOnly: true' && current.id === 'bbff-memory-ui' && current.clientOnly === false) {
       current.clientOnly = true
       continue
     }

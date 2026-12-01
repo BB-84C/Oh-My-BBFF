@@ -28,7 +28,7 @@
 - insert:
     # DSH discovers dsh.client only from a package-root row. Keep that row
     # separate from the combined Host id disabled by existing Hub overlays.
-    - id: bbff-memory-client
+    - id: bbff-memory-ui
       name: 'oh-my-bbff-memory'
       config:
         clientOnly: true

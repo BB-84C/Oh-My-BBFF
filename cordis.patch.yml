@@ -22,7 +22,7 @@
       name: 'oh-my-bbff-team'
       inject:
         - tools
-    - id: bbff-memory-client
+    - id: bbff-memory-ui
       name: 'oh-my-bbff-memory'
       config:
         clientOnly: true
