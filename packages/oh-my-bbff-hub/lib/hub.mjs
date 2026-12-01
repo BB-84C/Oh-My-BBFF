@@ -34,6 +34,7 @@ import {nativePluginManager,installLiveBundle,verifyLiveBundle} from './live-plu
 import {targetResolver,upgradeImpact} from './upgrade-impact.mjs';
 import {ADMIN_GRANT_FILE,authenticateAdminGrant,createHubMcp} from './mcp/index.mjs';
 import {hubActor,makeMcpOperations} from './mcp-operations.mjs';
+import {adminPortOverride,provisionAdminEscape} from './admin-provision.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -208,7 +209,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const p=hubPaths(paths.home,key), isEscape=key===snapshot().escapeProfile;
     await mkdir(p.cwd,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const st=await lstat(p.cwd);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub runtime directory');
-    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:tailscale?[tailscale.hostname]:[],...(isEscape?{overlayFiles:[],heapMiB:undefined}:{})});
+    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:tailscale?[tailscale.hostname]:[],...(isEscape?{overlayFiles:[],heapMiB:undefined,stockOverlay:()=>adminPortOverride({paths,profile:key,kind:recovery(key)?'bootstrap-recovery':'stock',run:profileRunner,port})}:{})});
     const verify=nativeRoute({candidate:()=>row(key),active:r=>base.handle(r)?.active(),handshake:base.handshake,onRetire:()=>gates.get(key)?.dropOld(null)});
     routes.set(key,verify);
     await bindInstanceGate(key,base,verify);
@@ -818,7 +819,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       const lifecycle=bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort:excluded=>selectPublicPort('auto',[door?.controlPort,...excluded]),stopping:()=>!!fleet?.hasPending()||!!supervisor?.isActionPending?.(),serviceIdentity:()=>registeredIdentity});
       profileSetup=makeProfileSetup({paths,run,snapshot:store.snapshot,bbffVersion:manifest.bootstrapBbffVersion??null,exclusive:fleet?.exclusive,
         preflightEscape:async(...args)=>!serviceId&&!options.bootstrapReload?'Profile setup requires a registered Hub service.':await lifecycle.preflightEscape(...args),
-        configure:lifecycle.configure,undo:lifecycle.undo,failedCreate:lifecycle.failedCreate,reload:options.bootstrapReload??(()=>void close().catch(onError)),
+        configure:lifecycle.configure,undo:lifecycle.undo,provisionRecovery:profile=>provisionAdminEscape({paths,profile,kind:'bootstrap-recovery',run}),failedCreate:lifecycle.failedCreate,reload:options.bootstrapReload??(()=>void close().catch(onError)),
         created:async(name,source)=>{await lifecycle.created(name,source);await fleet?.attach(name);}});
     }
     if(adoptionStamp)try{await unlink(handoff);}catch(e){if(e.code!=='ENOENT')await discardHandoff('unconsumable');}

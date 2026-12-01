@@ -9,6 +9,7 @@ import {writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
+import {ADMIN_BUNDLE,verifyAdminPackage} from './admin-provision.mjs';
 import {bootstrapEscrowSeal,bootstrapSourceStamp,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
 
 const exec=promisify(execFile);
@@ -64,6 +65,14 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       rows.push({id,version:release.test(info?.version??'')?info.version:null,enabled,sharedHome:info?.['oh-my-bbff']?.sharedHome===1,spec:officialBundle(id)?null:spec??(info?.version?`${id}@${info.version}`:null)});
     }
     return {name,isWeb:fixed.every(x=>bundles.includes(x)),bundles:rows};
+  }
+  async function stockPackages(n,dir){
+    const m=n.boot.readProfileManifest('Hub',dir), selected=m.dsh?.profile?.bundles, deps=Object.keys(m.dependencies??{}), bare=n.templates.web.bundles;
+    if(JSON.stringify(selected)===JSON.stringify(bare)&&!deps.length)return false;
+    if(JSON.stringify(selected)!==JSON.stringify([...bare,ADMIN_BUNDLE])||deps.length!==1||deps[0]!==ADMIN_BUNDLE)throw error('STOCK_NOT_PRISTINE');
+    try{await verifyAdminPackage(await realpath(n.boot.resolveBundleDir('Hub',ADMIN_BUNDLE,n.bin,dir)));}
+    catch{throw error('ADMIN_BUNDLE_UNVERIFIED');}
+    return true;
   }
   return async argv=>{
     const n=await (native??=load().catch(e=>{native=null;throw e;}));
@@ -153,14 +162,15 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       return '';
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-recovery'&&argv.length===3){
-      const dir=await profileDir(n,argv[2]), m=n.boot.readProfileManifest('Hub',dir);
-      if(JSON.stringify(m.dsh?.profile?.bundles)!==JSON.stringify(n.templates.web.bundles)||Object.keys(m.dependencies??{}).length||await readFile(join(dir,n.boot.PROFILE_PATCH_FILENAME),'utf8')!==recoveryPatch)throw error('STOCK_NOT_PRISTINE');
+      const dir=await profileDir(n,argv[2]), adminInstalled=await stockPackages(n,dir);
+      if(await readFile(join(dir,n.boot.PROFILE_PATCH_FILENAME),'utf8')!==recoveryPatch)throw error('STOCK_NOT_PRISTINE');
       const root=join(dir,'storages');await direct(root,'dir');
       const homePatch=join(home,n.boot.PROFILE_PATCH_FILENAME);
       try{await direct(homePatch,'file');if(n.boot.loadOverlayPatches('Hub',homePatch).length)throw error('STOCK_NOT_PRISTINE');}
       catch(e){if(e.code!=='ENOENT')throw e;}
-      return JSON.stringify({profileDir:dir,storageRoot:root});
+      return JSON.stringify({profileDir:dir,storageRoot:root,adminInstalled});
     }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-escrow-seal'&&argv.length===3)return bootstrapEscrowSeal(await profileDir(n,argv[2]));
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-escrow-check'&&argv.length===4){
       const dir=await profileDir(n,argv[2]);
       if(await bootstrapEscrowSeal(dir)!==argv[3])throw error('UNDO_CONFLICT');
@@ -207,15 +217,14 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     if(argv[0]==='profiles'&&argv[1]==='worker'&&argv.length===2)return JSON.stringify(await describe(n,DREAMING_PROFILE,true));
     if(argv[0]==='profiles'&&argv[1]==='stock'&&argv.length===3){
-      const dir=await profileDir(n,argv[2]), manifest=n.boot.readProfileManifest('Hub',dir);
-      if(JSON.stringify(manifest.dsh?.profile?.bundles)!==JSON.stringify(n.templates.web.bundles)||Object.keys(manifest.dependencies??{}).length)throw error('STOCK_NOT_PRISTINE');
+      const dir=await profileDir(n,argv[2]), adminInstalled=await stockPackages(n,dir);
       for(const p of [join(home,n.boot.PROFILE_PATCH_FILENAME),join(dir,n.boot.PROFILE_PATCH_FILENAME)]){
         try{await direct(p,'file');}catch(e){if(e.code==='ENOENT')continue;throw e;}
         // No expressions or inherited provider/app rows. The native patch
         // reader is the authority on the YAML file's semantics.
         if(n.boot.loadOverlayPatches('Hub',p).length)throw error('STOCK_NOT_PRISTINE');
       }
-      return '';
+      return JSON.stringify({adminInstalled});
     }
     if(argv[0]==='plugin'&&argv[1]==='--profile'&&argv.length===5&&['add','remove'].includes(argv[3])){
       await profileDir(n,argv[2],true);

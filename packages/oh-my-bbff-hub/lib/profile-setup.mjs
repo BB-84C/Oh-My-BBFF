@@ -14,7 +14,7 @@ const diagnostics=e=>({code:e?.status?e.code:'PROFILE_UNAVAILABLE',message:e?.st
 const revisionState=s=>[s.schemaVersion,s.profile,s.topology,s.escapeProfile,s.defaultWorkProfile,Object.entries(s.instances).map(([k,x])=>[k,x.publicPort,x.autoStart,x.desired,x.launch?.generation??null])];
 
 /** The optional UI workflow never falls through to a legacy mutation route. */
-export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
+export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,provisionRecovery,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
   const file=join(paths.run,'profile-setup.json'), plans=new Map(), sources=new Map();
   let pending=null, newest=null;
   async function read(){
@@ -136,6 +136,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       try{
         if(p.id==='clean-bbff')await create(p.template,'clean-dsh-bbff');
         await create(p.escape,'recovery');
+        if(await provisionRecovery?.(p.escape))dest.at(-1).seal=await run(['profiles','bootstrap-escrow-seal',p.escape]);
         const stamp=await configure(p,f.s);
         return {...record,state:'ready',templateProfile:p.template,escapeProfile:p.escape,undo:{receiptId:randomUUID(),before:f.s,after:stamp,created:dest},reload:true};
       }catch(error){if(dest.length)error.partial=true;throw error;}

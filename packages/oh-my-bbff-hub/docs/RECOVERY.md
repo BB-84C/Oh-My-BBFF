@@ -6,6 +6,12 @@ On the computer running Hub, **Open directly (this computer)** opens the managed
 
 If the Hub page itself is unavailable, use the local target home’s `hub/state.json` to find the instance’s current saved generation, PID and `backendPort`. First verify that the registered DSH process and creation identity still own that loopback backend. The generation’s private startup log is `hub/logs/<profile>-<generation>.log` beneath the same DSH home. In that exact log, open the `dsh web:` URL only in a local browser, and only if it points to `http://127.0.0.1:<backendPort>/`. The URL is a credential for that generation. Do not copy it into issue reports, chat, scripts, shared logs, shell history, or remote devices. Hub’s public log view redacts it. Do not expose the backend by changing Serve or firewall rules. If the startup URL is absent or its generation/listener is uncertain, do not use an older log. Wait for a verified instance restart and use the new generation.
 
+## Remove the optional Hub management bundle from the escape profile
+
+If the management tool prevents the escape instance from opening, stop that exact instance in the local Hub and confirm its status is **Stopped**. Use the escape profile name shown in the Hub, not a work profile. On the Hub computer run `dsh plugin --profile <escape-profile> remove oh-my-bbff-hub-admin`. Then start the escape instance from Hub. The existing stock escape storage and shared sessions are not removed.
+
+On the next `dsh bbff-hub setup`, with the escape instance stopped, Hub detects the removal and revokes only its dedicated management credential. It does not reinstall the removed bundle. If the current Hub has not provisioned the bundle because the escape instance was running, stop only that instance and rerun setup. Do not add a bearer token to the profile patch or the command line.
+
 ## Repair an interrupted profile switch
 
 Use this guide only when the local Hub reports **Repair needed**. Before any storage write, a verified failure can just be canceled in the Hub. A successful switch has a separate, normally supported **Undo**. This guide does not authorize an unattended repair, production changes, installing another profile, or resetting native configuration.

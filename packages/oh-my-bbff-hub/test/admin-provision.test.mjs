@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,readFile,realpath} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {hubPaths} from '../lib/hub-paths.js';
+import {adminGrant,adminPortOverride,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut} from '../lib/admin-provision.mjs';
+import {ADMIN_CREDENTIAL,authenticateAdminGrant} from '../lib/mcp/index.mjs';
+const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin/',import.meta.url));
+
+test('admin setup is exact and idempotent, and opt-out removes only its native credential',async()=>{
+  await mkdir(root,{recursive:true});const paths=hubPaths(await realpath(await mkdtemp(join(root,'setup-'))));
+  let token, writes=0, removes=0, install=0, enabled=false;
+  const credentials={async resolve(ref){assert.equal(ref,ADMIN_CREDENTIAL);return token?{value:token}:null;},
+    async set(ref,value){assert.equal(ref,ADMIN_CREDENTIAL);assert.match(value,/^[\w-]{43}$/);writes++;token=value;},
+    async unset(ref){assert.equal(ref,ADMIN_CREDENTIAL);removes++;token=null;}};
+  const grant=await ensureAdminGrant(paths,credentials);assert.equal((await ensureAdminGrant(paths,credentials)).id,grant.id);assert.equal(writes,1);
+  assert.equal(authenticateAdminGrant(grant,token).id,grant.id);assert.ok(!JSON.stringify(grant).includes(token));
+  const run=async argv=>{
+    if(argv[0]==='profiles'){assert.deepEqual(argv,['profiles','stock','web']);return JSON.stringify({adminInstalled:enabled});}
+    assert.deepEqual(argv.slice(0,4),['plugin','--profile','web','add']);
+    const data=await readFile(argv[4].slice(5));assert.equal(createHash('sha256').update(data).digest('hex'),'0c3481bff9f0cb561d6c4ad33c860446f745cfcb13fe9458c67e0c1dba71fad4');
+    enabled=true;install++;
+  };
+  const setup={paths,profile:'web',run};await provisionAdminEscape(setup);await provisionAdminEscape(setup);assert.equal(install,1);
+  const nonDefault=await adminPortOverride({...setup,kind:'stock',port:43123});assert.match(nonDefault,/:43123\/mcp/);assert.ok(!nonDefault.includes(token));
+  enabled=false;assert.equal(await refreshAdminOptOut(paths,'web',enabled,credentials),true);assert.equal(await adminGrant(paths),null);assert.equal(removes,1);
+  assert.equal(await provisionAdminEscape(setup),false);assert.equal(install,1);
+});

@@ -53,7 +53,7 @@ export async function entryPath(input){
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay}){
   let resolved, lastLog=null, cachedToken=null, nativeHealth;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
@@ -149,10 +149,11 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(stablePort&&!await portIsFree(port))throw Error('Assigned backend port is not available');
       const files=paths.generation(generation);
       const partition=await partitionSpec?.();
-      const common=stock?[]:overlayFiles;
+      const admin=stock?await stockOverlay?.():null;
+      const common=stock?(admin?[files.overlay]:[]):overlayFiles;
       const argv=buildArgv({shim,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
-      if(!stock)await writeFile(files.overlay,partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
+      if(!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
       if(partition?.assertComposition){
         const args=['--require',shim,resolved.entry,'--profile',profile,...[...common,files.overlay].flatMap(p=>['--patch',p]),'--dump-config'];
         const {stdout}=await exec(resolved.exe,args,{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:25000,maxBuffer:4**20});

@@ -161,6 +161,6 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         return send(res,202,{operationId:id});
       }
       return send(res,404,{code:'NOT_FOUND'});
-    }catch(error){onError(error);if(!res.headersSent)send(res,500,{code:'HUB_ERROR'});else res.destroy();}
+    }catch(error){if(!res.headersSent&&error?.code==='PAIRING_LIMIT')return send(res,409,{code:'PAIRING_LIMIT',message:'The local sign-in limit was reached. Revoke an unused sign-in from an existing local browser.'});onError(error);if(!res.headersSent)send(res,500,{code:'HUB_ERROR'});else res.destroy();}
   });
 }

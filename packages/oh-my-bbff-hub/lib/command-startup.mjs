@@ -13,7 +13,7 @@ export function apply(ctx){
       try{
         if(commandServices.some(key=>ctx.get(key)))throw Error('Hub command profile must not mount native storage, sessions, Web or Schedule');
         if(argv[0]==='setup'&&ctx.profileContext.startedBundles?.some(x=>!['@deepseek-ai/dsh-base','oh-my-bbff-hub'].includes(x)))throw Error('Hub setup requires the dedicated storage-free command composition');
-        await main(argv,{carrier:true});
+        await main(argv,{carrier:true,adminCredentials:ctx.get("credentials")});
       }catch(e){console.error('dsh bbff-hub: '+redactLog(String(e?.message??'Command failed')));code=1;}
       ctx.appExit(code);
     })();

@@ -29,6 +29,7 @@ import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
+import {ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,removeAdminGrant} from './admin-provision.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -263,7 +264,7 @@ export async function managedCommand(command,options={},deps={}){
       if(!saved)return {installed:false};
       const cutover=await cutoverJournal(home).read();
       if(['applying','rolling-back'].includes(cutover?.phase)||cutover?.phase==='held'&&cutover.mutated)throw Error('Finish cutover recovery in the local Hub before uninstalling. No service was stopped.');
-      try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved),door);await unlink(path);return {installed:false};}
+      try{await removeManaged(saved,serviceFor(saved),adapter,useClient(saved),door);if(deps.adminCredentials)await removeAdminGrant(hubPaths(home),deps.adminCredentials);await unlink(path);return {installed:false};}
       catch(e){throw Error(`${e.message} ${await currentProcesses(home,adapter,saved.config.profile)} ${waitWarning}`,{cause:e});}
     }
     if(options['rollback-door']){
@@ -271,10 +272,23 @@ export async function managedCommand(command,options={},deps={}){
       if(!await door.remove({state:await readSettings(home)}))throw Error('No independent door is installed');
       return {doorRemoved:true};
     }
+    async function setupAdmin(native,prior,initial=false){
+      if(!deps.adminCredentials)return;
+      const paths=hubPaths(home), key=initial?PROFILE:prior?.escapeProfile??null;
+      if(!key){await ensureAdminGrant(paths,deps.adminCredentials);return;}
+      const row=prior?.instances[key];if(row&&(row.launch||row.process||row.operation||row.desired!=='stopped'))return; // never edit the running escape
+      const run=deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}), kind=prior?.profiles[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
+      const current=JSON.parse(await run(['profiles',kind,key]));
+      if(await refreshAdminOptOut(paths,key,current.adminInstalled,deps.adminCredentials))return;
+      if(!initial)await refuseForeignDsh(adapter,[await ownActor(adapter),...(await confirmedProcesses(prior,home,adapter)),(await readServiceReceipt(home))?.id].filter(Boolean));
+      await ensureAdminGrant(paths,deps.adminCredentials);
+      await provisionAdminEscape({paths,profile:key,kind,run});
+    }
     if(saved){
       if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');
       const service=serviceFor(saved), web=useClient(saved), live=await service('status');
       const view=live.runtime?.running?await web.status():null;
+      if(deps.adminCredentials)await setupAdmin(saved,await readSettings(home));
       if(view?.hubVersion===manifest.version){
         if(door)await (await door.configure(saved,await readSettings(home))).activate();
         return {profile:view.profile,url:await web.open(),alreadyInstalled:true};
@@ -303,6 +317,7 @@ export async function managedCommand(command,options={},deps={}){
       // management UI without implicitly starting or altering that profile.
       factoryFresh=false;bootstrapFirstRun=true;
     }
+    if(deps.adminCredentials)await setupAdmin(native,prior,factoryFresh);
     saved={...native,home,taskName:namedTask(home),carrier:caller,config,factoryFresh};
     await writeFileAtomic(path,JSON.stringify(saved)+'\n');
     const service=serviceFor(saved), web=useClient(saved);
