@@ -162,7 +162,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       return record;
     });
   }
-  return {async call({method,path,viewer,body}){
+  return {isPending:()=>pending!==null,async call({method,path,viewer,body}){
     const adding=path==='/api/v1/profiles'&&method==='POST';
     if(!adding&&path!==base&&!path.startsWith(base+'/'))return null;
     if(!viewer.local)return adding?null:[403,{code:'LOCAL_ONLY'}];

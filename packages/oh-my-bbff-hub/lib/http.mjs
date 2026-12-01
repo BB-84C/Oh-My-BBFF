@@ -66,6 +66,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         }});
         return send(res,...answer);
       }
+      if(profileSetup()?.isPending()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'ACTION_PENDING',message:'Profile setup is still being verified.'});
       if(method==='POST'&&path==='/api/v1/hub/shutdown'){
         if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
         send(res,202,{status:'draining'});void drain().catch(onError);return;

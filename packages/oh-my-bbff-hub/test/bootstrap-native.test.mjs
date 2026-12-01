@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
+import {randomInt} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {createServer} from 'node:net';
 import {access,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
@@ -20,9 +21,13 @@ const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootst
 const settings={skip:!native||process.platform!=='win32',timeout:120_000};
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 async function port(){
-  for(let i=0;i<12;i++){
-    const s=createServer();s.listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise(r=>s.close(r));
-    if(p>11000)return p;
+  for(let i=0;i<32;i++){
+    // Windows may allocate from an unusually low dynamic range. Keep browser
+    // fixtures away from Fetch's unsafe-port list and from the live Hub.
+    const s=createServer(), p=randomInt(42000,49000);
+    s.listen({port:p,host:'127.0.0.1',exclusive:true});
+    try{await once(s,'listening');}catch(e){if(['EADDRINUSE','EACCES'].includes(e.code))continue;throw e;}
+    await new Promise(r=>s.close(r));return p;
   }
   throw Error('No browser-safe test port');
 }
@@ -120,9 +125,10 @@ test('native home without Web: no fabricated configured profile or unlocked umbr
 test('native already-partitioned state is not re-bootstrapped; clean Create remains stopped',settings,async t=>{
   const f=await fixture(t);await f.cli(['--profile','web','--dump-config']);
   await f.cli(['--profile','base','--from-default-profile','web','--dump-config']);
+  const basePort=await port();assert.notEqual(basePort,f.hubPort);assert.notEqual(basePort,f.escapePort);
   const original=await openState(f.paths,f.hubPort,{factoryFresh:true});await original.mutate(s=>{
     s.topology={phase:'partitioned',activationId:'b'.repeat(64)};s.escapePort=f.escapePort;s.instances.web=newInstance({publicPort:f.escapePort});
-    s.instances.base=newInstance({publicPort:f.escapePort===45000?45001:45000});s.defaultWorkProfile='base';
+    s.instances.base=newInstance({publicPort:basePort});s.defaultWorkProfile='base';
   });
   await f.start();const s=await f.get();assert.deepEqual([s.state,s.templateProfile,s.escapeProfile],['ready','base','web']);assert.equal(s.can.preview,false);
   const denied=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:s.revision});assert.equal(denied.status,409);

@@ -28,6 +28,7 @@ export function bootstrapTopology({paths,store,run,adapter,stopping=()=>false,se
   async function configure(choice,before){
     const current=await run(['profiles','bootstrap-recovery',choice.escape]), proven=JSON.parse(current);
     if(proven.profileDir!==join(paths.home,'profiles',choice.escape)||proven.storageRoot!==join(proven.profileDir,'storages'))throw err('PROFILE_READBACK_FAILED');
+    const blocker=await preflightEscape(store.snapshot());if(blocker)throw err('PROFILE_BUSY',blocker);
     await store.mutate(s=>{
       if(seal(staticState(s))!==seal(staticState(before))||!stopped(s))throw err('STALE_PLAN');
       const main=s.profile??paths.profile, publicPort=isV2(s)?s.escapePort??3080:s.instances[main].publicPort??3080;
