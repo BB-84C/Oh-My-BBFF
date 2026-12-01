@@ -95,7 +95,6 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     return {...binding,overlay:partition.overlayFor(p,{armSchedules:true}),assertComposition:stdout=>partition.assertComposition(stdout,p,{armSchedules:true})};
   }
   const exactReady=key=>listenerProofs.get(key)?.current()??null;
-  const target=async key=>{const r=await exactReady(key);return r&&{generation:r.launch.generation,port:r.backendPort};};
   async function peer(key,id){
     if(await options.peer?.(id)||await command(id))return true;
     const targetRoot=bindingFor(key)?.storageRoot;
@@ -109,7 +108,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
   }
   async function bindInstanceGate(key,base,verify){
     if(closed||gates.has(key))return;
-    const gate=createGate({devices,onError,onConnectError:verify.connectionError,endpoint:req=>directLoopback(req,row(key)?.publicPort)?{authority:req.headers.host,scheme:'http',local:true,entryUrl:localEntry,profile:key}:externalGate(key,req.headers.host),target:()=>target(key),exchange:(up,authority)=>{const r=verify.current();return r?.launch.generation===up.generation?base.exchangeAt(r,authority,()=>verify.current()?.launch.generation===up.generation):null;}});
+    const gate=createGate({devices,onError,onConnectError:verify.connectionError,endpoint:req=>directLoopback(req,row(key)?.publicPort)?{authority:req.headers.host,scheme:'http',local:true,entryUrl:localEntry,profile:key}:externalGate(key,req.headers.host),target:verify.target,exchange:(up,authority)=>{const r=verify.current();return r?.launch.generation===up.generation?base.exchangeAt(r,authority,()=>verify.current()?.launch.generation===up.generation):null;}});
     try{
       const actual=await listenPublic(gate.server,row(key).publicPort??'auto',[port,...ports(key)]);
       if(row(key).publicPort===null)await store.update(r=>{r.publicPort=actual;},key);
@@ -122,7 +121,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     await mkdir(p.cwd,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const st=await lstat(p.cwd);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub runtime directory');
     const base=launchOps({...options,paths:p,hubPort:port,adapter,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:tailscale?[tailscale.hostname]:[],...(isEscape?{overlayFiles:[],heapMiB:undefined}:{})});
-    const verify=listenerProof({adapter,ready:()=>checkReady(key),pollMs:0,onLost:()=>gates.get(key)?.dropOld(null)});
+    const verify=listenerProof({adapter,candidate:()=>row(key),ready:()=>checkReady(key),pollMs:0,onLost:()=>gates.get(key)?.dropOld(null)});
     listenerProofs.set(key,verify);
     await bindInstanceGate(key,base,verify);
     const ops={...base,async preflight(){
@@ -151,7 +150,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     if(!options.preserveRuntime&&!row(DREAMING_PROFILE).launch&&row(DREAMING_PROFILE).desired==='stopped')await store.mutate(s=>{s.worker.desired='running';});
     const workerStore={snapshot:()=>({instances:{[DREAMING_PROFILE]:row(DREAMING_PROFILE)}}),update:fn=>store.mutate(s=>{fn(s.worker);s.worker.lastTransitionUtc=new Date().toISOString();})};
     const control=getEndpoint=>partition.createDreamingControl({proof,getEndpoint,getSecret:()=>secret});
-    const verify=listenerProof({adapter,pollMs:0,ready:()=>{
+    const verify=listenerProof({adapter,pollMs:0,candidate:()=>row(DREAMING_PROFILE),ready:()=>{
       const v=workerSupervisor?.view();return v?.status==='READY'&&!v.verificationPending&&!v.operation?row(DREAMING_PROFILE):null;
     }});
     listenerProofs.set(DREAMING_PROFILE,verify);
@@ -455,7 +454,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       if(!generation)return {generation:r.launch.generation};
       if(external)return {location:external.origin+'/'};
       const grant=await devices.localGrant(cookie);
-      return checkReady(key)?.launch.generation===generation?{location:`http://127.0.0.1:${r.publicPort}/`,cookie:devices.cookie(grant)}:{code:'NOT_READY'};
+      return exactReady(key)?.launch.generation===generation?{location:`http://127.0.0.1:${r.publicPort}/`,cookie:devices.cookie(grant)}:{code:'NOT_READY'};
     }};
 }
 
@@ -545,11 +544,11 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     const saved=store.snapshot().instances[profile];
     if(saved.publicPort!==null&&publicPort!==undefined&&publicPort!=='auto'&&publicPort!==saved.publicPort)throw Error('Public port is already assigned for this profile');
     const requestedPublic=saved.publicPort??publicPort;
-    legacyProof=listenerProof({adapter:legacyCensus.adapter,ready,pollMs:0,onLost:()=>gate?.dropOld(null)});
+    legacyProof=listenerProof({adapter:legacyCensus.adapter,candidate:()=>store?.snapshot().instances[profile],ready,pollMs:0,onLost:()=>gate?.dropOld(null)});
     bindGate=async requested=>{
       if(gatePort)return;
       gate=createGate({devices,onError,onConnectError:legacyProof.connectionError,endpoint:req=>directLoopback(req,gatePort)?{authority:req.headers.host,scheme:'http',local:true,hubUrl:`http://127.0.0.1:${port}/`}:webRoutes.get(req.headers.host),
-        target:()=>{const r=legacyProof.current();return r&&{port:r.backendPort,generation:r.launch.generation};},
+        target:legacyProof.target,
         exchange:(up,authority)=>{const r=legacyProof.current();return r?.launch.generation===up.generation?ops.exchangeAt(r,authority,()=>legacyProof.current()?.launch.generation===up.generation):null;}});
       gatePort=await listenPublic(gate.server,requested,[port,saved.backendPort]);
       if(saved.publicPort===null)await store.update(r=>{if(r.publicPort!==null)throw Error('Public port assigned concurrently');r.publicPort=gatePort;});

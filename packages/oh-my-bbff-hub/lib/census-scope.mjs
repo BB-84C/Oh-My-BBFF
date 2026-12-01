@@ -5,7 +5,11 @@ export function censusScope(native){
   const scope=new AsyncLocalStorage();
   const adapter={...native,
     inventory:()=>scope.getStore()?.sample??native.inventory(),
-    inspect:pid=>{const s=scope.getStore();return s?s.processes.get(pid)??null:native.inspect(pid);},
+    observationStartedAt:()=>scope.getStore()?.startedAt,
+    inspect:pid=>{const s=scope.getStore();if(!s)return native.inspect(pid);
+      if(s.sample.uninspectablePids?.includes(pid))throw Error('Process identity is not available in the Hub census');
+      return s.processes.get(pid)??null;
+    },
     listener:port=>{
       const s=scope.getStore();if(!s)return native.listener(port);
       if(!Object.hasOwn(s.sample.listeners,port))throw Error('Port was not in the current Hub census');
@@ -17,13 +21,14 @@ export function censusScope(native){
   return {adapter,fresh:fn=>scope.exit(fn),status:()=>({stale:stale(),checkedAt:latest?.at??null}),async sample(ports,fn){
     if(!native.census)return fn();
     let sample;
+    const startedAt=Date.now();
     try{
       const wanted=[...new Set(ports.filter(p=>Number.isInteger(p)&&p>0))];
       sample=await native.census(wanted);
       if(!Array.isArray(sample?.processes)||!sample.ownerId||!sample.sessionId||!sample.listeners||wanted.some(p=>!Object.hasOwn(sample.listeners,p)))throw Error('Incomplete native Hub census');
     }catch(e){failed=true;throw e;}
     const identities=[...sample.processes,...(sample.self?[sample.self]:[])];
-    latest={at:Date.now(),sample,processes:new Map(identities.map(p=>[p.pid,p]))};failed=false;
+    latest={at:Date.now(),startedAt,sample,processes:new Map(identities.map(p=>[p.pid,p]))};failed=false;
     // No caller (including supervisor actions) runs on a failed sample.
     return scope.run(latest,fn);
   },passive(fn){

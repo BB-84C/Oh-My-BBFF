@@ -183,7 +183,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
         const req=httpGet({hostname:'127.0.0.1',port:row.backendPort,path:'/?token='+token,headers:{Host:authority},signal:AbortSignal.timeout(2500)},res=>{
           res.resume();const cookies=res.headers['set-cookie']??[], cookie=cookies[0];
           resolve(res.statusCode===303&&res.headers.location==='./'&&cookies.length===1&&validNativeCookie(cookie)?cookie:null);
-        });req.on('error',()=>reject(Error('Native sign-in request failed')));
+        });req.on('error',cause=>reject(Error('Native sign-in request failed',{cause})));
       });
     },
     async openNative(row,verified){
