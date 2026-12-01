@@ -78,17 +78,17 @@ export function apply(ctx, config = {}) {
         }
       }
       if (body.action === 'configure') {
-        // The worker is the only operator path which can apply Resident schedule/model settings.
-        if (!body.settings || Object.keys(body.settings).some(key => !['dreaming','model'].includes(DEFAULT_DATA.fields[key]?.group) && !key.startsWith('lease'))) return respond(400,{ok:false,code:'invalid-worker-settings'})
+        // Backwards compatibility for Hub pause/resume only. Model and cadence require manage v1.
+        if (typeof body.settings?.dreamAutoWake !== 'boolean' || Object.keys(body.settings).length !== 1) return respond(400,{ok:false,code:'invalid-worker-settings'})
         try { await updateSharedSettings(file,body.settings,config) }
         catch (error) { if (error?.code === 'memory-settings-invalid') return respond(400,{ok:false,code:'invalid-worker-settings'});throw error }
-        try { await resident.configure({ updateActivation: Object.hasOwn(body.settings,'dreamEnabled') || Object.hasOwn(body.settings,'dreamAutoWake') }) } catch { return respond(503,{ok:false,code:'saved-reconfigure-pending'}) }
+        try { await resident.configure({ updateActivation: true }) } catch { return respond(503,{ok:false,code:'saved-reconfigure-pending'}) }
         return respond(200,{ok:true})
       }
       if (body.action === 'candidate-review') {
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > settings().candidatePageSize || !['reviewed','rejected'].includes(body.status) || typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > settings().stageReasonMaxChars) return respond(400,{ok:false,code:'invalid-candidate-decision'})
         if (body.ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) return respond(400,{ok:false,code:'invalid-candidate-decision'})
-        try { return respond(200, {ok:true,result:resident.kernel.decideCandidate({ids:body.ids,status:body.status,reason:body.reason})}) }
+        try { return respond(200, {ok:true,result:await resident.kernel.decideCandidate({ids:body.ids,status:body.status,reason:body.reason,actor:'owner'})}) }
         catch (error) { if (error?.code === 'memory-candidate-unknown') return respond(400,{ok:false,code:'invalid-candidate-decision'});throw error }
       }
       return respond(400,{ok:false,code:'unknown-action'})

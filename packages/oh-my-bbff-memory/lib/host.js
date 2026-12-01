@@ -156,7 +156,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
     if (action === 'dream-rotate') { await requireActor(body.sessionId);if (body.confirm !== true) throw localeError(msg('error.rotateConfirmRequired'));const result = await serial(() => resident.rotate({ trigger: 'manual', reason: typeof body.reason === 'string' ? body.reason : null }));polledReads.invalidate();return { ok: true, result, dreaming: await dreamingStatus(body.sessionId) } }
     if (action === 'dream-revert-preview') return { ok: true, preview: kernel.previewRevert({ id: body.id }), applied: false }
     if (action === 'dream-revert-apply') { await requireActor(body.sessionId);if (body.confirm !== true) throw localeError(msg('error.revertConfirmRequired'));return serial(async () => { const response = { ok: true, result: await kernel.revert(body), applied: true };polledReads.invalidate();return response }) }
-    if (action === 'candidate-review') { await requireActor(body.sessionId);if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > settings().stageReasonMaxChars) throw localeError(msg('error.reviewReasonRequired'));return { ok: true, result: kernel.decideCandidate({ ids: body.ids, status: body.status, reason: body.reason }) } }
+    if (action === 'candidate-review') { await requireActor(body.sessionId);if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > settings().stageReasonMaxChars) throw localeError(msg('error.reviewReasonRequired'));return { ok: true, result: await kernel.decideCandidate({ ids: body.ids, status: body.status, reason: body.reason, actor: 'owner' }) } }
     throw localeError(msg('error.unknownAction'))
   }
   const web = get('webServer')

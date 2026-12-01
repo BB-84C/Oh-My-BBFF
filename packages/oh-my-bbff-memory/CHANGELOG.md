@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.13 — owner management for the private Dreaming worker
+
+- Hub can read and save Dreaming model selection, cadence and rotation settings on behalf of the local owner. The worker validates model selections and distinguishes saved settings from the native selection and task actually applied. A running review keeps its model. An uncommissioned worker can save settings but does not apply them.
+- An interrupted rotation restores the previous Resident when the existing task still targets it, without creating a second task or falling back to the global model. The owner's candidate reviews are recorded separately and cannot be overwritten by the Resident.
+
 ## 1.0.12 — record the last Dreaming review
 
 - The private worker records the start, end, outcome and request admissions of each review, and provides the most recent result to Hub across worker restarts. A no-change commit is a valid successful review. Previous versions' timestamps are not treated as results.

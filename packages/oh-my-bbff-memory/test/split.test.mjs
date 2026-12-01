@@ -13,6 +13,7 @@ import { saveSettingsPatch, settingsPaths, settingsSnapshot } from '../lib/setti
 import { saveToggles, loadToggles, setSessionMode, togglesPaths } from '../lib/toggles.js'
 import { commitStage, stageChange } from '../lib/dreaming/changes.js'
 import { dreamingPaths } from '../lib/dreaming/state.js'
+import { recordCandidateDecision } from '../lib/dreaming/candidates.js'
 
 const base = resolve(process.env.BBFF_TEST_ARTIFACTS || fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p3-memory', import.meta.url)))
 assert.equal(basename(base), 'p3-memory')
@@ -377,19 +378,21 @@ if (process.argv[2] === 'writer') {
     fixtureArmed(paths,id,taskId);writeFileSync(paths.statePath,JSON.stringify({residentSessionId:id,scheduleTaskId:taskId,scheduleIntervalHours:6,execution:{actualRoute:route0}}))
     mkdirSync(join(paths.candidateRoot,'session-fixture'),{recursive:true})
     writeFileSync(join(paths.candidateRoot,'session-fixture','review.md'),'Untrusted fixture candidate text.')
-    let selected=route0, refuseScheduleEdit=true, status='idle', updates=0, revision='r1', target=id, replacements=0
-    const task=()=>({id:taskId,kind:'rrule',rrule:`DTSTART:20261201T020000Z\nRRULE:FREQ=MINUTELY;INTERVAL=${revision==='r1'?360:240}`,status:'paused',updatedAt:revision,target:{kind:'session',sessionId:target},title:'BBFF Dreaming Resident 🌙'})
+    let selected=route0, refuseScheduleEdit=true, status='idle', nativeStatus='paused', updates=0, revision='r1', target=id, replacements=0, failCreate=false, unlistedChecks=0
+    const task=()=>({id:taskId,kind:'rrule',rrule:`DTSTART:20261201T020000Z\nRRULE:FREQ=MINUTELY;INTERVAL=${revision==='r1'?360:240}`,status:nativeStatus,updatedAt:revision,target:{kind:'session',sessionId:target},title:'BBFF Dreaming Resident 🌙'})
     const tools={restrict:()=>()=>{},guard:()=>()=>{},register(def){definitions.set(def.name,def);return ()=>definitions.delete(def.name)},get:name=>definitions.get(name)}
     const prompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
     const agentCtx={get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(){return ()=>{}},effect(){return ()=>{}}}
     function makeAgent(id) { return {id,ctx:agentCtx,session:{id},get status(){return status},model:{current:()=>selected,select(route){selected=route}}} }
     let agent=makeAgent(id)
     const services={agents:{get:requested=>requested===agent.id?agent:undefined,list:()=>[agent],async create({sessionId,agentOptions,setup}){
-      assert.equal(revision,'r2');assert.deepEqual(agentOptions,route1);replacements++
-      agent=makeAgent(sessionId);await setup(agentCtx,agent);return {agent,async dispose(){}}
+      assert.equal(revision,'r2');assert.deepEqual(agentOptions,route1)
+      if(failCreate)throw new Error('fixture replacement cannot be created')
+      replacements++;agent=makeAgent(sessionId);await setup(agentCtx,agent);return {agent,async dispose(){}}
     },resume(){assert.fail('Resident already live')}},agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},
       schedule:{view:async()=>task(),create(){assert.fail('must not replace the existing native task')},run(){assert.fail('configuration must not trigger a wake')},async edit(r){
         assert.equal(r.id,taskId);assert.equal(r.expectedUpdatedAt,revision);updates++
+        if(Object.hasOwn(r.patch,'active')) nativeStatus=r.patch.active?'active':'paused'
         if(revision==='r2') { assert.deepEqual(r.patch,{target:{kind:'session',sessionId:agent.id}});target=agent.id;revision='r3';return task() }
         assert.deepEqual(Object.keys(r.patch),['timing']);assert.match(r.patch.timing.rrule,/INTERVAL=240$/)
         if(refuseScheduleEdit) return {code:'schedule_conflict'}
@@ -397,7 +400,7 @@ if (process.argv[2] === 'writer') {
       }},
       sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}},llm:{listProviders:()=>[{id:'fixture-owner',name:'Fixture',secret:'never-project'}],listModels:async()=>[{id:'initial',name:'Initial'},{id:'replacement',name:'Replacement'}],
         async resolveModelInfo(provider,model){assert.equal(provider,'fixture-owner');return {provider,id:model,reasoning:{efforts:[{id:'high',name:'High'}],defaultEffort:'high'}}},
-        async resolveCallConfig(choice){if(choice.model==='unregistered')throw new Error('PRIVATE_PROVIDER_DETAIL');return choice}}}
+        async resolveCallConfig(choice){if(choice.model==='unregistered')unlistedChecks++;return choice}}}
     const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
     const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
     const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false};let dispose=entry.apply(ctx,config)
@@ -419,7 +422,7 @@ if (process.argv[2] === 'writer') {
       assert.deepEqual((await command('configure',{expectedRevision:state.revision,settings:{modelRoute:route1}})).data,{ok:false,code:'confirmation-required'})
       assert.equal((await command('configure',{expectedRevision:'stale',confirm:true,settings:{modelRoute:route1}})).statusCode,409)
       const unavailable=await command('configure',{expectedRevision:state.revision,confirm:true,settings:{modelRoute:{...route1,model:'unregistered'}}})
-      assert.deepEqual(unavailable.data,{ok:false,code:'model-route-unavailable'});assert.deepEqual(selected,route0)
+      assert.deepEqual(unavailable.data,{ok:false,code:'model-route-unavailable'});assert.deepEqual(selected,route0);assert.equal(unlistedChecks,0)
       status='running'
       assert.deepEqual((await command('rotate',{expectedRevision:state.revision,confirm:true})).data,{ok:false,code:'worker-busy'})
       const pending=await command('configure',{expectedRevision:state.revision,confirm:true,settings:{modelRoute:route1,wakeIntervalHours:4,rotationContextRatio:.5}})
@@ -442,15 +445,41 @@ if (process.argv[2] === 'writer') {
       const request={id:candidate.id,expectedRevision:detail.item.revision,confirm:true,status:'rejected',reason:'Fixture review'}
       assert.equal((await command('candidate-decision',{...request,expectedRevision:'wrong'})).statusCode,409)
       const decision=await command('candidate-decision',request);assert.equal(decision.statusCode,200);assert.equal(decision.data.result.item.status,'rejected')
+      const ledger=join(paths.candidateRoot,'decisions.json'), stored=JSON.parse(readFileSync(ledger,'utf8'))[candidate.id]
+      assert.equal(stored.actor,'owner');assert.equal(stored.runId,null)
+      await assert.rejects(async()=>recordCandidateDecision({paths,ids:[candidate.id],status:'reviewed',runId:'fixture-review',actor:'resident',reason:'Do not overwrite the owner',now:Date.now()}), {code:'memory-candidate-owner-decision'})
+      assert.deepEqual(JSON.parse(readFileSync(ledger,'utf8'))[candidate.id],stored)
       assert.equal((await command('candidates')).data.result.pending,0)
       assert.equal((await command('candidate-decision',request)).statusCode,409)
+      assert.equal((await post(http.value,{action:'configure',confirm:true,settings:{wakeIntervalHours:3}},local)).statusCode,400,'legacy route cannot set cadence or models')
       assert.equal(replacements,0)
-      const rotate=await command('rotate',{expectedRevision:applied.data.result.revision,confirm:true})
+      failCreate=true
+      const failedRotation=await command('rotate',{expectedRevision:applied.data.result.revision,confirm:true})
+      assert.equal(failedRotation.statusCode,503)
+      state=await view()
+      assert.equal(JSON.parse(readFileSync(paths.statePath,'utf8')).residentSessionId,id,'a failed create restores the retained Resident immediately')
+      assert.equal(task().target.sessionId,id);assert.deepEqual(state.effective.modelRoute,route1)
+      await dispose()
+      const stable=JSON.parse(readFileSync(paths.statePath,'utf8'))
+      writeFileSync(paths.statePath,JSON.stringify({...stable,residentSessionId:null,previousResidentSessionIds:[id],rotation:{phase:'requested',from:id,to:null,carriedRoute:route1,at:Date.now()}}))
+      process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,config)
+      for(let i=0;JSON.parse(readFileSync(paths.statePath,'utf8')).residentSessionId===null && i<10;i++)await delay(4)
+      assert.equal(JSON.parse(readFileSync(paths.statePath,'utf8')).residentSessionId,id,'a cold successor repairs the mid-rotation crash marker')
+      failCreate=false
+      const rotate=await command('rotate',{expectedRevision:(await view()).revision,confirm:true})
       assert.equal(rotate.statusCode,200,JSON.stringify(rotate.data))
       assert.equal(rotate.data.result.from,id);assert.equal(rotate.data.result.to,target);assert.notEqual(target,id)
       assert.equal(replacements,1);assert.equal(task().status,'paused');assert.equal(task().id,taskId)
       assert.deepEqual(rotate.data.result.view.effective.modelRoute,route1)
       assert.deepEqual(JSON.parse(readFileSync(paths.statePath,'utf8')).previousResidentSessionIds,[id])
+      await dispose();process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,{...config,commissioningId:'c'.repeat(64)})
+      state=await view();assert.deepEqual(state.pending,['commissioning'])
+      assert.equal((await command('models')).statusCode,200)
+      const previousUpdates=updates
+      const saveOnly=await command('configure',{settings:{modelRoute:route0,wakeIntervalHours:5},expectedRevision:state.revision,confirm:true})
+      assert.equal(saveOnly.statusCode,202);assert.deepEqual(saveOnly.data.result.pending,['commissioning','model','cadence'])
+      assert.deepEqual((await view()).settings.modelRoute,route0);assert.deepEqual(selected,route1);assert.equal(updates,previousUpdates)
+      assert.equal((await command('retry-apply',{expectedRevision:saveOnly.data.result.revision,confirm:true})).data.code,'commissioning-required')
     } finally { await dispose() }
   })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {

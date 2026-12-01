@@ -132,7 +132,9 @@ export function createDreamingKernel({ paths, config = {}, getSettings, now = ()
       return { scope: result.scope, file: result.file, directory: result.directory, path: result.path, exists: result.exists, bytes: result.bytes, content: result.content, includedBytes: result.includedBytes, truncated: result.truncated, validUtf8: result.validUtf8, archived: result.archived, status: result.status, ...(result.readError ? { readError: result.readError } : {}) }
     },
     candidates({ cursor, limit, includeReviewed } = {}) { return candidateInventory({ paths, cursor, limit: Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, settings().candidatePageSize) : settings().candidatePageSize, includeReviewed }) },
-    decideCandidate({ ids, status = 'reviewed', reason, runId }) { return recordCandidateDecision({ paths, ids, status, reason, runId: activeRunId(runId), now: now() }) },
+    decideCandidate({ ids, status = 'reviewed', reason, runId, actor = 'resident', onlyProposed = false }) {
+      return recordCandidateDecision({ paths, ids, status, reason, actor, onlyProposed, runId: actor === 'owner' ? null : activeRunId(runId), now: now() })
+    },
     stage({ scope, file, content, remove, reason, evidence, workspaceDir, directory, runId, actor }) {
       if (remove !== true && typeof content !== 'string') throw new Error('content text is required unless remove is explicitly true.')
       ensureInitialised();const active = ensureRun(runId)

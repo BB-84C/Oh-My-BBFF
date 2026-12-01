@@ -18,6 +18,7 @@ const commands = {
   configure: ['settings'], 'retry-apply': [], rotate: [], 'candidate-decision': ['id', 'status', 'reason'],
 }
 const writes = new Set(['configure', 'retry-apply', 'rotate', 'candidate-decision'])
+const beforeCommission = new Set(['view', 'models', 'configure'])
 const envelope = ['action', 'version', 'command']
 const ownerSettings = ['modelRoute', 'wakeIntervalHours', 'rotationEnabled', 'rotationContextRatio']
 class Refusal extends Error {
@@ -28,6 +29,14 @@ const invalid = () => refuse(400, 'invalid-manage-command')
 const accepted = (result, status = 200) => [status, { ok: true, result }]
 const catalogRow = row => identity(row?.id) && typeof row.name === 'string' ? { id: row.id, name: row.name.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 256) } : null
 const catalogRows = rows => Array.isArray(rows) ? rows.slice(0, 500).map(catalogRow).filter(Boolean) : []
+async function listModels(llm, provider) {
+  let timer
+  try {
+    const entries = await Promise.race([llm.listModels(provider), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('catalogue timeout')), 5000);timer.unref?.() })])
+    if (!Array.isArray(entries)) throw new Error('catalogue unavailable')
+    return entries
+  } finally { clearTimeout(timer) }
+}
 
 function candidateRow(file) {
   const status = file.status ?? file.decision?.status ?? 'proposed'
@@ -38,16 +47,16 @@ function candidateRow(file) {
 /** No model or candidate writes are available through the public status readback. */
 export function createOwnerControl({ resident, settings, file, legacy, get, isArmed, isClosed }) {
   const state = () => { const s = resident.kernel.readState().state;if (s.stateUnavailable) refuse(503, 'worker-state-unavailable');return s }
-  const alive = () => { if (isClosed()) refuse(503, 'worker-state-unavailable');if (!isArmed()) refuse(409, 'commissioning-required') }
+  const alive = (requiresArmed = true) => { if (isClosed()) refuse(503, 'worker-state-unavailable');if (requiresArmed && !isArmed()) refuse(409, 'commissioning-required') }
   async function view() {
     const schedule = await resident.scheduleView(), s = state(), saved = settings(), { selectedRoute, lastRequestRoute } = resident.ownerModelView()
     const modelRoute = saved.residentModelMode === 'fixed' ? safeRoute({ provider: saved.residentProvider, model: saved.residentModel, reasoningEffort: saved.residentReasoningEffort }) : null
     const configured = { modelRoute, wakeIntervalHours: saved.wakeIntervalHours, rotationEnabled: saved.rotationEnabled, rotationContextRatio: saved.rotationContextRatio }
     const minutes = scheduleCadenceMinutes(schedule.task)
-    const pending = []
+    const armed = isArmed(), pending = armed ? [] : ['commissioning']
     if (modelRoute && !sameRoute(modelRoute, selectedRoute)) pending.push('model')
     if (minutes !== cadenceMinutes(saved.wakeIntervalHours)) pending.push('cadence')
-    return { revision: hash([s.residentSessionId, schedule.taskId, schedule.task?.updatedAt ?? null, schedule.status ?? null, configured]), settings: configured,
+    return { revision: hash([armed, s.residentSessionId, schedule.taskId, schedule.task?.updatedAt ?? null, schedule.status ?? null, configured]), settings: configured,
       effective: { modelRoute: safeRoute(selectedRoute), lastRequestRoute: safeRoute(lastRequestRoute), wakeIntervalHours: minutes === null ? null : minutes / 60 }, pending }
   }
   async function models({ provider, model }) {
@@ -55,7 +64,7 @@ export function createOwnerControl({ resident, settings, file, legacy, get, isAr
     const llm = get('llm')
     try {
       if (provider === undefined) return { providers: catalogRows(llm.listProviders()) }
-      if (model === undefined) return { models: catalogRows(await llm.listModels(provider)) }
+      if (model === undefined) return { models: catalogRows(await listModels(llm, provider)) }
       const info = await llm.resolveModelInfo(provider, model, AbortSignal.timeout(5000))
       if (info?.provider !== provider || info?.id !== model) throw new Error('unknown route')
       const reasoning = info.reasoning
@@ -77,7 +86,9 @@ export function createOwnerControl({ resident, settings, file, legacy, get, isAr
       const route = value.modelRoute
       if (!exact(route, ['provider', 'model', 'reasoningEffort']) || !identity(route.provider) || !identity(route.model) || (Object.hasOwn(route, 'reasoningEffort') && !identity(route.reasoningEffort, 128))) invalid()
       try {
-        const resolved = await get('llm').resolveCallConfig(route, AbortSignal.timeout(5000))
+        const llm = get('llm'), catalogue = await listModels(llm, route.provider)
+        if (catalogue.length && !catalogue.some(row => row?.id === route.model)) throw new Error('model not in the native catalogue')
+        const resolved = await llm.resolveCallConfig(route, AbortSignal.timeout(5000))
         if (resolved?.provider !== route.provider || resolved?.model !== route.model || (route.reasoningEffort && resolved?.reasoningEffort !== route.reasoningEffort)) throw new Error('route changed')
       } catch { refuse(400, 'model-route-unavailable') }
       Object.assign(patch, { residentModelMode: 'fixed', residentProvider: route.provider, residentModel: route.model, residentReasoningEffort: route.reasoningEffort || '' })
@@ -86,8 +97,8 @@ export function createOwnerControl({ resident, settings, file, legacy, get, isAr
   }
   async function applyAndRead() {
     // Once saved, even a writer conflict is an application failure, not an unsaved refusal.
-    try { await resident.applyOwnerSettings() } catch {}
-    alive()
+    if (isArmed()) { try { await resident.applyOwnerSettings() } catch {} }
+    alive(false)
     const result = await view()
     return accepted(result, result.pending.length ? 202 : 200)
   }
@@ -102,7 +113,8 @@ export function createOwnerControl({ resident, settings, file, legacy, get, isAr
       if (!exact(body, [...envelope, ...commands[key], ...(mutates ? ['confirm', 'expectedRevision'] : [])])) invalid()
       if (mutates && body.confirm !== true) refuse(400, 'confirmation-required')
       if (mutates && (!identity(body.expectedRevision, 64))) invalid()
-      alive();state()
+      const requiresArmed = !beforeCommission.has(key)
+      alive(requiresArmed);state()
       if (key === 'view') return accepted(await view())
       if (key === 'models') return accepted(await models(body))
       if (key === 'candidate') return accepted(candidate(body.id))
@@ -112,13 +124,18 @@ export function createOwnerControl({ resident, settings, file, legacy, get, isAr
         return accepted({ total, pending, nextCursor, items: items.map(candidateRow) })
       }
       return await serial(async () => {
-        alive();state()
+        alive(requiresArmed);state()
         if (key === 'candidate-decision') {
           if (!['reviewed', 'rejected'].includes(body.status) || typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > settings().stageReasonMaxChars) invalid()
           const { item } = candidate(body.id)
           if (item.revision !== body.expectedRevision) refuse(409, 'stale-revision')
           if (item.status !== 'proposed') refuse(409, 'candidate-already-decided')
-          resident.kernel.decideCandidate({ ids: [body.id], status: body.status, reason: body.reason.trim() })
+          try { await resident.kernel.decideCandidate({ ids: [body.id], status: body.status, reason: body.reason.trim(), actor: 'owner', onlyProposed: true }) }
+          catch (error) {
+            if (error?.code === 'memory-candidate-unknown') refuse(404, 'candidate-not-found')
+            if (error?.code === 'memory-candidate-already-decided') refuse(409, 'candidate-already-decided')
+            throw error
+          }
           const result = candidate(body.id)
           if (result.item.status !== body.status) refuse(503, 'worker-operation-failed')
           return accepted(result)
@@ -126,7 +143,7 @@ export function createOwnerControl({ resident, settings, file, legacy, get, isAr
         if ((await view()).revision !== body.expectedRevision) refuse(409, 'stale-revision')
         if (key === 'configure') {
           const patch = await validatePatch(body.settings)
-          alive()
+          alive(false)
           if ((await view()).revision !== body.expectedRevision) refuse(409, 'stale-revision')
           try { await updateSharedSettings(file, patch, legacy) }
           catch (error) { if (error?.code === 'memory-settings-invalid') invalid();throw error }

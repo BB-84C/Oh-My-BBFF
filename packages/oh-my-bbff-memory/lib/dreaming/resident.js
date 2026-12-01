@@ -258,9 +258,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       if (worker && event.type === 'turn/end' && trackedWake) {
         const { value: end } = activityEventFacts(event)
         if (end?.turn !== trackedWake.turn || String(session.id) !== trackedWake.sessionId) return
+        const finished = trackedWake;trackedWake = null
         try {
           const endedAt = Number.isSafeInteger(end.time) && end.time > 0 ? end.time : now()
-          if (closeTrackedRun(trackedWake.runId, end.reason.kind, endedAt)) trackedWake = null
+          closeTrackedRun(finished.runId, end.reason.kind, endedAt)
         }
         catch { warn('Review outcome could not be persisted; the unfinished marker was preserved.') }
         return
@@ -403,7 +404,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   }
   const schedule = createResidentSchedule({ getSchedule: () => service('schedule'), kernel, ensureSession, now })
   function ownerBusy() {
-    return inFlight || !!trackedWake || liveAgent()?.status === 'running' || turnState().open === true
+    return inFlight || !!trackedWake || !!rotationPending || liveAgent()?.status === 'running' || turnState().open === true
   }
   function ownerModelView() {
     return { selectedRoute: residentSelection(liveAgent()), lastRequestRoute: routeFrom(kernel.readState().state.execution?.actualRoute) }
@@ -414,17 +415,47 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (ownerApply) return ownerApply
     ownerApplyRequested = false
     const operation = configure({ ownerCadence: true });ownerApply = operation
-    try { return await operation } finally { if (ownerApply === operation) ownerApply = null }
+    try { return await operation } finally {
+      if (ownerApply === operation) {
+        ownerApply = null
+        if (ownerApplyRequested && allowed() && !ownerBusy()) void applyOwnerSettings().catch(() => warn('The saved owner settings are still pending application.'))
+      }
+    }
+  }
+  async function restoreInterruptedRotation() {
+    if (!worker || rotationPending || !allowed()) return false
+    const old = kernel.readState().state, { rotation } = old
+    if (old.stateUnavailable || old.residentSessionId || rotation?.phase !== 'requested') return false
+    const from = rotation.from
+    if (typeof from !== 'string' || !from || !old.previousResidentSessionIds.includes(from)) throw new Error('Interrupted rotation has no verified predecessor.')
+    const native = await schedule.view()
+    if (!native.available || !allowed()) return false
+    const state = kernel.readState().state
+    if (state.stateUnavailable || state.residentSessionId || state.rotation?.phase !== 'requested' || state.rotation.from !== from || state.rotation.at !== rotation.at) return false
+    if (native.taskId !== state.scheduleTaskId || native.task.target?.kind !== 'session' || native.task.target.sessionId !== from) throw new Error('Interrupted rotation task no longer targets the retained Resident.')
+    // The native task is still pointed at `from`: restore its identity, do not allocate a fallback session.
+    kernel.write({ ...state, residentSessionId: from, previousResidentSessionIds: state.previousResidentSessionIds.filter(id => id !== from), rotation: { ...state.rotation, phase: 'restored', recoveredAt: now() } })
+    knownId = from;rotationRequested = null
+    return true
   }
   async function configure({ updateActivation = false, ownerCadence = false } = {}) {
+    if (!allowed()) return
+    const restored = await restoreInterruptedRotation()
     if (!allowed()) return
     const value = current();lease.configure({ staleMs: value.leaseStaleMs, heartbeatMs: value.leaseHeartbeatMs })
     const agent = liveAgent();if (agent && value.dreamEnabled) selectRoute(agent)
     if (!started) return
     const result = await schedule.configure({ preserveActivation: worker && !updateActivation, ownerCadence })
     if (disposed) return result
-    // A paused worker must also leave idle-boundary maintenance inert.
-    if (value.rotationEnabled && !rotationPending && (!worker || result.status === 'active')) maintain()
+    if (restored) {
+      const retained = liveAgent(), presets = service('agentPresets')
+      try {
+        const title = readAgentService(retained, 'sessionTitle', presets)
+        if (title?.rename && retained?.ctx.reflect?.trace) retained.ctx.reflect.trace(title).rename(retained.session, RESIDENT_TITLE)
+      } catch { warn('The restored Resident title could not be rewritten.') }
+    }
+    // A paused worker and a just-restored Resident leave idle-boundary maintenance inert.
+    if (!restored && value.rotationEnabled && !rotationPending && (!worker || result.status === 'active')) maintain()
     return result
   }
   /**
@@ -677,13 +708,19 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       activeRun: null,
       rotation: { at, from, to: null, trigger, reason: cause, phase: 'requested', retiredTitleApplied, staleRunning, carriedRoute: carriedRoute ? { provider: carriedRoute.provider, model: carriedRoute.model, ...(carriedRoute.reasoningEffort ? { reasoningEffort: carriedRoute.reasoningEffort } : {}), basis: carriedRoute.basis } : null, routeUnavailable },
     })
+    rotationPending = { from, at, trigger, reason: cause, carriedRoute, routeUnavailable }
     if (abandoned) { try { kernel.recordFailure({ scope: 'uncommitted', message: 'Rotation abandoned unresolved review ' + String(abandoned.runId) + '; its handoff note records it and no review is replayed.' }) } catch {} }
     const previousHandle = handle
     handle = null;knownId = null;sessionPromise = null
-    if (previousHandle) { try { await previousHandle.dispose?.() } catch (error) { warn('The previous Resident Agent did not dispose cleanly: ' + String(error?.message || error)) } }
-    rotationPending = { from, at, trigger, reason: cause, carriedRoute, routeUnavailable }
     let created
-    try { created = await ensureSession() } finally { rotationPending = null }
+    try {
+      if (previousHandle) { try { await previousHandle.dispose?.() } catch (error) { warn('The previous Resident Agent did not dispose cleanly: ' + String(error?.message || error)) } }
+      created = await ensureSession()
+    } catch (error) {
+      rotationPending = null
+      if (worker && allowed()) { try { await configure() } catch { warn('The retained Resident could not yet be restored after rotation failed.') } }
+      throw error
+    } finally { rotationPending = null }
     alive()
     const to = String(created.agent.id), applied = kernel.readState().state.rotation?.carriedRoute || null
     const handoff = rotationHandoff({ from, to, at, trigger, reason: cause, checkpoint: kernel.readState().state.checkpoint, inFlight: abandoned ? { runId: abandoned.runId, deltaId: abandoned.deltaId ?? null } : null, pressure: before.pressure?.available ? before.pressure : pressure, route: applied, routeUnavailable: kernel.readState().state.rotation?.routeUnavailable || null, staleRunning })

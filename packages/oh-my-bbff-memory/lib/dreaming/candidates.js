@@ -1,7 +1,8 @@
 /** Candidate proposals are untrusted review input, not accepted memories. */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, statSync, openSync, readSync, closeSync } from 'node:fs'
-import { join, relative, dirname } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { createHash } from 'node:crypto'
+import { withFileLock, writeFileAtomic } from '../storage-atomic.js'
 import { DEFAULT_DATA } from '../defaults.js'
 import { truncateUtf8 } from '../store.js'
 import { assertMemoryOwnedPath } from './changes.js'
@@ -48,12 +49,19 @@ export function readCandidate({ paths, id, maxBytes = DEFAULT_DATA.fields.toolRe
   }
   return { ...file, exists: true, content, includedBytes: Buffer.byteLength(content, 'utf8'), truncated: file.bytes > Buffer.byteLength(content, 'utf8'), metadata, trusted: false, decision: decisions(paths)[id] || null }
 }
-export function recordCandidateDecision({ paths, ids = [], status, runId, reason, now }) {
-  if (!['reviewed', 'accepted', 'rejected'].includes(status)) throw new Error('Unknown candidate decision status.')
-  const known = new Set(candidates(paths).map(file => file.id)), ledger = decisions(paths)
-  for (const id of ids) if (!known.has(id)) throw Object.assign(new Error('Candidate id is not present in this store.'), { code: 'memory-candidate-unknown' })
-  for (const id of ids) ledger[id] = { status, runId: runId || null, reason: String(reason || ''), at: now }
-  const root = rootFor(paths), file = join(root, 'decisions.json'), temporary = file + '.' + randomUUID() + '.tmp'
-  mkdirSync(root, { recursive: true });writeFileSync(temporary, JSON.stringify(ledger, null, 2) + '\n', 'utf8');renameSync(temporary, file)
-  return { updated: ids.length, pending: candidateInventory({ paths }).pending }
+export async function recordCandidateDecision({ paths, ids = [], status, runId, actor = 'resident', reason, now, onlyProposed = false }) {
+  if (!['reviewed', 'accepted', 'rejected'].includes(status) || !['owner', 'resident'].includes(actor)) throw new Error('Unknown candidate decision status or actor.')
+  const root = rootFor(paths), file = join(root, 'decisions.json')
+  mkdirSync(root, { recursive: true })
+  return withFileLock(file, async () => {
+    const known = new Set(candidates(paths).map(file => file.id)), ledger = decisions(paths)
+    for (const id of ids) {
+      if (!known.has(id)) throw Object.assign(new Error('Candidate id is not present in this store.'), { code: 'memory-candidate-unknown' })
+      if (actor !== 'owner' && ledger[id]?.actor === 'owner') throw Object.assign(new Error('The owner already decided this candidate.'), { code: 'memory-candidate-owner-decision' })
+      if (onlyProposed && ledger[id]) throw Object.assign(new Error('The candidate is no longer proposed.'), { code: 'memory-candidate-already-decided' })
+    }
+    for (const id of ids) ledger[id] = { status, actor, runId: actor === 'owner' ? null : runId || null, reason: String(reason || ''), at: now }
+    await writeFileAtomic(file, JSON.stringify(ledger, null, 2) + '\n')
+    return { updated: ids.length, pending: candidateInventory({ paths }).pending }
+  })
 }
