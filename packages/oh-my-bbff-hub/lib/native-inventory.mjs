@@ -7,9 +7,19 @@ export function servingDsh(row){
   const entry=portable?0:args.findIndex(directBin);
   if(entry<0)return false;
   const cli=args.slice(entry+1);
-  // --dump-config and --version explicitly don't open a server.
-  if(cli.some(x=>x==='--dump-config'||x==='--version'||x==='--help'))return false;
-  return cli.some(x=>x==='web'||x==='--port'||x.startsWith('--port='));
+  // Web is the default: `dsh re`, `dsh --profile re`, and no args
+  // all serve. Admit only known non-serving forms, not an inferred port.
+  let profile, positional;
+  for(let i=0;i<cli.length;i++){
+    const a=cli[i];
+    if(['--dump-config','--version','--help','-V','-h'].includes(a))return false;
+    if(a==='--profile'){profile=cli[++i];continue;}
+    if(a.startsWith('--profile=')){profile=a.slice(10);continue;}
+    if(['--patch','--from-default-profile'].includes(a)){i++;continue;}
+    if(!a.startsWith('-')&&positional===undefined)positional=a;
+  }
+  if(positional==='plugin')return false;
+  return (profile??positional)!=='bbff-hub';
 }
 
 export function nativeInventory(handles,reason='offline',self=process.pid){

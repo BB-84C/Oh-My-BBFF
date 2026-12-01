@@ -35,7 +35,12 @@ test('owned handles observe detached exit, distinguish a wrong birth, and close 
   const [first,second]=handles;
   assert.notEqual(first.filetime,second.filetime);
   assert.equal(legacyBirthMatches(first.filetime,legacyTicks(second.filetime)),false);
-  const wmi=await legacyWindowsInspection(['identity',String(first.pid)]);assert.ok(wmi?.creationKey);assert.equal(legacyBirthMatches(first.filetime,wmi.creationKey),true);
+  const self=adapter.open(process.pid);assert.ok(self);handles.push(self);
+  const sample=await Promise.all([first,second,self].map(h=>legacyWindowsInspection(['identity',String(h.pid)])));
+  for(const [i,h] of [first,second,self].entries()){
+    assert.equal(legacyTicks(h.filetime),sample[i]?.creationKey,'exact rollback-compatible creation string');
+    assert.equal(h.metadata().parentPid,sample[i]?.parentPid,'native metadata must carry the real process parent');
+  }
   assert.ok(first.rss()>0);
   const deadline=setTimeout(()=>{},15_000);t.after(()=>clearTimeout(deadline));
   assert.deepEqual(await Promise.all(exits),[[259,null],[17,null]]);

@@ -19,6 +19,10 @@ test('native writer scan does not treat command-composition or dump invocations 
   const row=commandLine=>({executable:'C:\\Tools\\node.exe',commandLine});
   const entry='"C:\\Tools\\@deepseek-ai\\dsh\\lib\\bin.js"';
   const dsh=args=>row(`"C:\\Tools\\node.exe" ${entry} ${args}`);
+  assert.equal(servingDsh(dsh('base')),true);
+  assert.equal(servingDsh(dsh('re')),true);
+  assert.equal(servingDsh(dsh('--profile base')),true);
+  assert.equal(servingDsh(dsh('--profile web plugin add package')),false);
   assert.equal(servingDsh(dsh('--profile re web')),true);
   assert.equal(servingDsh(dsh('--profile re --port 55322')),true);
   assert.equal(servingDsh(dsh('--profile re --dump-config')),false);

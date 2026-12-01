@@ -540,7 +540,8 @@ if(!isMainThread&&workerData){
     const saved=await readManagement(home), adapter=windowsAdapter(), own=await adapter.inspect(process.pid);
     const parent=own?.parentPid?await adapter.inspect(own.parentPid):null;
     const parentArg=parent?.commandLine?.toLowerCase()??'';
-    if(!saved||saved.home!==registration.home||saved.config.hubPort!==port||saved.taskName!==registration.taskName||!own?.commandLine?.includes(`--service-id ${serviceId}`)||!own.commandLine.includes('--managed-config')||!own.commandLine.includes(home)||!own.sessionId||!own.ownerId||!sameIdentity(own,record?.worker)||record?.plan.id!==approval||record?.operation.id!==operation||!record.accepted||
+    const chronological=/^\d+$/.test(parent?.creationKey??'')&&/^\d+$/.test(own?.creationKey??'')&&BigInt(parent.creationKey)<=BigInt(own.creationKey);
+    if(!chronological||!saved||saved.home!==registration.home||saved.config.hubPort!==port||saved.taskName!==registration.taskName||!own?.commandLine?.includes(`--service-id ${serviceId}`)||!own.commandLine.includes('--managed-config')||!own.commandLine.includes(home)||!own.sessionId||!own.ownerId||!sameIdentity(own,record?.worker)||record?.plan.id!==approval||record?.operation.id!==operation||!record.accepted||
       parent?.ownerId!==own.ownerId||parent.sessionId!==own.sessionId||!/[\\/]wscript\.exe$/i.test(parent.executable??'')||!parentArg.includes(home.toLowerCase())||!parentArg.includes('run-hidden.vbs')||!parentArg.includes(serviceId))throw Error('Invalid offline cutover handoff.');
     const task=await nativeService(saved)('status');
     if(task.installed!==true||task.enabled!==true||task.runtime?.running!==false)throw Error('The running cutover worker is not associated with the owned scheduled service.');

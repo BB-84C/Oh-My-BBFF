@@ -90,7 +90,11 @@ function loadWin32(){
     metadata(h,pid){
       const cap=Buffer.alloc(4), binary=Buffer.alloc(32768*2), ls=Buffer.alloc(4);cap.writeUInt32LE(binary.length/2);
       if(!image(h,0,binary,cap)||!session(pid,ls))throw fault('PROCESS_QUERY_FAILED','Could not read compatibility process metadata');
-      return {executable:binary.toString('utf16le',0,cap.readUInt32LE()*2),commandLine:command(h),sessionId:ls.readUInt32LE(),ownerId:owner(h)};
+      const basic=Buffer.alloc(width*6);
+      if(nt(h,0,basic,basic.length,null)<0)throw fault('PROCESS_QUERY_FAILED','Could not read native process parent');
+      const inherited=width===8?basic.readBigUInt64LE(width*5):BigInt(basic.readUInt32LE(width*5));
+      if(inherited>0xffffffffn)throw fault('PROCESS_QUERY_FAILED','Invalid native process parent');
+      return {executable:binary.toString('utf16le',0,cap.readUInt32LE()*2),commandLine:command(h),sessionId:ls.readUInt32LE(),ownerId:owner(h),parentPid:Number(inherited)};
     },
     filetime(h){
       const b=Buffer.alloc(32);
