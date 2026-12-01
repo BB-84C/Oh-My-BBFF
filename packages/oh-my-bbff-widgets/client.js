@@ -3548,39 +3548,42 @@ window.__ModuleLoader__.load({
     // canonical intent before the native UI can retain or create any Session.
     const HUB_OPEN_PREFIX = '#bbff-open='
     const HUB_NAVIGATION_PATH = '/api/bbff/hub-navigation'
+    function safeHubReturnUrl(value) {
+      if (typeof value !== 'string') return null
+      try {
+        const url = new URL(value)
+        return (url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1') && url.origin !== window.location.origin && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash ? url.href : null
+      } catch { return null }
+    }
+    function showHubNavigationFailure(response) {
+      const card = document.createElement('div')
+      card.setAttribute('role', 'alert')
+      card.setAttribute('data-bbff-hub-navigation', 'failed')
+      card.setAttribute('style', 'position:fixed;inset:auto 16px 16px auto;z-index:1000;max-width:min(360px,calc(100vw - 32px));padding:12px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1)')
+      const message = document.createElement('div')
+      message.textContent = rootT(response?.code === 'wrong-owner' ? 'hubNavigation.wrongOwner' : 'hubNavigation.unavailable')
+      card.append(message)
+      const href = response?.code === 'wrong-owner' ? safeHubReturnUrl(response.returnUrl) : null
+      if (href) {
+        const link = document.createElement('a')
+        link.href = href; link.rel = 'noreferrer'; link.textContent = rootT('hubNavigation.openHub'); card.append(link)
+      }
+      const dismiss = document.createElement('button')
+      dismiss.type = 'button'; dismiss.textContent = rootT('hubNavigation.dismiss'); dismiss.onclick = () => card.remove()
+      card.append(dismiss); document.body.append(card); return card
+    }
+    function clearHubFragment() {
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+    }
     function startHubNavigation(ctx, hash) {
       const lifetime = new AbortController()
       const sources = ['workspaces', 'sessions'].map(key => ctx.get(key).list)
       const unsubscribe = []
       let notice, started = false, navigation
       const current = () => !lifetime.signal.aborted && !navigation?.aborted && window.location.hash === hash
-      const consume = () => window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+      const consume = clearHubFragment
       const stopWaiting = () => { for (const stop of unsubscribe.splice(0)) stop() }
-      function safeReturnUrl(value) {
-        if (typeof value !== 'string') return null
-        try {
-          const url = new URL(value)
-          return (url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1') && url.origin !== window.location.origin && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash ? url.href : null
-        } catch { return null }
-      }
-      function showFailure(response) {
-        if (lifetime.signal.aborted) return
-        const card = document.createElement('div')
-        card.setAttribute('role', 'alert')
-        card.setAttribute('data-bbff-hub-navigation', 'failed')
-        card.setAttribute('style', 'position:fixed;inset:auto 16px 16px auto;z-index:1000;max-width:min(360px,calc(100vw - 32px));padding:12px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1)')
-        const message = document.createElement('div')
-        message.textContent = rootT(response?.code === 'wrong-owner' ? 'hubNavigation.wrongOwner' : 'hubNavigation.unavailable')
-        card.append(message)
-        const href = response?.code === 'wrong-owner' ? safeReturnUrl(response.returnUrl) : null
-        if (href) {
-          const link = document.createElement('a')
-          link.href = href; link.rel = 'noreferrer'; link.textContent = rootT('hubNavigation.openHub'); card.append(link)
-        }
-        const dismiss = document.createElement('button')
-        dismiss.type = 'button'; dismiss.textContent = rootT('hubNavigation.dismiss'); dismiss.onclick = () => card.remove()
-        card.append(dismiss); document.body.append(card); notice = card
-      }
+      const showFailure = response => { if (!lifetime.signal.aborted) notice = showHubNavigationFailure(response) }
       const timer = setTimeout(() => {
         if (current()) { consume(); showFailure() }
         lifetime.abort(); stopWaiting()
@@ -3601,7 +3604,8 @@ window.__ModuleLoader__.load({
           const result = await response.json()
           if (!current()) return
           const target = result?.target
-          if (!response.ok || result?.ok !== true || JSON.stringify(target) !== raw || !['session', 'workspace'].includes(target?.kind)) {
+          const requested = result?.ok === true ? JSON.parse(raw) : null
+          if (!response.ok || result?.ok !== true || target?.v !== 1 || requested?.v !== 1 || !['session', 'workspace'].includes(target.kind) || requested.kind !== target.kind || typeof target[target.kind + 'Id'] !== 'string' || requested[target.kind + 'Id'] !== target[target.kind + 'Id']) {
             consume(); showFailure(result); return
           }
           // Consume before committing navigation so a bundle reload cannot repeat native creation.
@@ -3674,10 +3678,16 @@ window.__ModuleLoader__.load({
         }
 
         const hubHash = window.location?.hash
-        if (UI_REGISTRY.hubNavigationEnabled && hubHash?.startsWith(HUB_OPEN_PREFIX)) {
-          ctx.inject(['workspaces', 'sessions', 'uiWorkspace', 'layout'], scope => {
+        if (hubHash?.startsWith(HUB_OPEN_PREFIX)) {
+          if (UI_REGISTRY.hubNavigationEnabled) ctx.inject(['workspaces', 'sessions', 'uiWorkspace', 'layout'], scope => {
             scope.effect(() => startHubNavigation(scope, hubHash), 'oh-my-bbff: verified Hub open link')
           })
+          else ctx.effect(() => {
+            if (window.location.hash !== hubHash) return
+            clearHubFragment()
+            const notice = showHubNavigationFailure()
+            return () => notice.remove()
+          }, 'oh-my-bbff: unavailable Hub open link')
         }
 
         if (UI_REGISTRY.foreignSessionsEnabled) registerSlots('foreign session row label', () => {

@@ -55,9 +55,14 @@ export function apply(ctx,config={}) {
     scope.effect(()=>{
       const lifetime=new AbortController()
       const route=createNavigationRoute({profile:profileContext.name,policy:foreignPolicy,config:hubNavigation,get:name=>scope.get(name),signal:lifetime.signal})
-      const dispose=scope.get('connection').fetch.register(route)
-      navigationScope=scope
-      return async()=>{lifetime.abort();if(navigationScope===scope)navigationScope=undefined;await dispose()}
+      try{
+        const dispose=scope.get('connection').fetch.register(route)
+        navigationScope=scope
+        return async()=>{lifetime.abort();if(navigationScope===scope)navigationScope=undefined;await dispose()}
+      }catch(error){
+        lifetime.abort()
+        try{scope.logger?.warn?.('oh-my-bbff-widgets: authenticated Hub navigation registration failed: '+String(error?.message||error))}catch{}
+      }
     },'oh-my-bbff-widgets: authenticated Hub navigation')
   })
   if(foreignPolicy){

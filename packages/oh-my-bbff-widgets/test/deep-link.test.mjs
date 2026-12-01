@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import {test} from 'node:test'
-import {parseHubNavigation,createNavigationRoute,NAVIGATION_PATH} from '../lib/deep-link.js'
+import {parseHubNavigation,createNavigationRoute,NAVIGATION_PATH,readIntent} from '../lib/deep-link.js'
+import hubWire from './fixtures/hub-open-wire.json' with {type:'json'}
 import {loadWidgetsClient} from './support/client-harness.mjs'
 
 const cwd=path.resolve('synthetic-owned'),outside=path.resolve('synthetic-other'),privateCwd=path.resolve('synthetic-private')
@@ -29,6 +30,26 @@ test('strict v1 intent uses bounded native ids and never trusts link data for ow
  assert.deepEqual(f.calls,[['stat',own,false],['get',work]])
 })
 
+test('Hub golden canonical output decodes in Widgets',()=>{
+ for(const {raw,intent} of hubWire)assert.deepEqual(readIntent(raw),intent)
+})
+
+test('semantically valid JSON can be reordered, while escaped duplicate names are refused',async()=>{
+ const {ask}=host()
+ assert.deepEqual(await ask('{ "sessionId":"session-abc", "kind":"session", "v":1 }'),[200,{ok:true,target:{v:1,kind:'session',sessionId:own}}])
+ assert.equal((await ask('{"v":1,"kind":"session","sessionId":"wrong","session\\u0049d":"session-abc"}'))[0],400)
+})
+
+test('reject declared oversize before body consumption and collapse unavailable metadata to 404',async()=>{
+ const f=host();let reads=0
+ const mock={method:'POST',url:'http://127.0.0.1'+NAVIGATION_PATH,headers:new Headers({'content-type':'application/json','content-length':'4097'}),signal:new AbortController().signal,text:async()=>{reads++;return body('session',own)}}
+ assert.equal((await f.route.fetch(mock)).status,413);assert.equal(reads,0);assert.deepEqual(f.calls,[])
+ for(const metadata of [()=>{throw Error('stat failed')},()=>({header:{id:own}}),()=>({header:{id:own,cwd:path.parse(cwd).root}})]){
+   f.services.sessionPersistence.stat=metadata
+   assert.deepEqual(await f.ask(body('session',own)),[404,{ok:false,code:'unavailable'}])
+ }
+})
+
 test('foreign, archived, private, missing and migration-required links do not open or disclose metadata',async()=>{
  const {ask}=host()
  for(const [kind,id] of [['session','foreign'],['workspace','other-work']])assert.deepEqual(await ask(body(kind,id)),[409,{ok:false,code:'wrong-owner',returnUrl:hub}])
@@ -46,7 +67,7 @@ function browser(raw){
  const controller=new AbortController(), location={hash:fragment(raw),href:'http://127.0.0.1:31234/'+fragment(raw),origin:'http://127.0.0.1:31234',pathname:'/',search:'?keep=1'}
  const nodes=[],calls=[],events=new Map(),remount=[],requests=[]
  const element=tag=>({tag,children:[],setAttribute(name,value){this[name]=value},append(...children){this.children.push(...children)},remove(){this.removed=true}})
- let result={ok:true,target:JSON.parse(raw)},deferred,enabled=true,phase='ready'
+ let result={ok:true,target:JSON.parse(raw)},deferred,transport,enabled=true,phase='ready'
  const listeners=new Set()
  const win={location,history:{state:null,replaceState(_state,_title,to){calls.push(['replace',to]);location.hash=''}},addEventListener(name,fn){events.set(name,fn)},removeEventListener(name){events.delete(name)}}
  const document={createElement:element,body:{append(node){nodes.push(node)}}}
@@ -56,11 +77,11 @@ function browser(raw){
    services.layout.beginNavigation=()=>controller.signal
    services.uiWorkspace={openSession:id=>calls.push(['session',id]),openWorkspace:async id=>{calls.push(['workspace',id])}}
    remount.push(ctx);return ctx
- },async getResponse(request,url,options){
+ },fetchOverride(url,options){if(transport&&url===NAVIGATION_PATH){requests.push(options.body);return transport}},async getResponse(request,url,options){
    if(request.action==='family')return {ok:true,modules:[],hubNavigationEnabled:enabled}
    if(request.action==='locales')return {ok:true,packages:{}}
    if(url===NAVIGATION_PATH){requests.push(options.body);return deferred?await deferred:result}
- }}),setEnabled(value){enabled=value},setPhase(value){phase=value;for(const listener of listeners)listener()},setResult(value){result=value},defer(promise){deferred=promise}}
+ }}),setEnabled(value){enabled=value},setTransport(value){transport=value},setPhase(value){phase=value;for(const listener of listeners)listener()},setResult(value){result=value},defer(promise){deferred=promise}}
 }
 
 test('browser uses the authenticated route once and native id navigation, keeping other URL components',async()=>{
@@ -89,8 +110,14 @@ test('waits for both native indexes, never overrides a newer fragment, and leave
  for(const dispose of c.cleanups.reverse())dispose()
  const unrelated=browser(body('session',own));unrelated.win.location.hash='#settings';const d=await unrelated.load();await tick();assert.equal(unrelated.win.location.hash,'#settings');assert.deepEqual(unrelated.requests,[])
  for(const dispose of d.cleanups.reverse())dispose()
- const disabled=browser(body('session',own));disabled.setEnabled(false);const e=await disabled.load();await tick();assert.deepEqual(disabled.requests,[]);assert.equal(disabled.win.location.hash,fragment(body('session',own)))
+ const disabled=browser(body('session',own));disabled.setEnabled(false);const e=await disabled.load();await tick();assert.deepEqual(disabled.requests,[]);assert.equal(disabled.win.location.hash,'');assert.deepEqual(disabled.calls,[['replace','/?keep=1']]);assert.equal(disabled.nodes.length,1);assert.equal(disabled.nodes[0].role,'alert')
  for(const dispose of e.cleanups.reverse())dispose()
+})
+
+test('a non-JSON 403 consumes once, shows one notice and never invokes native navigation',async()=>{
+ const f=browser(body('session',own));f.setTransport({ok:false,status:403,json:async()=>{throw Error('not JSON')}})
+ const c=await f.load();await tick();assert.equal(f.requests.length,1);assert.deepEqual(f.calls,[['replace','/?keep=1']]);assert.equal(f.nodes.length,1);assert.equal(f.nodes[0].role,'alert')
+ for(const stop of c.cleanups.reverse())stop()
 })
 
 test('malformed escapes stay local, mismatched Host targets never navigate, and disposed requests cannot commit',async()=>{

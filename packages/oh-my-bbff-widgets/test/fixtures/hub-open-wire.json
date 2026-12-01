@@ -1,0 +1,4 @@
+[
+  {"raw":"{\"v\":1,\"kind\":\"session\",\"sessionId\":\"session-fixture-7\"}","intent":{"v":1,"kind":"session","sessionId":"session-fixture-7"}},
+  {"raw":"{\"v\":1,\"kind\":\"workspace\",\"workspaceId\":\"workspace-fixture-8\"}","intent":{"v":1,"kind":"workspace","workspaceId":"workspace-fixture-8"}}
+]

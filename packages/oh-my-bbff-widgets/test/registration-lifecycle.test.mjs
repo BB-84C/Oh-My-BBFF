@@ -52,6 +52,24 @@ test('duplicate notes registration fails activation and route disposal preserves
  await owner.dispose();assert.equal(f.exact.size,0);assert.equal(f.tools.get(foreign.name),foreign)
 })
 
+test('Hub navigation is opt-in, owns its authenticated route, and a collision leaves the flag off',async t=>{
+ const f=await hostFixture(t);let mounts=0,stops=0;const warnings=[]
+ const foreignSessionRouting={schemaVersion:1,revision:'fixture',workProfiles:['base','aip'],defaultProfile:'base',workspaceRules:[]}
+ const navigate={hubNavigation:{returnUrl:'https://hub.example.test/'}}
+ const family=async()=>{
+   let raw
+   await f.exact.get(route).handler({body:{action:'family'}},{writeHead(){},end(value){raw=value}})
+   return JSON.parse(raw)
+ }
+ for(const [config,collision,expected] of [[navigate,false,false],[{...navigate,foreignSessionRouting},false,true],[{...navigate,foreignSessionRouting},true,false]]){
+   const owner=f.mount(),tools={fetch:{register(row){mounts++;assert.equal(row.path,'/api/bbff/hub-navigation');if(collision)throw Error('duplicate fixture route');return async()=>{stops++}}}}
+   owner.ctx.inject=(keys,applyChild)=>{if(keys.includes('connection'))applyChild({...owner.ctx,get:key=>key==='connection'?tools:owner.ctx.get(key),logger:{warn:message=>warnings.push(message)}})}
+   apply(owner.ctx,config);assert.equal((await family()).hubNavigationEnabled,expected)
+   await owner.dispose()
+ }
+ assert.equal(mounts,2);assert.equal(stops,1);assert.equal(warnings.length,1);assert.match(warnings[0],/Hub navigation registration failed.*duplicate fixture route/)
+})
+
 function clientRegistry(t){
  const active=new Map();let childDispose,childMount
  const register=(key,cleanup)=>{if(active.has(key))throw Error('duplicate client registration '+key);const marker={};active.set(key,marker);const clear=()=>{if(active.get(key)===marker)active.delete(key)};cleanup.push(clear);return clear}

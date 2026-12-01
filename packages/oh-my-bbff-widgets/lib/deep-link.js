@@ -3,6 +3,7 @@ import {containsPath,pathKey,workspaceOwner} from './workspace-routing.js'
 export const NAVIGATION_PATH='/api/bbff/hub-navigation'
 const nativeId=/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value)
+const MAX_BODY_BYTES=4096
 
 /** The Hub injects this independently of the instance address and the incoming request. */
 export function parseHubNavigation(raw){
@@ -17,16 +18,20 @@ export function parseHubNavigation(raw){
   }catch{return null}
 }
 
-/** Exact fixed-order JSON is the Hub's canonical fragment. The round trip rejects duplicate keys. */
-function readIntent(raw){
-  if(typeof raw!=='string'||raw.length>256)return null
+/** Parse JSON normally, then count lexical key tokens, including escaped spellings. */
+export function readIntent(raw){
+  if(typeof raw!=='string'||Buffer.byteLength(raw)>MAX_BODY_BYTES)return null
   try{
     const value=JSON.parse(raw)
     if(!object(value)||value.v!==1||!['session','workspace'].includes(value.kind))return null
-    const key=value.kind+'Id',id=value[key]
-    if(typeof id!=='string'||!nativeId.test(id))return null
-    const intent={v:1,kind:value.kind,[key]:id}
-    return JSON.stringify(intent)===raw?intent:null
+    const key=value.kind+'Id',id=value[key],fields=['v','kind',key]
+    if(typeof id!=='string'||!nativeId.test(id)||Object.keys(value).length!==fields.length||!fields.every(name=>Object.hasOwn(value,name)))return null
+    // These three fields have scalar values. Count complete string tokens followed
+    // by a colon, so JSON.parse cannot erase a duplicate (even with an escaped key).
+    const keys=[]
+    for(const token of raw.matchAll(/"(?:[^"\\]|\\.)*"/gs))if(/^\s*:/.test(raw.slice(token.index+token[0].length)))keys.push(JSON.parse(token[0]))
+    if(keys.length!==fields.length||new Set(keys).size!==keys.length||!keys.every(name=>fields.includes(name)))return null
+    return {v:1,kind:value.kind,[key]:id}
   }catch{return null}
 }
 const json=(body,status)=>Response.json(body,{status,headers:{'cache-control':'no-store'}})
@@ -38,6 +43,7 @@ export function createNavigationRoute({profile,policy,config,get,signal}){
     if(request.method!=='POST')return deny('invalid-intent',405)
     if(!config||!policy?.workProfiles?.includes(profile))return deny('unavailable',404)
     if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||'')||new URL(request.url).search)return deny('invalid-intent',400)
+    if(Number(request.headers.get('content-length'))>MAX_BODY_BYTES)return deny('invalid-intent',413)
     const lifetime=AbortSignal.any([request.signal,...(signal?[signal]:[]),AbortSignal.timeout(5000)])
     try{
       lifetime.throwIfAborted()
@@ -46,7 +52,8 @@ export function createNavigationRoute({profile,policy,config,get,signal}){
       const registry=get('workspaceRegistry')
       let targetPath,workspace
       if(intent.kind==='session'){
-        const snapshot=await get('sessionPersistence').stat(intent.sessionId,{signal:lifetime})
+        let snapshot
+        try{snapshot=await get('sessionPersistence').stat(intent.sessionId,{signal:lifetime})}catch{return deny('unavailable',404)}
         if(snapshot?.header?.id!==intent.sessionId||snapshot.formatStatus==='migration-required')return deny('unavailable',404)
         targetPath=snapshot.header.cwd
       }else{
@@ -55,7 +62,8 @@ export function createNavigationRoute({profile,policy,config,get,signal}){
         targetPath=workspace.path
       }
       lifetime.throwIfAborted()
-      const key=pathKey(targetPath)
+      let key
+      try{key=pathKey(targetPath)}catch{return deny('unavailable',404)}
       if(policy.privateWorkspace&&containsPath(policy.privateWorkspace.path,key))return deny('unavailable',404)
       const owner=workspaceOwner(policy,key)
       if(!owner)return deny('unavailable',404)

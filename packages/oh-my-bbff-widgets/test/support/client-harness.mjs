@@ -151,7 +151,7 @@ const EXPOSE = ['kitFor', 'renderSettingsLayout', 'SettingsLayout', 'SettingHelp
  * Load the real bundle and apply it with the services a browser host provides.
  * `modules` populates the family registry view the client keys namespaces from.
  */
-export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modules = [], getResponse, clientPath, contextFactory, windowInit, globals } = {}) {
+export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modules = [], getResponse, fetchOverride, clientPath, contextFactory, windowInit, globals } = {}) {
   const runtime = createRuntime()
   const warnings = []
   const sandbox = {
@@ -194,6 +194,8 @@ export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modu
   }
   const settingsResponse = { ok: true, settings: {}, descriptors: { settings: [], cardFields: [], displayLabels: [] }, defaults: {}, limits: {}, settingsSectionRule: {}, fixedContracts: [], diagnostics: [] }
   sandbox.fetch = async (url, options) => {
+    const override = fetchOverride && await fetchOverride(url, options)
+    if (override) return override
     let body = {}
     try { body = JSON.parse((options && options.body) || '{}') } catch {}
     const value = (getResponse && await getResponse(body, url, options)) || settingsResponse
