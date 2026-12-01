@@ -13,6 +13,7 @@ import { dreamingPaths, lastRunView, WAKE_BUDGET_EXCEEDED } from './lib/dreaming
 import { createResidentRuntime } from './lib/resident-runtime.js'
 import { ResidentWriterHeldError } from './lib/dreaming/resident.js'
 import { CommissioningError, createWorkerCommissioning } from './lib/dreaming/commissioning.js'
+import { createOwnerControl, MANAGE_VERSION } from './lib/dreaming/owner-control.js'
 import { registerOwnedRoute } from './lib/owned-route.js'
 
 export const name = PACKAGE_NAME + '-worker'
@@ -38,6 +39,7 @@ export function apply(ctx, config = {}) {
   let closed = false
   const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true, isArmed: () => commissioning.armed() })
   const commissioning = createWorkerCommissioning({ paths, id: config.commissioningId, resume: config.commissioningResume, readState: () => resident.kernel.readState().state, getSchedule: () => get('schedule'), verifyRoute: resident.verifyCommissioningRoute, isClosed: () => closed })
+  const manage = createOwnerControl({ resident, settings, file, legacy: config, get, isArmed: commissioning.armed, isClosed: () => closed })
   const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
   const web = get('webServer'), release = registerOwnedRoute(ctx, web, { kind:'exact', path:CONTROL_PATH, async handler(req, res) {
     function respond(code, value) { res.statusCode=code;res.setHeader('content-type','application/json; charset=utf-8');res.setHeader('cache-control','no-store');res.end(JSON.stringify(value)) }
@@ -48,7 +50,7 @@ export function apply(ctx, config = {}) {
         const schedule = await resident.scheduleView(), state = resident.kernel.readState().state, value = settings()
         const heldAt = resident.writerHeldAt(), commission = commissioning.view(), exhaustedAt = state.wakeBudget?.exhaustedAt
         const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : commission.recoveryRequired ? { code:'commissioning-recovery-required' } : !commission.armed ? { code:'commissioning-required' } : Number.isFinite(exhaustedAt) ? { code:WAKE_BUDGET_EXCEEDED, at:exhaustedAt } : { code:schedule.error ? 'schedule-unavailable' : null }
-        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, ...(state.stateUnavailable ? {} : { lastRun:lastRunView(state.lastRun) }), commissioning:commission, health })
+        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, ...(state.stateUnavailable ? {} : { lastRun:lastRunView(state.lastRun) }), manageVersion:MANAGE_VERSION, commissioning:commission, health })
       }
       if (req.method !== 'POST') return respond(405, { ok:false, code:'method-not-allowed' })
       const chunks=[];let total=0
@@ -56,6 +58,7 @@ export function apply(ctx, config = {}) {
       let body
       try { body=JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return respond(400,{ok:false,code:'invalid-json'}) }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return respond(400,{ok:false,code:'invalid-request'})
+      if (body.action === 'manage') return respond(...await manage(body))
       if (body.confirm !== true) return respond(400, { ok:false, code:'confirmation-required' })
       if (body.action === 'arm') {
         const keys = ['action','confirm','commissioningId','residentSessionId','taskId']

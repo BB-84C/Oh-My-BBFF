@@ -9,7 +9,14 @@ const targetId = task => task?.target?.kind !== 'new' ? task?.target?.sessionId 
 export function scheduleTiming(lastWakeAt, intervalHours) {
   // Native RRULE has minute precision. The shipped six-hour interval is exact.
   const anchor = new Date(Math.floor(lastWakeAt / 1000) * 1000).toISOString().replace(/[-:]/g, '').replace('.000', '')
-  return { kind: 'rrule', rrule: `DTSTART:${anchor}\nRRULE:FREQ=MINUTELY;INTERVAL=${Math.max(1, Math.round(intervalHours * 60))}` }
+  return { kind: 'rrule', rrule: `DTSTART:${anchor}\nRRULE:FREQ=MINUTELY;INTERVAL=${cadenceMinutes(intervalHours)}` }
+}
+export const cadenceMinutes = hours => Math.max(1, Math.round(hours * 60))
+/** Only interpret the canonical native RRULE form written by this Resident. */
+export function scheduleCadenceMinutes(task) {
+  if (task?.kind !== 'rrule' || typeof task.rrule !== 'string') return null
+  const match = /(?:^|\n)RRULE:FREQ=MINUTELY;INTERVAL=(\d+)(?:\r?\n|$)/.exec(task.rrule), minutes = match ? Number(match[1]) : 0
+  return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : null
 }
 /** Source kind is verified separately; parse only the documented native reminder envelope, not arbitrary prompt text. */
 export function isResidentDelivery(message, id) {
@@ -54,7 +61,7 @@ export function createResidentSchedule({ getSchedule, kernel, ensureSession, now
     for (const row of rows) if (row.id !== winner.id) { try { await schedule.edit({ id: row.id, action: 'delete' });stop() } catch (failure) { if (!closed) error = 'duplicate-resident-schedule-delete-failed: ' + String(failure.message || failure) } }
     return winner
   }
-  async function configure({ preserveActivation = false } = {}) { return serial(async () => {
+  async function configure({ preserveActivation = false, ownerCadence = false } = {}) { return serial(async () => {
     if (closed) return closedView()
     try {
       stop()
@@ -70,6 +77,7 @@ export function createResidentSchedule({ getSchedule, kernel, ensureSession, now
       if (!task && !settings.dreamEnabled) return view()
       const resident = await ensureSession();stop()
       const sessionId = String(resident.agent.id)
+      if (ownerCadence && (!task || targetId(task) !== sessionId)) throw new Error('No verified Resident task is available to edit.')
       let created = false
       if (!task) {
         const matching = schedule.catalog ? owned(await schedule.catalog(), sessionId) : []
@@ -78,11 +86,11 @@ export function createResidentSchedule({ getSchedule, kernel, ensureSession, now
       }
       const timing = scheduleTiming(state.lastWakeAt, settings.wakeIntervalHours), active = settings.dreamEnabled && settings.dreamAutoWake
       if (!task) { task = await schedule.create({ title: RESIDENT_TITLE, prompt: SCHEDULE_PROMPT, timing, target: { kind: 'session', sessionId } });created = true;stop() }
-      // A concurrent generation may have created the same task between our catalog read and create.
-      task = (await reconcile(schedule, sessionId, task)) || task;stop()
+      // Startup may reconcile duplicate tasks; a cadence edit touches only the verified task.
+      if (!ownerCadence) { task = (await reconcile(schedule, sessionId, task)) || task;stop() }
       const patch = {}, previous = state.scheduleIntervalHours
       if (targetId(task) !== sessionId) { if (!(kernel.readState().state.previousResidentSessionIds || []).includes(targetId(task))) throw new Error('Resident schedule target changed; refusing to replace the stored Resident identity.');patch.target = { kind: 'session', sessionId } }
-      if (previous !== undefined && previous !== settings.wakeIntervalHours) patch.timing = timing
+      if (ownerCadence ? scheduleCadenceMinutes(task) !== cadenceMinutes(settings.wakeIntervalHours) : previous !== undefined && previous !== settings.wakeIntervalHours) patch.timing = timing
       if (task.title !== RESIDENT_TITLE) patch.title = RESIDENT_TITLE
       if (!preserveActivation && (task.status === 'active') !== active) patch.active = active
       if (Object.keys(patch).length) { task = await schedule.edit({ id: task.id, action: 'update', patch, expectedUpdatedAt: task.updatedAt ?? null });stop();if (task.code) throw new Error(task.code) }

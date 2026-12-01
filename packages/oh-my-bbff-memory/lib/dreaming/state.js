@@ -231,7 +231,7 @@ export function markCommit(state, { now, checkpoint }) {
     checkpoint: checkpoint !== undefined ? checkpoint : state.checkpoint,
     activeRun: null,
     ...(state.wakeBudget?.startedAt && state.wakeBudget.runId === state.activeRun?.runId ? { wakeBudget: { ...state.wakeBudget, committed: true } } : {}),
-    execution: { status: 'idle', phase: 'committed', lastError: null, retry: null, updatedAt: now },
+    execution: { ...state.execution, status: 'idle', phase: 'committed', lastError: null, retry: null, updatedAt: now },
   }
 }
 

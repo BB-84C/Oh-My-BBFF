@@ -368,6 +368,91 @@ if (process.argv[2] === 'writer') {
       assert.deepEqual(JSON.parse(readFileSync(paths.statePath,'utf8')).activeRun,marker.activeRun,'evidence remains available')
     } finally { await dispose() }
   })
+  test('versioned private worker management validates owner commands and reports actual application', async t => {
+    const home=fixture(t), oldHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
+    process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
+    t.after(()=>{for(const [key,value] of [['DSH_HOME',oldHome],['BBFF_DREAMING_CONTROL_TOKEN',oldToken]])if(value===undefined)delete process.env[key];else process.env[key]=value})
+    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), events={}, definitions=new Map(), http={}
+    const id='fixture-resident', taskId='fixture-task', route0={provider:'fixture-owner',model:'initial',reasoningEffort:'high'}, route1={provider:'fixture-owner',model:'replacement',reasoningEffort:'high'}
+    fixtureArmed(paths,id,taskId);writeFileSync(paths.statePath,JSON.stringify({residentSessionId:id,scheduleTaskId:taskId,scheduleIntervalHours:6,execution:{actualRoute:route0}}))
+    mkdirSync(join(paths.candidateRoot,'session-fixture'),{recursive:true})
+    writeFileSync(join(paths.candidateRoot,'session-fixture','review.md'),'Untrusted fixture candidate text.')
+    let selected=route0, refuseScheduleEdit=true, status='idle', updates=0, revision='r1', target=id, replacements=0
+    const task=()=>({id:taskId,kind:'rrule',rrule:`DTSTART:20261201T020000Z\nRRULE:FREQ=MINUTELY;INTERVAL=${revision==='r1'?360:240}`,status:'paused',updatedAt:revision,target:{kind:'session',sessionId:target},title:'BBFF Dreaming Resident 🌙'})
+    const tools={restrict:()=>()=>{},guard:()=>()=>{},register(def){definitions.set(def.name,def);return ()=>definitions.delete(def.name)},get:name=>definitions.get(name)}
+    const prompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
+    const agentCtx={get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(){return ()=>{}},effect(){return ()=>{}}}
+    function makeAgent(id) { return {id,ctx:agentCtx,session:{id},get status(){return status},model:{current:()=>selected,select(route){selected=route}}} }
+    let agent=makeAgent(id)
+    const services={agents:{get:requested=>requested===agent.id?agent:undefined,list:()=>[agent],async create({sessionId,agentOptions,setup}){
+      assert.equal(revision,'r2');assert.deepEqual(agentOptions,route1);replacements++
+      agent=makeAgent(sessionId);await setup(agentCtx,agent);return {agent,async dispose(){}}
+    },resume(){assert.fail('Resident already live')}},agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},
+      schedule:{view:async()=>task(),create(){assert.fail('must not replace the existing native task')},run(){assert.fail('configuration must not trigger a wake')},async edit(r){
+        assert.equal(r.id,taskId);assert.equal(r.expectedUpdatedAt,revision);updates++
+        if(revision==='r2') { assert.deepEqual(r.patch,{target:{kind:'session',sessionId:agent.id}});target=agent.id;revision='r3';return task() }
+        assert.deepEqual(Object.keys(r.patch),['timing']);assert.match(r.patch.timing.rrule,/INTERVAL=240$/)
+        if(refuseScheduleEdit) return {code:'schedule_conflict'}
+        revision='r2';return task()
+      }},
+      sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}},llm:{listProviders:()=>[{id:'fixture-owner',name:'Fixture',secret:'never-project'}],listModels:async()=>[{id:'initial',name:'Initial'},{id:'replacement',name:'Replacement'}],
+        async resolveModelInfo(provider,model){assert.equal(provider,'fixture-owner');return {provider,id:model,reasoning:{efforts:[{id:'high',name:'High'}],defaultEffort:'high'}}},
+        async resolveCallConfig(choice){if(choice.model==='unregistered')throw new Error('PRIVATE_PROVIDER_DETAIL');return choice}}}
+    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
+    const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+    const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false};let dispose=entry.apply(ctx,config)
+    const command=(command,args={},auth=local)=>post(http.value,{action:'manage',version:1,command,...args},auth)
+    const view=async()=>{const r=await command('view');assert.equal(r.statusCode,200);return r.data.result}
+    try {
+      await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
+      const publicStatus=await get(http.value,'',local)
+      assert.equal(publicStatus.data.manageVersion,1)
+      assert.equal(Object.hasOwn(publicStatus.data,'settings'),false)
+      assert.equal((await command('view',{},{})).statusCode,403)
+      assert.equal((await command('view',{}, {...local,headers:{...local.headers,origin:'http://fixture.invalid'}})).statusCode,403)
+      assert.deepEqual((await command('view',{version:2})).data,{ok:false,code:'unsupported-manage-version'})
+      assert.deepEqual((await command('view',{unexpected:true})).data,{ok:false,code:'invalid-manage-command'})
+      assert.deepEqual((await command('models')).data.result,{providers:[{id:'fixture-owner',name:'Fixture'}]})
+      assert.equal((await command('models',{provider:'fixture-owner',model:'replacement'})).data.result.defaultEffort,'high')
+      let state=await view()
+      assert.deepEqual(state.settings.modelRoute,null);assert.deepEqual(state.effective.modelRoute,route0);assert.deepEqual(state.pending,[])
+      assert.deepEqual((await command('configure',{expectedRevision:state.revision,settings:{modelRoute:route1}})).data,{ok:false,code:'confirmation-required'})
+      assert.equal((await command('configure',{expectedRevision:'stale',confirm:true,settings:{modelRoute:route1}})).statusCode,409)
+      const unavailable=await command('configure',{expectedRevision:state.revision,confirm:true,settings:{modelRoute:{...route1,model:'unregistered'}}})
+      assert.deepEqual(unavailable.data,{ok:false,code:'model-route-unavailable'});assert.deepEqual(selected,route0)
+      status='running'
+      assert.deepEqual((await command('rotate',{expectedRevision:state.revision,confirm:true})).data,{ok:false,code:'worker-busy'})
+      const pending=await command('configure',{expectedRevision:state.revision,confirm:true,settings:{modelRoute:route1,wakeIntervalHours:4,rotationContextRatio:.5}})
+      assert.equal(pending.statusCode,202);assert.deepEqual(pending.data.result.pending,['model','cadence']);assert.deepEqual(selected,route0);assert.equal(updates,0)
+      assert.deepEqual(pending.data.result.settings.modelRoute,route1)
+      status='idle';events['agent/status']({agent,status})
+      for(let i=0;updates===0 && i<10;i++)await delay(2)
+      assert.equal(updates,1,'the native idle notification tries the saved changes once')
+      const partial=await view()
+      assert.deepEqual(partial.pending,['cadence']);assert.deepEqual(selected,route1)
+      assert.deepEqual(partial.effective.lastRequestRoute,route0)
+      await dispose();process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,config)
+      await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
+      state=await view();assert.deepEqual(state.pending,['cadence'],'saved but not applied survives a worker restart')
+      refuseScheduleEdit=false
+      const applied=await command('retry-apply',{expectedRevision:state.revision,confirm:true})
+      assert.equal(applied.statusCode,200);assert.deepEqual(applied.data.result.pending,[]);assert.equal(applied.data.result.effective.wakeIntervalHours,4)
+      const candidate=(await command('candidates')).data.result.items[0];assert.equal(candidate.status,'proposed');assert.equal(Object.hasOwn(candidate,'path'),false)
+      const detail=(await command('candidate',{id:candidate.id})).data.result;assert.equal(detail.content,'Untrusted fixture candidate text.');assert.equal(detail.trusted,false)
+      const request={id:candidate.id,expectedRevision:detail.item.revision,confirm:true,status:'rejected',reason:'Fixture review'}
+      assert.equal((await command('candidate-decision',{...request,expectedRevision:'wrong'})).statusCode,409)
+      const decision=await command('candidate-decision',request);assert.equal(decision.statusCode,200);assert.equal(decision.data.result.item.status,'rejected')
+      assert.equal((await command('candidates')).data.result.pending,0)
+      assert.equal((await command('candidate-decision',request)).statusCode,409)
+      assert.equal(replacements,0)
+      const rotate=await command('rotate',{expectedRevision:applied.data.result.revision,confirm:true})
+      assert.equal(rotate.statusCode,200,JSON.stringify(rotate.data))
+      assert.equal(rotate.data.result.from,id);assert.equal(rotate.data.result.to,target);assert.notEqual(target,id)
+      assert.equal(replacements,1);assert.equal(task().status,'paused');assert.equal(task().id,taskId)
+      assert.deepEqual(rotate.data.result.view.effective.modelRoute,route1)
+      assert.deepEqual(JSON.parse(readFileSync(paths.statePath,'utf8')).previousResidentSessionIds,[id])
+    } finally { await dispose() }
+  })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {
     const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'

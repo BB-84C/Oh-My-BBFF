@@ -73,7 +73,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   let pendingRedelivery = null
   /** A rotation was decided while a turn was running; it runs at the next idle boundary, never inside it. */
   let rotationRequested = null, maintenancePromise = null
-  let trackedWake = null
+  let trackedWake = null, ownerApplyRequested = false, ownerApply = null
   const alive = () => { if (disposed) throw new Error('Resident was disposed during this operation.') }
   const warn = message => { try { logger?.warn?.('Memory Resident: ' + message) } catch {} }
   const service = name => { try { return ctx.get(name) } catch { return undefined } }
@@ -123,6 +123,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (!selected) throw new Error('Resident owner-selected route is unavailable; the DSH global default is not a fallback.')
     if (!agent.model?.select) throw new Error('Native agent.model.select() is unavailable.')
     const { basis, ...selection } = selected
+    if (worker && agent.status === 'running') return residentSelection(agent)
     agent.model.select(selection)
     return selected
   }
@@ -231,6 +232,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     // while a delivery is inside its floor).
     if (status !== 'running' && (pendingRedelivery || rotationRequested)) maintain()
     if (String(agent.id) !== residentId()) return
+    if (status === 'idle' && ownerApplyRequested) void applyOwnerSettings().catch(() => warn('The saved owner settings are still pending application.'))
     try {
       const state = kernel.readState().state
       if (status === 'running') kernel.recordOutcome({ status: 'running', phase: 'running' })
@@ -400,12 +402,26 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     return handle
   }
   const schedule = createResidentSchedule({ getSchedule: () => service('schedule'), kernel, ensureSession, now })
-  async function configure({ updateActivation = false } = {}) {
+  function ownerBusy() {
+    return inFlight || !!trackedWake || liveAgent()?.status === 'running' || turnState().open === true
+  }
+  function ownerModelView() {
+    return { selectedRoute: residentSelection(liveAgent()), lastRequestRoute: routeFrom(kernel.readState().state.execution?.actualRoute) }
+  }
+  async function applyOwnerSettings() {
+    ownerApplyRequested = true
+    if (ownerBusy()) return null
+    if (ownerApply) return ownerApply
+    ownerApplyRequested = false
+    const operation = configure({ ownerCadence: true });ownerApply = operation
+    try { return await operation } finally { if (ownerApply === operation) ownerApply = null }
+  }
+  async function configure({ updateActivation = false, ownerCadence = false } = {}) {
     if (!allowed()) return
     const value = current();lease.configure({ staleMs: value.leaseStaleMs, heartbeatMs: value.leaseHeartbeatMs })
     const agent = liveAgent();if (agent && value.dreamEnabled) selectRoute(agent)
     if (!started) return
-    const result = await schedule.configure({ preserveActivation: worker && !updateActivation })
+    const result = await schedule.configure({ preserveActivation: worker && !updateActivation, ownerCadence })
     if (disposed) return result
     // A paused worker must also leave idle-boundary maintenance inert.
     if (value.rotationEnabled && !rotationPending && (!worker || result.status === 'active')) maintain()
@@ -624,6 +640,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       warn('The Resident Agent reported "running" while no turn was open (last turn ' + String(turn.lastTurn) + '); rotating on the stale status.')
     }
     const before = facts || await rotationFacts(agent, value)
+    alive()
+    if (worker && trigger === 'manual' && ownerBusy()) throw Object.assign(new Error('The Resident must be idle to rotate.'), { code: 'dreaming-owner-busy' })
     const state = kernel.readState().state
     if (state.stateUnavailable) throw new Error('Resident identity state is unavailable; no rotation will be attempted.')
     const from = state.residentSessionId || (agent ? String(agent.id) : null)
@@ -639,6 +657,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     const telemetry = routeFrom(state.execution?.actualRoute)
     const captured = agent ? desiredRoute(agent) : null
     const carriedRoute = captured ? { ...captured, basis: 'carried-from-rotation' } : telemetry ? { ...telemetry, basis: 'carried-last-request-telemetry' } : null
+    if (worker && trigger === 'manual' && !carriedRoute) throw Object.assign(new Error('The Resident route cannot be carried to the next session.'), { code: 'dreaming-owner-model-unavailable' })
     const routeUnavailable = carriedRoute ? null : agent ? 'resident-selection-unreadable' : 'no-live-agent-and-no-request-telemetry'
     let retiredTitleApplied = false
     if (agent) {
@@ -738,7 +757,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       startPromise = running
       try { return await running } finally { if (startPromise === running) startPromise = null }
     },
-    configure, adoptSchedule, tick, wake, verifyCommissioningRoute, residentStatus, toolView, modelView, rotate, rotationView, rotationFacts, sessionPressure, scheduleView: () => schedule.view(), decide: () => kernel.decide().decision, lastResult: () => lastResult, writerHeldAt: () => writerHeldAt,
+    configure, applyOwnerSettings, ownerBusy, ownerModelView, adoptSchedule, tick, wake, verifyCommissioningRoute, residentStatus, toolView, modelView, rotate, rotationView, rotationFacts, sessionPressure, scheduleView: () => schedule.view(), decide: () => kernel.decide().decision, lastResult: () => lastResult, writerHeldAt: () => writerHeldAt,
     exposureFor({ sessionId, cwd } = {}) {
       const id = residentId(), normalize = value => { const path = typeof value === 'string' ? value.replace(/\\/g, '/').replace(/\/+$/, '') : '';return process.platform === 'win32' ? path.toLowerCase() : path }
       if (disposed || !id || sessionId !== id || !normalize(cwd) || normalize(cwd) !== normalize(paths.residentWorkspace)) return null
