@@ -1,0 +1,19 @@
+# Preserve the staged Door closure released with Hub 0.7.0.
+# A future Door release may deliberately change these exact bytes.
+bin/bbff-door.mjs -text whitespace=cr-at-eol
+scripts/run-door-hidden.vbs -text whitespace=cr-at-eol
+scripts/door-service.ps1 -text whitespace=cr-at-eol
+lib/atomic.mjs -text whitespace=cr-at-eol
+lib/storage-atomic.js -text whitespace=cr-at-eol
+lib/door-contract.mjs -text whitespace=cr-at-eol
+lib/door-paths.js -text whitespace=cr-at-eol
+lib/door-control.mjs -text whitespace=cr-at-eol
+lib/door-files.mjs -text whitespace=cr-at-eol
+lib/door-route-reader.mjs -text whitespace=cr-at-eol
+lib/door-runtime.mjs -text whitespace=cr-at-eol
+lib/private-snapshot.mjs -text whitespace=cr-at-eol
+lib/native-route.mjs -text whitespace=cr-at-eol
+lib/native-handle.mjs -text whitespace=cr-at-eol
+lib/native-handshake.mjs -text whitespace=cr-at-eol
+lib/remote/door-devices.mjs -text whitespace=cr-at-eol
+lib/remote/door-gate.mjs -text whitespace=cr-at-eol
