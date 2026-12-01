@@ -47,6 +47,14 @@ To roll back from 0.5 to a 0.4.x bundle, first run `dsh bbff-hub setup --rollbac
 
 For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the new bundle and run `dsh bbff-hub setup`. Version 0.2.1 holds the package directory open. This one-time upgrade restarts DSH and leaves your configuration and session data in place.
 
+## Set up work profiles from the Hub
+
+On the local Hub page, **Keep Web** leaves your existing Web profile unchanged, marks it as the template, and creates a separate clean recovery profile with its own storage. Stop the current managed instance explicitly if the review lists it as a blocker. The Hub reloads after the change; it does not start a new DSH process automatically.
+
+**Create a profile** can use an eligible existing Web profile or clean DSH. Copying re-adds the source's native dependency specs and keeps its patch bytes as-is, but does not copy sessions, workspace or schedule data, or other profile-local state. Linked dependencies, relative file dependencies, junctions, and patch rows that point into the source profile are refused. Created profiles stay stopped and unassigned. Starting a new work profile still requires a verified storage-isolation binding.
+
+**Copy and reset Web** is disabled until backup and restore are verified. The clean BBFF source is disabled until a compatible umbrella is published.
+
 ## Optional settings
 
 Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not generated or modified by setup. Relative overlay paths are relative to the DSH home.

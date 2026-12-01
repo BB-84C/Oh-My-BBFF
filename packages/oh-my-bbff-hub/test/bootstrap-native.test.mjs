@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {execFile} from 'node:child_process';
+import {createServer} from 'node:net';
+import {access,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
+import {join,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
+import {serveHub} from '../lib/hub.mjs';
+import {hubPaths} from '../lib/hub-paths.js';
+import {newInstance,openState} from '../lib/state.mjs';
+import {openAuth} from '../lib/auth.mjs';
+import {nativeProfileRunner} from '../lib/profiles.mjs';
+import {windowsAdapter} from '../lib/windows.mjs';
+
+const exec=promisify(execFile),native=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
+const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootstrap-ui/backend/',import.meta.url));
+const settings={skip:!native||process.platform!=='win32',timeout:120_000};
+const read=async p=>JSON.parse(await readFile(p,'utf8'));
+async function port(){
+  for(let i=0;i<12;i++){
+    const s=createServer();s.listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise(r=>s.close(r));
+    if(p>11000)return p;
+  }
+  throw Error('No browser-safe test port');
+}
+async function fixture(t){
+  await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'native-'))), tmp=join(home,'tmp');await mkdir(tmp);
+  assert.match(home,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]bootstrap-ui[\\/]backend[\\/]/i);
+  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(SYSTEMROOT|WINDIR|PATH|PATHEXT|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|USERNAME|USERDOMAIN|NUMBER_OF_PROCESSORS)$/i.test(key))), DSH_HOME:home,HOME:home,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(home,'store'),npm_config_cache:join(home,'npm-cache'),DSH_TELEMETRY_DISABLED:'1',NO_COLOR:'1'};
+  const hubPort=await port(), escapePort=await port(), paths=hubPaths(home), origin=`http://127.0.0.1:${hubPort}`;
+  const raw=windowsAdapter(), owned=x=>x.commandLine?.toLowerCase().includes(home.toLowerCase());
+  const adapter={...raw,async inventory(reason){const s=await raw.inventory(reason);return {...s,processes:s.processes.filter(owned),uninspectablePids:[]};}};
+  let hub, reloaded=false, closing;
+  const cli=args=>exec(process.execPath,[native,...args],{cwd:home,env,windowsHide:true,timeout:25000,maxBuffer:4*1024*1024});
+  const run=nativeProfileRunner({home,entry:native,env});
+  const restart=async()=>{await closing;reloaded=false;hub=await serveHub({home,port:hubPort,publicPort:escapePort,entry:native,adapter,env,bootstrapReload:()=>{const previous=hub;closing=previous.close().then(()=>{reloaded=true;});}});};
+  t.after(async()=>{await hub?.close();const state=await read(paths.state).catch(()=>null);for(const r of Object.values(state?.instances??{})){if(!r.process)continue;
+    const h=raw.handles.open(r.process.pid,{creationKey:r.process.creationKey,signal:true});try{if(h?.active()&&owned(h.metadata()))await raw.terminate(r.process);}finally{h?.close();}}});
+  let cookie;
+  async function start(){await restart();if(!cookie)cookie=(await openAuth(paths,new URL(origin).host,{initialize:false})).localSession().split(';',1)[0];}
+  async function req(endpoint,payload){const r=await fetch(origin+endpoint,{method:payload===undefined?'GET':'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(6000)});return {status:r.status,value:await r.json()};}
+  const get=async()=>{const r=await req('/api/v1/profile-setup');assert.equal(r.status,200,JSON.stringify(r.value));return r.value;};
+  const wait=async(label,fn,timeout=18000)=>{const end=Date.now()+timeout;do{const x=await fn();if(x)return x;await delay(150);}while(Date.now()<end);throw Error('Did not observe '+label);};
+  async function result(receipt,{reload=false}={}){
+    assert.equal(receipt.status,202,JSON.stringify(receipt.value));
+    if(reload){await wait('durable setup followed by reload',()=>reloaded);await restart();}
+    return wait('final operation receipt',async()=>{const s=await get();const op=s.lastOperation;return op?.id===receipt.value.operationId&&op.state!=='pending'?op:null;});
+  }
+  return {home,paths,run,cli,hubPort,escapePort,get,req,start,result,wait};
+}
+
+async function stageWeb(f){
+  await f.cli(['--profile','web','--dump-config']);
+  const pkg=join(f.home,'fixture-package'), arc=join(f.home,'archives');for(const d of [pkg,arc])await mkdir(d);
+  const manifest={name:'fixture-bootstrap-plugin',version:'1.2.3',type:'module',engines:{dsh:'>=0.2.2-rc.2'},dsh:{bundle:{patch:'./cordis.patch.yml'}},files:['index.js','cordis.patch.yml']};
+  await writeFile(join(pkg,'package.json'),JSON.stringify(manifest));await writeFile(join(pkg,'index.js'),'export const name="fixture-bootstrap-plugin";export function apply(){}\n');
+  await writeFile(join(pkg,'cordis.patch.yml'),'- insert:\n    - id: fixture-bootstrap-plugin\n      name: ./index.js\n');
+  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  const env={...process.env,TMP:f.home,TEMP:f.home,TMPDIR:f.home,npm_config_cache:join(f.home,'npm-cache')};
+  await exec(process.execPath,[npm,'pack','--ignore-scripts','--offline','--pack-destination',arc],{cwd:pkg,env,windowsHide:true,timeout:15000});
+  await f.cli(['plugin','--profile','web','add','file:'+join(arc,'fixture-bootstrap-plugin-1.2.3.tgz').replaceAll('\\','/')]);
+  const dir=join(f.home,'profiles','web'), patch=Buffer.from('# retained source patch bytes\r\n- id: client-hmr\r\n  disabled: true\r\n');
+  await writeFile(join(dir,'cordis.patch.yml'),patch);await mkdir(join(dir,'storages'));await writeFile(join(dir,'storages','owner-fixture.txt'),'do not copy');
+  return {dir,patch,manifest:await readFile(join(dir,'package.json'))};
+}
+
+test('native configured Web: preview writes nothing; keep Web and safely clone profile setup',{...settings},async t=>{
+  const f=await fixture(t), web=await stageWeb(f);await f.start();
+  const s=await f.get();assert.equal(s.state,'first-run');assert.equal(s.recommendedChoice,'keep-web');
+  assert.equal(s.choices.find(x=>x.id==='copy-reset-web').canPreview,false);assert.equal(s.choices.find(x=>x.id==='clean-bbff').canPreview,false);
+  const preview=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:s.revision});assert.equal(preview.status,200);assert.equal(preview.value.canApply,true);
+  await assert.rejects(access(join(f.home,'profiles',preview.value.escape)),{code:'ENOENT'});
+  const result=await f.result(await f.req('/api/v1/profile-setup/apply',{planId:preview.value.planId,confirm:true}),{reload:true});
+  assert.equal(result.state,'succeeded',JSON.stringify(result));
+  let configured=await f.get();assert.equal(configured.templateProfile,'web');assert.equal(configured.escapeProfile,preview.value.escape);
+  assert.equal(configured.undo.backupVerified,true);
+  const reverse=await f.req('/api/v1/profile-setup/preview',{action:'undo',receiptId:configured.undo.receiptId,expectedRevision:configured.revision});
+  assert.equal(reverse.status,200,JSON.stringify(reverse.value));assert.equal(reverse.value.canApply,true,JSON.stringify(reverse.value));
+  const undone=await f.result(await f.req('/api/v1/profile-setup/apply',{planId:reverse.value.planId,confirm:true}),{reload:true});
+  assert.equal(undone.state,'succeeded',JSON.stringify(undone));await assert.rejects(access(join(f.home,'profiles',configured.escapeProfile)),{code:'ENOENT'});
+  assert.deepEqual(await readFile(join(web.dir,'package.json')),web.manifest);
+  const empty=await f.get();assert.equal(empty.state,'first-run');
+  const again=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:empty.revision});
+  assert.equal((await f.result(await f.req('/api/v1/profile-setup/apply',{planId:again.value.planId,confirm:true}),{reload:true})).state,'succeeded');configured=await f.get();
+  assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);assert.deepEqual(await readFile(join(web.dir,'package.json')),web.manifest);
+  assert.equal(await readFile(join(web.dir,'storages','owner-fixture.txt'),'utf8'),'do not copy');
+  const proof=JSON.parse(await f.run(['profiles','bootstrap-recovery',configured.escapeProfile]));assert.notEqual(proof.storageRoot,join(web.dir,'storages'));
+  const clone=await f.result(await f.req('/api/v1/profiles',{profile:'work-copy',source:{kind:'profile',profile:'web'},expectedRevision:configured.revision}));
+  assert.equal(clone.state,'succeeded',JSON.stringify(clone));const copy=join(f.home,'profiles','work-copy');
+  assert.deepEqual(await readFile(join(copy,'cordis.patch.yml')),web.patch);await assert.rejects(access(join(copy,'storages','owner-fixture.txt')),{code:'ENOENT'});
+  assert.deepEqual((await read(join(copy,'package.json'))).dependencies,(await read(join(web.dir,'package.json'))).dependencies);
+  const state=await read(f.paths.state);assert.equal(state.instances['work-copy'].desired,'stopped');assert.equal(state.instances['work-copy'].launch,null);assert.deepEqual(state.workspaceRules,[]);
+  const marked=await f.get(), op=await f.result(await f.req('/api/v1/profile-setup/template',{profile:'work-copy',expectedRevision:marked.revision}));
+  assert.equal(op.state,'succeeded');assert.equal((await f.get()).templateProfile,'work-copy');assert.deepEqual(await readFile(join(copy,'cordis.patch.yml')),web.patch);
+  const target=`/api/v1/instances/${configured.escapeProfile}/actions`;
+  assert.equal((await f.req(target,{action:'start'})).status,202);
+  await f.wait('independent clean recovery READY',async()=>{
+    const x=(await f.req('/api/v1/instances')).value.instances.find(r=>r.profile===configured.escapeProfile);
+    if(['FAILED','CONFLICT','BLOCKED'].includes(x.status))throw Error(x.lastError??x.status);
+    return x.status==='READY'&&x.can.open;
+  },45_000);
+  assert.equal((await read(f.paths.state)).instances.web.process,null);
+  assert.equal((await f.req(target,{action:'stop'})).status,202);
+  await f.wait('verified recovery stop',async()=>!(await read(f.paths.state)).instances[configured.escapeProfile].launch);
+  assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
+});
+
+test('native home without Web: no fabricated configured profile or unlocked umbrella plan',settings,async t=>{
+  const f=await fixture(t);await f.start();const s=await f.get();assert.equal(s.existingWeb,null);assert.deepEqual(s.choices.map(x=>[x.id,x.canPreview]),[['clean-bbff',false]]);
+  assert.equal(s.cleanSources.bbffVersion,null);assert.equal(s.can.preview,false);assert.equal(s.can.create,false);
+  const declined=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'clean-bbff',expectedRevision:s.revision});
+  assert.equal(declined.status,200);assert.equal(declined.value.canApply,false);
+  assert.equal((await f.req('/api/v1/profile-setup/apply',{planId:declined.value.planId,confirm:true})).status,409);
+  await assert.rejects(access(join(f.home,'profiles')),{code:'ENOENT'});
+});
+
+test('native already-partitioned state is not re-bootstrapped; clean Create remains stopped',settings,async t=>{
+  const f=await fixture(t);await f.cli(['--profile','web','--dump-config']);
+  await f.cli(['--profile','base','--from-default-profile','web','--dump-config']);
+  const original=await openState(f.paths,f.hubPort,{factoryFresh:true});await original.mutate(s=>{
+    s.topology={phase:'partitioned',activationId:'b'.repeat(64)};s.escapePort=f.escapePort;s.instances.web=newInstance({publicPort:f.escapePort});
+    s.instances.base=newInstance({publicPort:f.escapePort===45000?45001:45000});s.defaultWorkProfile='base';
+  });
+  await f.start();const s=await f.get();assert.deepEqual([s.state,s.templateProfile,s.escapeProfile],['ready','base','web']);assert.equal(s.can.preview,false);
+  const denied=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:s.revision});assert.equal(denied.status,409);
+  const made=await f.result(await f.req('/api/v1/profiles',{profile:'clean-work',source:{kind:'clean-dsh'},expectedRevision:s.revision}));assert.equal(made.state,'succeeded',JSON.stringify(made));
+  const state=await read(f.paths.state);assert.equal(state.topology.phase,'partitioned');assert.equal(state.escapeProfile,'web');assert.equal(state.defaultWorkProfile,'base');assert.equal(state.instances['clean-work'].launch,null);
+  assert.deepEqual((await read(join(f.home,'profiles','clean-work','package.json'))).dependencies??{},{});
+});

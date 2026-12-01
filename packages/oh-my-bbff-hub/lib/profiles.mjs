@@ -9,6 +9,7 @@ import {writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
+import {bootstrapEscrowSeal,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
 
 const exec=promisify(execFile);
 const error=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -25,6 +26,7 @@ async function direct(p,kind){
 }
 const fixed=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'];
 const officialBundle=id=>fixed.includes(id);
+const recoveryPatch="- id: storage-json\n  config:\n    root: !!js ctx.get('profileContext').dir + '/storages'\n";
 
 /** Browser text cannot choose argv, the DSH installation, cwd, or an env key.
  * `profiles` is an adapter protocol (DSH rc.2 has no profile-list CLI);
@@ -35,7 +37,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     const bin=await entryPath(entry??env.DSH_BIN), req=createRequire(bin);
     const boot=await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-app-boot')).href);
     const {PROFILE_TEMPLATES}=await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-official-bundles')).href);
-    const registry=join(home,boot.PROFILES_DIR);await direct(registry,'dir');
+    const registry=join(home,boot.PROFILES_DIR);await direct(registry,'dir').catch(e=>{if(e.code!=='ENOENT')throw e;});
     const launcher=async args=>(await exec(dshNode,[bin,...args],{env:{...env,DSH_HOME:home},cwd:home,windowsHide:true,timeout:100_000,maxBuffer:4*1024*1024})).stdout;
     return {bin,boot,registry,launcher,templates:PROFILE_TEMPLATES,installAnchor:()=>req.resolve('@deepseek-ai/dsh/package.json')};
   }
@@ -66,7 +68,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
   return async argv=>{
     const n=await (native??=load().catch(e=>{native=null;throw e;}));
     if(argv[0]==='profiles'&&argv[1]==='list'&&argv.length===2){
-      const names=(await readdir(n.registry)).filter(name=>!name.startsWith('.'));const profiles=[];
+      const names=(await readdir(n.registry).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(name=>!name.startsWith('.'));const profiles=[];
       for(const name of names.filter(isInstanceProfile).sort()){
         // An unknown, empty, non-Web or unsafe directory is not a managed Web
         // profile, but remains in `names` so create refuses that spelling.
@@ -93,6 +95,56 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     if(argv[0]==='profiles'&&argv[1]==='capabilities'&&argv.length===3){
       const p=await describe(n,argv[2],true);
       return JSON.stringify(p.bundles.filter(r=>r.enabled&&/^oh-my-bbff(?:-|$)/.test(r.id)).map(({id,sharedHome})=>({id,sharedHome})));
+    }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-source'&&argv.length===3){
+      const dir=await profileDir(n,argv[2]);
+      if(!(await describe(n,argv[2])).isWeb)throw sourceBlocked('The source is not a verified native Web profile.');
+      const {seal}=await readBootstrapSource(dir,n.boot.PROFILE_PATCH_FILENAME);
+      return JSON.stringify({seal});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-create'&&argv.length===7){
+      const [, ,name,kind,source,expectedSeal,pin]=argv;
+      if(!isInstanceProfile(name)||!['profile','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
+      const plan=kind==='profile'?await readBootstrapSource(await profileDir(n,source),n.boot.PROFILE_PATCH_FILENAME):null;
+      if(plan&&plan.seal!==expectedSeal)throw error('STALE_SOURCE');
+      if(kind==='clean-dsh-bbff'&&!/^\d+\.\d+\.\d+$/.test(pin))throw error('BBFF_NOT_AVAILABLE');
+      await mkdir(n.registry,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await direct(n.registry,'dir');
+      if((await readdir(n.registry)).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('PROFILE_EXISTS');
+      const dest=n.boot.resolveProfileDir(name,home);
+      try{await mkdir(dest,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw error('PROFILE_EXISTS');throw e;}
+      try{
+        await direct(dest,'dir');n.boot.initProfile(dest,n.templates.web.bundles);
+        if(plan?.patch||kind==='recovery')await writeFileAtomic(join(dest,n.boot.PROFILE_PATCH_FILENAME),plan?.patch??recoveryPatch);
+        for(const spec of plan?.specs??(kind==='clean-dsh-bbff'?[`oh-my-bbff@${pin}`]:[]))await n.launcher(['plugin','--profile',name,'add',spec]);
+        await mkdir(join(dest,'storages'),{mode:0o700});await direct(join(dest,'storages'),'dir');
+        const effective=await n.launcher(['--profile',name,'--dump-config']);
+        if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_READBACK_FAILED');
+        const verified=await describe(n,name);
+        if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_READBACK_FAILED');
+        if(plan?.patch&&!plan.patch.equals(await readFile(join(dest,n.boot.PROFILE_PATCH_FILENAME))))throw error('PROFILE_READBACK_FAILED');
+        const seal=kind==='recovery'||kind==='clean-dsh-bbff'?await bootstrapEscrowSeal(dest):(await readBootstrapSource(dest,n.boot.PROFILE_PATCH_FILENAME)).seal;
+        return JSON.stringify({name,seal});
+      }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true});}
+    }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-clean-host'&&argv.length===2){
+      const homePatch=join(home,n.boot.PROFILE_PATCH_FILENAME);
+      try{await direct(homePatch,'file');if(n.boot.loadOverlayPatches('Hub',homePatch).length)throw error('STOCK_NOT_PRISTINE');}
+      catch(e){if(e.code!=='ENOENT')throw e;}
+      return '';
+    }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-recovery'&&argv.length===3){
+      const dir=await profileDir(n,argv[2]), m=n.boot.readProfileManifest('Hub',dir);
+      if(JSON.stringify(m.dsh?.profile?.bundles)!==JSON.stringify(n.templates.web.bundles)||Object.keys(m.dependencies??{}).length||await readFile(join(dir,n.boot.PROFILE_PATCH_FILENAME),'utf8')!==recoveryPatch)throw error('STOCK_NOT_PRISTINE');
+      const root=join(dir,'storages');await direct(root,'dir');
+      const homePatch=join(home,n.boot.PROFILE_PATCH_FILENAME);
+      try{await direct(homePatch,'file');if(n.boot.loadOverlayPatches('Hub',homePatch).length)throw error('STOCK_NOT_PRISTINE');}
+      catch(e){if(e.code!=='ENOENT')throw e;}
+      return JSON.stringify({profileDir:dir,storageRoot:root});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-escrow-check'&&argv.length===4){
+      const dir=await profileDir(n,argv[2]);
+      if(await bootstrapEscrowSeal(dir)!==argv[3])throw error('UNDO_CONFLICT');
+      return '';
     }
     if(argv[0]==='profiles'&&argv[1]==='initialize'&&argv.length===4){
       const [, ,name,base]=argv;

@@ -11,7 +11,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -91,12 +91,20 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         if(!answer)return send(res,404,{code:'NOT_FOUND'});
         return send(res,answer.url?200:409,answer);
       }
+      const setup=profileSetup();
+      let parsed;
+      const body=()=>parsed??=(async()=>{
+        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
+        try{const x=await readBody(req);return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
+      })();
+      if(path==='/api/v1/profile-setup'||path.startsWith('/api/v1/profile-setup/')||method==='POST'&&path==='/api/v1/profiles'){
+        if(!local)return send(res,403,{code:'LOCAL_ONLY'});
+        if(setup&&!localValue?.startsWith('v2.'))return send(res,403,{code:'LOCAL_ONLY'});
+        const answer=await setup?.call({method,path,viewer,body});if(answer)return send(res,...answer);
+      }
       if(extended&&method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,...await extended.instances(viewer)});
       if(extended){
-        const answer=await extended.call({method,path,u,viewer,body:async()=>{
-          if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
-          try{const x=await readBody(req);return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
-        }});
+        const answer=await extended.call({method,path,u,viewer,body});
         if(answer)return send(res,...answer);
       }
       const open=method==='POST'&&path.match(/^\/api\/v1\/instances\/([\w.-]{1,64})\/open$/);
