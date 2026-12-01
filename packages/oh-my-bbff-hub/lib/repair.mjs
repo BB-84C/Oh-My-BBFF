@@ -39,7 +39,7 @@ export function repairOfflineInspector({home,port,adapter=windowsAdapter()}){
     const inv=await adapter.inventory(), {ownerId,sessionId}=inv;
     if(!ownerId||!sessionId||!Array.isArray(inv.processes)||!Array.isArray(inv.parents)||inv.uninspectablePids?.length)throw Error('Windows process inventory is incomplete.');
     const svc=await loadPartitionRecord(partitionPaths(home),serviceReceipt(hubPaths(home)),{required:true}), hub=svc.id;
-    if(!validServiceId(svc.serviceId)||svc.port!==port||!hub?.creationKey||hub.ownerId!==ownerId||hub.sessionId!==sessionId||!sameIdentity(hub,await adapter.inspect(hub.pid))||!(adapter.handles?!await portIsFree(port):await adapter.listener(port)===hub.pid))throw Error('Repair Hub listener custody is not verified.');
+    if(!validServiceId(svc.serviceId)||svc.port!==port||!hub?.creationKey||hub.ownerId!==ownerId||hub.sessionId!==sessionId||!sameIdentity(hub,await adapter.inspect(hub.pid))||!(!await portIsFree(port)))throw Error('Repair Hub listener custody is not verified.');
     const repair=await verifyRepairGeneration(home,port,adapter,ownerId,sessionId), owned=new Map([[hub.pid,hub],[repair.pid,repair]]);
     const descendant=ownedDescendants(inv,owned);
     return inv.processes.filter(p=>!sameIdentity(p,owned.get(p.pid))&&(!descendant(p)||/(?:^|\s)"?(?:--port|--host|--public-url|web)(?:"|\s|$)/i.test(p.commandLine??'')));

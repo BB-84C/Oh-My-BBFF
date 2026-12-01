@@ -159,7 +159,7 @@ test('commissioned launch refuses unknown owners, aliased roots and reused peer 
   assert.equal(await peer({...peerId,sessionId:2}),false);
   row.launch.storageRoot=proof.profiles[0].storageRoot;assert.equal(await peer(peerId),false);
   for(const other of [{...peerId,creationKey:'10001'},{pid:501}]){
-    const ops=createLaunchOps({paths:{home:f.home,profileDir:'unused'},adapter:{supported:true,inventory:async()=>({ownerId:'fixture-owner',sessionId:1,processes:[other]})},peer});
+    const ops=createLaunchOps({paths:{home:f.home,profileDir:'unused'},adapter:{supported:true,handles:{},inventory:async()=>({ownerId:'fixture-owner',sessionId:1,processes:[other]})},peer});
     await assert.rejects(ops.preflight(),{code:'CONFLICT'});
   }
 });

@@ -4,6 +4,38 @@ import {advisoryScan} from '../lib/advisory-scan.mjs';
 import {servingDsh} from '../lib/native-inventory.mjs';
 import {multiTailscaleControl} from '../lib/remote/tailscale.mjs';
 import {fileURLToPath} from 'node:url';
+import {createLaunchOps} from '../lib/launch.mjs';
+import {hubPaths} from '../lib/hub-paths.js';
+import {fleetWriterStatus} from '../lib/hub.mjs';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
+
+const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+test('a transient native handshake retry retains prior health for that generation',async t=>{
+  let status=303;const key=randomBytes(32), token=randomBytes(32).toString('base64url');
+  const server=createServer((req,res)=>{
+    assert.equal(req.url,'/?token='+token);
+    if(status!==303){res.writeHead(status).end();return;}
+    const authority=req.headers.host, issuedAt=Date.now(), body=Buffer.from(JSON.stringify({version:1,authority,issuedAt,expiresAt:issuedAt+10_000})).toString('base64url');
+    const name='dsh-auth-'+createHash('sha256').update(authority).digest('base64url'), sig=createHmac('sha256',key).update(body).digest('base64url');
+    res.writeHead(303,{Location:'./','Set-Cookie':`${name}=v1.${body}.${sig}; Path=/; HttpOnly`}).end();
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(done=>server.close(done)));
+  await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'health-retry-')), paths=hubPaths(home), generation=randomUUID(), port=server.address().port;
+  await mkdir(paths.logs,{recursive:true});
+  await writeFile(paths.generation(generation).log,`dsh web: http://127.0.0.1:${port}/?token=${token}\n`);
+  await writeFile(join(home,'.credentials.yaml'),JSON.stringify({version:1,records:{'client-connection/browser-session':{kind:'grant',payload:{version:1,secret:key.toString('base64url')}}}}));
+  const ops=createLaunchOps({paths,adapter:{handles:{}}}), row={launch:{generation},backendPort:port};
+  const healthy=async()=> (await ops.probe(row,{})).healthy;
+  assert.equal((await ops.handshake(row)).state,'verified');assert.equal(await healthy(),true);
+  status=503;assert.equal((await ops.handshake(row)).state,'retry');assert.equal(await healthy(),true);
+  assert.equal((await ops.probe({...row,launch:{generation:randomUUID()}},{})).healthy,false);
+  status=401;assert.equal((await ops.handshake(row)).state,'contradiction');assert.equal(await healthy(),false);
+  status=503;await ops.handshake(row);assert.equal(await healthy(),false);
+});
 
 test('every waiting profile shares a five-minute advisory scan including failures',async()=>{
   let now=0, samples=0, fail=false;
@@ -11,7 +43,7 @@ test('every waiting profile shares a five-minute advisory scan including failure
   await Promise.all(Array.from({length:15},()=>scans.read()));assert.equal(samples,1);
   now=299999;await scans.read();assert.equal(samples,1);
   now=300000;fail=true;await assert.rejects(scans.read(),/unavailable/);await scans.read();assert.equal(samples,2);
-  assert.equal(scans.status().stale,true);assert.deepEqual(scans.value(),{sample:1});
+  assert.equal(scans.status().stale,true);assert.equal(scans.value(),null,'a failed refresh invalidates the previous advisory sample');
   now=600000;fail=false;await scans.read();assert.equal(samples,3);assert.equal(scans.status().stale,false);
 });
 
@@ -27,6 +59,8 @@ test('native writer scan does not treat command-composition or dump invocations 
   assert.equal(servingDsh(dsh('--profile re --port 55322')),true);
   assert.equal(servingDsh(dsh('--profile re --dump-config')),false);
   assert.equal(servingDsh(dsh('bbff-hub setup')),false);
+  assert.equal(servingDsh(dsh('bbff-hub setup --profile web')),false);
+  assert.equal(servingDsh(dsh('--profile bbff-hub --patch alternate.yml')),true);
   assert.equal(servingDsh(row('node misc.mjs --port 55322')),false);
 });
 
@@ -41,4 +75,19 @@ test('Serve route and pairing authorities do not depend on CLI or stale diagnost
   assert.equal(calls,0);await control.status({local:true});await control.status({local:true});assert.equal(calls,1);
   assert.equal(control.route('web','base').authority,'fixture.example:8443');
   policy[1].enabled=false;assert.equal(control.route('web','base'),null);
+});
+
+test('writer diagnosis uses held births even without a ready route; stale inventory is unknown',()=>{
+  const actor={pid:123,ownerId:'owner',sessionId:2,creationKey:'639000000000000000',commandLine:'fixture',executable:'node.exe'};
+  const rows=[['base',{process:actor,status:'UNHEALTHY'}]], sample={ownerId:'owner',sessionId:2,processes:[actor]};
+  assert.equal(fleetWriterStatus(sample,rows,()=>true),false);
+  assert.equal(fleetWriterStatus(sample,rows,()=>false),true);
+  assert.equal(fleetWriterStatus(null,rows,()=>true),null);
+  assert.equal(fleetWriterStatus({...sample,processes:[{...actor,creationKey:'639000000000000010'}]},rows,()=>true),true);
+});
+test('preflight distinguishes a manually requested launch from an automatic retry',async()=>{
+  const labels=[];
+  const ops=createLaunchOps({paths:{home:scratch},adapter:{supported:true,handles:{},inventory:async reason=>{labels.push(reason);throw Error('scan witness');}}});
+  for(const consecutiveFailures of [0,1])await assert.rejects(ops.preflight({retry:{consecutiveFailures}}),/scan witness/);
+  assert.deepEqual(labels,['launch','launch-retry']);
 });

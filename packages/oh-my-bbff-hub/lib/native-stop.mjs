@@ -34,13 +34,14 @@ function descendants(handles,parent,expected){
       changed=false;
       for(const entry of table){
         const host=owned.get(entry.parentPid);if(!host||owned.has(entry.pid))continue;
-        const child=handles.open(entry.pid);if(!child)continue;
+        let child;
         try{
-          if(BigInt(child.filetime)<BigInt(host.filetime))continue;
-          const meta=child.metadata();if(meta.ownerId!==expected.ownerId||meta.sessionId!==expected.sessionId)continue;
+          child=handles.open(entry.pid);if(!child?.active()||BigInt(child.filetime)<BigInt(host.filetime))continue;
+          const meta=child.metadata();if(meta.parentPid!==host.pid||meta.ownerId!==expected.ownerId||meta.sessionId!==expected.sessionId)continue;
           const stop=handles.open(child.pid,{filetime:child.filetime,signal:true});if(!stop)continue;
           children.push(stop);owned.set(child.pid,stop);changed=true;
-        }finally{child.close();}
+        }catch{/* No verified descendant handle: leave that branch alone. */}
+        finally{child?.close();}
       }
     }
     return children.reverse();
@@ -55,16 +56,14 @@ export async function stopDshHandle({handles,row,filetime,requestGrace,wait=wait
   let children=[];
   try{
     if(!h.active())return {mode:'gone'};
+    let grace;
+    try{grace=await requestGrace();}catch{/* Malformed/unreadable endpoint: never send another request. */}
+    if(grace?.ack===true&&await wait(h,graceMs))return {mode:'graceful'};
+    if(!h.active())return {mode:grace?.ack===true?'graceful':'gone'};
     if(sweep)children=descendants(handles,h,expected);
-    const {legacy,ack}=await requestGrace();
-    let mode=ack?'graceful':'gone';
-    const exited=legacy?!h.active():await wait(h,graceMs);
-    if(!exited){
-      if(h.active()){h.terminate();if(!await wait(h,forceMs))throw Error('Verified DSH handle did not exit');}
-      mode=legacy?'legacy-forced':'forced';
-    }
+    h.terminate();if(!await wait(h,forceMs))throw Error('Verified DSH handle did not exit');
     // Give stdio children time to observe their owner's EOF before fallback.
-    await Promise.all(children.map(async child=>{if(await wait(child,400))return;child.terminate();if(!await wait(child,forceMs))throw Error('Verified DSH descendant did not exit');}));
-    return {mode};
+    await Promise.allSettled(children.map(async child=>{if(await wait(child,400))return;child.terminate();if(!await wait(child,forceMs))throw Error('Verified DSH descendant did not exit');})).then(results=>{const failed=results.find(r=>r.status==='rejected');if(failed)throw failed.reason;});
+    return {mode:grace?.legacy?'legacy-forced':'forced'};
   }finally{for(const child of children)child.close();h.close();}
 }

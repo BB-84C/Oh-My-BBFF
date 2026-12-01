@@ -1,25 +1,34 @@
 import {legacyTicks} from './native-handle.mjs';
+import {isHubProfile} from './hub-paths.js';
 const argv=line=>[...(line??'').matchAll(/"([^"\r\n]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
 const directBin=p=>typeof p==='string'&&/[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(p);
+
+export function commandInvocation(argv){
+  const args=argv.slice();
+  const profile=args[0]==='--profile'?args.splice(0,2)[1]:args.shift();
+  if(profile!=='bbff-hub')return null;
+  const command=args.shift();
+  if(command==='setup'&&(args.length===0||args.length===2&&args[0]==='--profile'&&isHubProfile(args[1])))return command;
+  if(((command==='status'||command==='uninstall')&&args.length===0)||(command==='pair'&&args.length===1&&args[0]&&!args[0].startsWith('-')))return command;
+  return null;
+}
 
 export function servingDsh(row){
   const args=argv(row.commandLine), portable=/[\\/]dsh\.exe$/i.test(row.executable??'');
   const entry=portable?0:args.findIndex(directBin);
   if(entry<0)return false;
   const cli=args.slice(entry+1);
+  if(entry<=1&&commandInvocation(cli))return false;
   // Web is the default: `dsh re`, `dsh --profile re`, and no args
   // all serve. Admit only known non-serving forms, not an inferred port.
-  let profile, positional;
+  let positional;
   for(let i=0;i<cli.length;i++){
     const a=cli[i];
     if(['--dump-config','--version','--help','-V','-h'].includes(a))return false;
-    if(a==='--profile'){profile=cli[++i];continue;}
-    if(a.startsWith('--profile=')){profile=a.slice(10);continue;}
-    if(['--patch','--from-default-profile'].includes(a)){i++;continue;}
+    if(['--profile','--patch','--from-default-profile'].includes(a)){i++;continue;}
     if(!a.startsWith('-')&&positional===undefined)positional=a;
   }
-  if(positional==='plugin')return false;
-  return (profile??positional)!=='bbff-hub';
+  return positional!=='plugin';
 }
 
 export function nativeInventory(handles,reason='offline',self=process.pid){

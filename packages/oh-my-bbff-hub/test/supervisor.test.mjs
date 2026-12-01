@@ -47,7 +47,7 @@ test('unexpected exit backs off, stop cancels retry and foreign identity is neve
   const f=await fixture();await f.ctl.action('start');await f.ctl.tick();f.exit();await f.ctl.tick();
   assert.equal(f.ctl.view().status,'BACKOFF');assert.equal(f.store.snapshot().instances.web.retry.consecutiveFailures,1);
   await f.ctl.action('stop');f.advance(20000);await f.ctl.tick();assert.deepEqual(f.counts(),[1,0]);
-  f.foreign(true);await f.ctl.action('start');assert.equal(f.ctl.view().status,'CONFLICT');assert.deepEqual(f.counts(),[1,0]);
+  f.foreign(true);await f.ctl.action('start');assert.equal(f.ctl.view().status,'BLOCKED');assert.deepEqual(f.counts(),[1,0]);
 });
 test('restart waits for verified stop and hung/high-memory child is never auto-killed',async()=>{
   const f=await fixture({memoryLimit:100});await f.ctl.action('start');await f.ctl.tick();let old=f.live().pid;

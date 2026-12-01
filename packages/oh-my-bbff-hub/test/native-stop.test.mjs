@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hubPaths} from '../lib/hub-paths.js';
+import {createLaunchOps} from '../lib/launch.mjs';
 import {makeHandleAdapter} from '../lib/native-handle.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from '../lib/native-stop.mjs';
 const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
@@ -35,7 +36,7 @@ test('private shutdown refuses unauthenticated callers and runs dispose before g
   const f=await instance(t,'graceful');
   const refused=await fetch(`http://127.0.0.1:${f.endpoint.port}/shutdown`,{method:'POST',headers:{Authorization:'Bearer unrelated'},signal:AbortSignal.timeout(3000)});
   assert.equal(refused.status,403);assert.equal(f.h.active(),true);await access(f.lease);
-  const result=await stopDshHandle({handles:f.handles,row:f.row,filetime:f.h.filetime,requestGrace:()=>requestDshShutdown(f.paths,f.row)});
+  const result=await stopDshHandle({handles:{...f.handles,scan:()=>assert.fail('Acknowledged graceful exit must not scan descendants')},row:f.row,filetime:f.h.filetime,requestGrace:()=>requestDshShutdown(f.paths,f.row)});
   assert.deepEqual(result,{mode:'graceful'});assert.deepEqual(await f.exited,[0,null]);await assert.rejects(access(f.lease),{code:'ENOENT'});
   await retireShutdown(f.paths,f.row.launch.generation);
 });
@@ -47,6 +48,29 @@ test('a hung authenticated child waits bounded grace, then stops; a legacy hard 
     assert.deepEqual(status,{mode});assert.equal(f.h.active(),false);await access(f.lease);
     if(kind==='hung')assert.ok(Date.now()-t0>=250);
   }
+});
+
+test('missing or malformed graceful endpoint forces immediately, and unreadable descendants do not block stop',async()=>{
+  for(const requestGrace of [async()=>({ack:false,legacy:false}),async()=>{throw Error('malformed receipt');}]){
+    let live=true;const events=[], row={process:{pid:1,creationKey:'1',ownerId:'fixture',sessionId:2}};
+    const root={pid:1,filetime:'100',active:()=>live,terminate:()=>{events.push('terminate');live=false;},close:()=>events.push('close')};
+    const handles={open(pid){if(pid===1)return root;throw Error('unreadable child');},scan(reason){events.push(reason);return [{pid:2,parentPid:1}];}};
+    const wait=async(h,ms)=>{assert.equal(ms,75,'no grace wait without acknowledgement');return !h.active();};
+    assert.deepEqual(await stopDshHandle({handles,row,requestGrace,wait,forceMs:75}),{mode:'forced'});
+    assert.deepEqual(events,['stop-descendants','terminate','close']);
+  }
+});
+
+test('failed capture terminates only the ChildProcess the Hub spawned',opts,async t=>{
+  await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'capture-failure-'))), generation=randomUUID();
+  for(const d of [paths.run,paths.cwd,paths.logs])await mkdir(d,{recursive:true});
+  const real=makeHandleAdapter();let child;
+  const ops=createLaunchOps({paths,adapter:{handles:{open(pid){child=real.open(pid);throw Error('injected capture failure');}}}});
+  t.after(async()=>{if(child?.active()){const stop=real.open(child.pid,{filetime:child.filetime,signal:true});try{stop?.terminate();}finally{stop?.close();}}child?.close();});
+  await assert.rejects(ops.spawn({generation,exe:process.execPath,args:['-e','setTimeout(()=>{},6000)']}),/injected capture failure/);
+  assert.ok(child);
+  const until=Date.now()+2000;while(child.active()&&Date.now()<until)await delay(25);
+  assert.equal(child.active(),false,'the owned child must exit before its natural timer');
 });
 
 test('a wrong recorded birth does not touch a live unrelated handle',opts,async t=>{

@@ -24,12 +24,12 @@ export function generationHandles({paths,handles,prove=async()=>({state:'retry'}
   let current, ended=false;
   function drop(){const a=current;current=null;a?.handle.close();}
   function remember(row,handle){if(!retained||ended)return;drop();current={key:key(row),handle};}
-  async function recordSpawn(spec,pid){
+  async function recordSpawn(spec,pid,verify=()=>true){
     if(ended)throw fault('Generation launcher closed');
     const handle=handles.open(pid);if(!handle)throw fault('Spawned generation exited before identity capture');
     try{
       const identity=handle.metadata();
-      if(!handle.active())throw fault('Spawned generation exited before identity capture');
+      if(!handle.active()||!verify(identity))throw fault('Spawned generation could not be captured');
       const row={launch:{generation:spec.generation,specDigest:spec.digest},process:identity};
       await saveActor(paths,row,handle);remember(row,handle);return identity;
     }finally{if(current?.handle!==handle)handle.close();}
@@ -46,14 +46,10 @@ export function generationHandles({paths,handles,prove=async()=>({state:'retry'}
         const receipt=await readActor(paths,row);
         if(receipt){if(receipt.filetime!==handle.filetime)return {state:'gone'};}
         else{
-          // A valid fresh native handshake admits an existing legacy actor.
-          // A hung legacy actor retains custody only if its recorded WMI birth
-          // agrees; its Web listener is not admitted by that fallback proof.
-          const result=await prove(row);
-          if(result.state!=='verified'){
-            if(!legacyBirthMatches(handle.filetime,row.process.creationKey))return {state:'gone'};
-            if(result.state==='contradiction')return {state:'conflict',reason:'Native listener contradicted saved generation'};
-          }
+          // The old receipt still has a birth, at WMI precision. Route proof
+          // can seed health but cannot grant or remove custody of this process.
+          if(!legacyBirthMatches(handle.filetime,row.process.creationKey))return {state:'gone'};
+          await prove(row);
           if(!handle.active())return {state:'gone'};
           await saveActor(paths,row,handle);
         }

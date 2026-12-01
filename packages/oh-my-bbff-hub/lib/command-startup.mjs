@@ -1,7 +1,7 @@
 /** Command application for the dedicated, storage-free DSH profile. */
 import {main} from '../bin/oh-my-bbff-hub.mjs';
 import {redactLog} from './launch.mjs';
-import {commandServices} from './command-proof.mjs';
+const commandServices=['storage.backend.json','storageDomain','sessionPersistence','webServer','schedule'];
 export const name='bbff-hub-command';
 export const inject=['cmdlineArgs','appExit','appReady','profileContext'];
 export function apply(ctx){

@@ -1,16 +1,8 @@
-import {fileURLToPath} from 'node:url';
 import {lstat} from 'node:fs/promises';
-import {windowsPowerShell} from './windows-powershell.mjs';
 import {makeHandleAdapter,waitProcessExit} from './native-handle.mjs';
 import {nativeInventory} from './native-inventory.mjs';
-const helper=fileURLToPath(new URL('./windows-identity.ps1',import.meta.url));
 const fields=['pid','creationKey','executable','commandLine','sessionId','ownerId'];
 export const sameIdentity=(a,b)=>!!a&&!!b&&fields.every(k=>a[k]===b[k]);
-// Backward-compatibility test witness, not a runtime ownership adapter.
-export async function legacyWindowsInspection(args){
-  const {stdout}=await windowsPowerShell(['-File',helper,...args],{timeout:12000,maxBuffer:2*1024*1024});
-  return JSON.parse(stdout.trim());
-}
 export function windowsAdapter(platform=process.platform){
   const handles=platform==='win32'?makeHandleAdapter({platform}):undefined;
   const unsupported=()=>{throw Object.assign(Error('UNSUPPORTED: Hub child lifecycle has only a Windows implementation'),{code:'UNSUPPORTED'});};

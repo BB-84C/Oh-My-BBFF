@@ -37,11 +37,11 @@ function list(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(x=>x.isD
 const excluded=new Set(trustedManifest.files.filter(rule=>rule.startsWith('!')).map(rule=>rule.slice(1)));
 const exp=['package.json',...trustedManifest.files.filter(rule=>!rule.startsWith('!')).flatMap(rule=>rule.endsWith('/')?list(join(pkg,rule)).map(p=>relative(pkg,p).split(sep).join('/')):[rule]).filter(name=>!excluded.has(name))].sort();
 assert.deepEqual([...seen.keys()].sort(),exp);
-for(const name of ['bin/oh-my-bbff-hub.mjs','lib/no-console-window.cjs','lib/windows-identity.ps1','scripts/service.ps1','scripts/service.sh','scripts/run-hidden.vbs','web/index.html','web/gate-pair.html','web/device-pair.html','web/gate-local.html','THIRD_PARTY_NOTICES.md','LICENSE'])assert.ok(seen.has(name),name);
+for(const name of ['bin/oh-my-bbff-hub.mjs','lib/no-console-window.cjs','scripts/service.ps1','scripts/service.sh','scripts/run-hidden.vbs','web/index.html','web/gate-pair.html','web/device-pair.html','web/gate-local.html','THIRD_PARTY_NOTICES.md','LICENSE'])assert.ok(seen.has(name),name);
 assert.match(readFileSync(join(pkg,'web/gate-pair.html'),'utf8'),/\{\{PAIR_URL\}\}/);
 assert.match(readFileSync(join(pkg,'web/device-pair.html'),'utf8'),/\{\{PAIR_ACTION\}\}/);
 assert.match(readFileSync(join(pkg,'web/device-pair.html'),'utf8'),/\{\{ERROR\}\}/);
-assert.equal(trustedManifest.dependencies,undefined);assert.equal(trustedManifest.dsh?.bundle?.patch,'./cordis.patch.yml');
+assert.deepEqual(trustedManifest.dependencies,{koffi:'3.1.1',yaml:'2.9.1'});assert.equal(trustedManifest.dsh?.bundle?.patch,'./cordis.patch.yml');
 call(process.execPath,[npm,'install','--prefix',install,'--ignore-scripts','--offline','--no-audit','--no-fund','--no-package-lock',tgz]);
 const installed=join(install,'node_modules','oh-my-bbff-hub');
 const js=[...seen.keys()].filter(f=>/\.(?:cjs|mjs|js)$/.test(f));
@@ -51,7 +51,7 @@ call(process.execPath,['--input-type=module','-e',imports]);
 const cli=join(installed,'bin','oh-my-bbff-hub.mjs');assert.match(call(process.execPath,[cli,'--help']),/Usage/);
 call(process.execPath,[cli,'status'],{expected:1});const noHomeWrite=!existsSync(home);assert.ok(noHomeWrite,'read-only CLI unexpectedly created a home');
 if(process.platform==='win32'){
-  for(const f of ['lib/windows-identity.ps1','scripts/service.ps1'])call('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$t=$null;$e=$null; [void][Management.Automation.Language.Parser]::ParseFile('${join(installed,f).replaceAll("'","''")}',[ref]$t,[ref]$e); if($e.Count){$e;exit 1}`]);
+  for(const f of ['scripts/service.ps1'])call('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$t=$null;$e=$null; [void][Management.Automation.Language.Parser]::ParseFile('${join(installed,f).replaceAll("'","''")}',[ref]$t,[ref]$e); if($e.Count){$e;exit 1}`]);
   call('cscript.exe',['//B','//Nologo',join(installed,'scripts','run-hidden.vbs')],{expected:64});
   const bash=join(process.env.ProgramFiles,'Git','bin','bash.exe');
   if(existsSync(bash))call(bash,['-n',join(installed,'scripts','service.sh')]);

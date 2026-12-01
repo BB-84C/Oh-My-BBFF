@@ -60,7 +60,7 @@ export async function entryPath(input){
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
 export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false}){
-  let resolved, lastLog=null, cachedToken=null, canaryCookie=null, nativeHealth;
+  let resolved, lastLog=null, cachedToken=null, nativeHealth;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
   const childEnv={...env,DSH_HOME:paths.home};
@@ -87,8 +87,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     }
     return unknown;
   }
-  const occupied=async()=>{
-    const list=await adapter.inventory('launch');
+  const occupied=async reason=>{
+    const list=await adapter.inventory(reason);
     if(list.uninspectablePids?.length||(await unverified(list)).length)throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
     return list;
   };
@@ -107,14 +107,13 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
       result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret:await nativeSigningKey(paths.home)});
     }catch{/* incomplete startup/credentials remain unverified */}
-    nativeHealth={gen,healthy:result.state==='verified'};
+    if(result.state!=='retry')nativeHealth={gen,healthy:result.state==='verified'};
     return result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
   let unproven;
   return {
-    handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),usesNativeHandles:!!actors,
-    allowRecovery:()=>{unproven=null;},usesNativeHandles:!!actors,
+    handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),
     allowRecovery:()=>{unproven=null;},
     async retire(row){await actors?.retire(row);if(actors)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
@@ -129,9 +128,9 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
         return validDirectToken(token)&&verified()?`http://127.0.0.1:${row.backendPort}/?token=${token}`:null;
       }catch{return null;}
     },
-    async preflight(){
-      if(!adapter.supported)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows'),{code:'UNSUPPORTED'});
-      const own=await occupied();
+    async preflight(row){
+      if(!adapter.supported||!actors)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows process handles'),{code:'UNSUPPORTED'});
+      const own=await occupied(row?.retry?.consecutiveFailures?'launch-retry':'launch');
       if(!(await stat(paths.profileDir)).isDirectory())throw Error('An existing DSH web profile is required');
       if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
       return own;
@@ -143,14 +142,13 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!row?.launch||!sameIdentity(row.process,candidate))return false;
       try{
         if(!matchesSpec(candidate,await receipt(row)))return false;
-        if(actors){const proof=await actors.adopt(row);if(proof.state!=='owned')return false;
-          return !requireListener||paths.profile==='bbff-dreaming'||(await handshake(row)).state==='verified';}
-        return !requireListener||await adapter.listener(row.backendPort)===candidate.pid;
+        const proof=await actors.adopt(row);if(proof.state!=='owned')return false;
+        return !requireListener||paths.profile==='bbff-dreaming'||(await handshake(row)).state==='verified';
       }catch{return false;}
     },
     async prepare(generation,row){
       const port=stablePort&&row.backendPort!==null?row.backendPort:await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
-      if(stablePort&&!(actors?await portIsFree(port):await adapter.listener(port)===null))throw Error('Assigned backend port is not available');
+      if(stablePort&&!await portIsFree(port))throw Error('Assigned backend port is not available');
       const files=paths.generation(generation);
       const partition=await partitionSpec?.();
       const common=stock?[]:overlayFiles;
@@ -163,46 +161,38 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
         partition.assertComposition(stdout);
       }
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
-      lastLog=generation;cachedToken=null;canaryCookie=null;
+      lastLog=generation;cachedToken=null;nativeHealth=null;
       return {...spec,digest:digest(spec)};
     },
     async spawn(spec){
       const fd=await open(paths.generation(spec.generation).log,'wx',0o600);
       try{
-        const env={...childEnv,...(spawnEnv?await spawnEnv(spec):{}),...(actors?await initShutdown(paths,spec.generation):{})};
+        const env={...childEnv,...(spawnEnv?await spawnEnv(spec):{}),...await initShutdown(paths,spec.generation)};
         const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
         await once(child,'spawn');
-        try{const found=actors?await actors.recordSpawn(spec,child.pid):await adapter.inspect(child.pid);
-          return matchesSpec(found,spec)?found:null;
+        try{return await actors.recordSpawn(spec,child.pid,identity=>matchesSpec(identity,spec));}
+        catch(error){
+          // An uncaptured child is never signalled by bare PID. Leave its
+          // launch intent for reconciliation until its exit is verified.
+          child.once('error',()=>{});child.kill();throw error;
         }finally{child.unref();}
       }finally{await fd.close();}
     },
     async reconcile(row){
       if(!row.launch)return {state:'gone'};
       const spec=await receipt(row);lastLog=spec.generation;
-      if(actors&&row.process){
-        const found=await actors.adopt(row);
-        if(found.state!=='owned')return found;
-        return found;
-      }
-      if(actors&&unproven?.generation===spec.generation&&Date.now()-unproven.at<300000)return {state:'unknown',reason:'Generation is blocked pending an ownership scan'};
-      if(actors)unproven={generation:spec.generation,at:Date.now()};
-      const list=await adapter.inventory('adoption');
-      if(!list)return {state:'unknown',reason:'Generation is blocked until the next ownership scan'};
-      if(!list.sessionId)return conflict('Not in an interactive login session');
-      const report=async identity=>({state:'owned',identity,competingPids:(await unverified(list,identity)).map(x=>x.pid)});
-      if(row.process){const observed=await adapter.inspect(row.process.pid);
-        if(observed){
-          if(!/^\d+$/.test(observed.creationKey??''))return conflict('Saved process birth could not be verified');
-          if(observed.creationKey===row.process.creationKey){
-            if(sameIdentity(row.process,observed)&&observed.ownerId===list.ownerId&&observed.sessionId===list.sessionId&&matchesSpec(observed,spec))return report(observed);
-            return conflict('Saved process has the same birth but its identity or login session changed');
-          }
-        }}
+      if(!actors)return {state:'unknown',reason:'Windows process handles are unavailable'};
+      if(row.process)return await actors.adopt(row);
+      if(unproven?.generation===spec.generation&&Date.now()-unproven.at<300000)return {state:'unknown',reason:'Generation is blocked pending an ownership scan'};
+      unproven={generation:spec.generation,at:Date.now()};
+      // A crash after spawn may leave an intent without a PID. This recovery
+      // scan must postdate the intent; an earlier advisory sample cannot clear it.
+      const list=await adapter.inventory('launch-recovery');
+      if(!list?.sessionId||list.uninspectablePids?.length)return {state:'unknown',reason:'Cannot verify all possible DSH processes'};
       const ours=list.processes.filter(x=>matchesSpec(x,spec));
-      if(ours.length===1&&!row.process&&ours[0].ownerId===list.ownerId&&ours[0].sessionId===list.sessionId&&/^\d+$/.test(ours[0].creationKey??'')){
+      if(ours.length===1&&ours[0].ownerId===list.ownerId&&ours[0].sessionId===list.sessionId&&/^\d+$/.test(ours[0].creationKey??'')){
         const createdMs=Number((BigInt(ours[0].creationKey)-621355968000000000n)/10000n);
-        if(createdMs>=Date.parse(row.launch.preparedAtUtc)-1000)return report(ours[0]);
+        if(createdMs>=Date.parse(row.launch.preparedAtUtc)-1000)return await actors.adopt({...row,process:ours[0]});
       }
       // A proven exited generation is cleared. Preflight still rejects foreign
       // writers before any replacement can be started.
@@ -210,29 +200,18 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       return {state:'gone'};
     },
     async terminate(expected,row){
-      if(!actors)return adapter.terminate(expected);
-      if(!sameIdentity(expected,row?.process))throw Error('DSH stop no longer matches the saved generation');
+      if(!actors||!sameIdentity(expected,row?.process))throw Error('DSH stop no longer matches the saved generation');
       return stopDshHandle({handles:adapter.handles,row,filetime:await actors.birth(row),requestGrace:()=>requestDshShutdown(paths,row)});
     },
     async probe(row,identity){
       const gen=row.launch.generation,origin=`http://127.0.0.1:${row.backendPort}`;
       const sample={rss:Number.isFinite(identity.rss)?identity.rss:null,healthy:false};
       if(privateProbe)return {...sample,healthy:await privateProbe(origin,row,identity)};
-      if(actors)return {...sample,healthy:nativeHealth?.gen===gen&&nativeHealth.healthy};
-      if(cachedToken?.gen!==gen){cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};canaryCookie=null;}
-      if(!cachedToken.token){cachedToken=null;return sample;}
-      const signal=AbortSignal.timeout(2000);
-      if(!canaryCookie){const r=await fetch(origin+'/?token='+cachedToken.token,{redirect:'manual',signal}); await r.body?.cancel();
-        if(r.status!==303||r.headers.get('location')!=='./')return sample;
-        canaryCookie=r.headers.get('set-cookie')?.split(';')[0];if(!canaryCookie)return sample;}
-      const r=await fetch(origin+'/',{redirect:'manual',headers:{Cookie:canaryCookie},signal});
-      const text=r.status===200?await r.text():(await r.body?.cancel(),'');
-      if(r.status===401)canaryCookie=null;
-      return {...sample,healthy:r.status===200&&text.includes('DeepSeek Harness')};
+      return {...sample,healthy:nativeHealth?.gen===gen&&nativeHealth.healthy};
     },
     async exchangeAt(row,authority,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      if(!token||!(verified?verified():actors?(await handshake(row)).state==='verified':await adapter.listener(row.backendPort)===row.process?.pid))return null;
+      if(!token||!(verified?verified():(await handshake(row)).state==='verified'))return null;
       return new Promise((resolve,reject)=>{
         const req=httpGet({hostname:'127.0.0.1',port:row.backendPort,path:'/?token='+token,headers:{Host:authority},signal:AbortSignal.timeout(2500)},res=>{
           res.resume();const cookies=res.headers['set-cookie']??[], cookie=cookies[0];
@@ -242,7 +221,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     },
     async openNative(row,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      if(!token||!(verified?verified():actors?(await handshake(row)).state==='verified':await adapter.listener(row.backendPort)===row.process?.pid))return null;
+      if(!token||!(verified?verified():(await handshake(row)).state==='verified'))return null;
       const location=`http://127.0.0.1:${row.backendPort}/`;
       const response=await fetch(location+'?token='+token,{redirect:'manual',signal:AbortSignal.timeout(2500)});
       await response.body?.cancel();

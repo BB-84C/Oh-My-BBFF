@@ -50,14 +50,24 @@ function loadWin32(){
   const adv=ffi.load('advapi32.dll'), security=(name,out,args)=>adv.func('__stdcall',name,out,args);
   const token=security('OpenProcessToken','int',[handle,'uint32','void *']);
   const securityDescriptor=security('ConvertStringSecurityDescriptorToSecurityDescriptorW','int',['str16','uint32','void *','void *']);
-  const fileSecurity=security('SetFileSecurityW','int',['str16','uint32',handle]);
+  const getDacl=security('GetSecurityDescriptorDacl','int',[handle,'void *','void *','void *']);
+  const setSecurity=security('SetNamedSecurityInfoW','uint32',['str16','uint32','uint32',handle,handle,handle,handle]);
   const localFree=bind('LocalFree',handle,[handle]);
   function secureDirectory(path,sid){
     if(!/^S-\d(?:-\d+)+$/.test(sid))throw fault('PROCESS_QUERY_FAILED','Cannot establish private Hub ACL');
     const data=Buffer.alloc(width), sddl=`D:P(A;OICI;FA;;;${sid})(A;OICI;FA;;;SY)`;
     if(!securityDescriptor(sddl,1,data,null))throw fault('PROCESS_QUERY_FAILED','Cannot build private Hub ACL');
     const sd=ffi.decode(data,'void *');
-    try{if(!fileSecurity(path,0x80000004,sd))throw fault('PROCESS_QUERY_FAILED','Cannot apply private Hub ACL');}finally{localFree(sd);}
+    try{
+      const present=Buffer.alloc(4), output=Buffer.alloc(width), defaulted=Buffer.alloc(4);
+      if(!getDacl(sd,present,output,defaulted)||!present.readInt32LE())throw fault('PROCESS_QUERY_FAILED','Cannot read private Hub DACL');
+      const dacl=ffi.decode(output,'void *');
+      if(!dacl)throw fault('PROCESS_QUERY_FAILED','Missing private Hub DACL');
+      // SE_FILE_OBJECT + PROTECTED_DACL_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+      // Inheritable ACEs also propagate to existing inheriting children.
+      const result=setSecurity(path,1,0x80000004,null,null,dacl,null);
+      if(result!==0)throw fault('PROCESS_QUERY_FAILED',`Cannot apply private Hub ACL (Win32 ${result})`);
+    }finally{localFree(sd);}
   }
   const tokenInfo=security('GetTokenInformation','int',[handle,'uint32','void *','uint32','void *']);
   const sidSize=security('GetLengthSid','uint32',[handle]);

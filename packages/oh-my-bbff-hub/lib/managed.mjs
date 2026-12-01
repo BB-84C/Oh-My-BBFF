@@ -15,15 +15,10 @@ import {applyMigration,checkedApproval,loadPartitionRecord,partitionPaths,requir
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {windowsPowerShell} from './windows-powershell.mjs';
 import {readServiceReceipt,lastServiceError,portIsFree} from './service.mjs';
-const freePort=(adapter,port)=>adapter.handles?portIsFree(port):Promise.resolve(adapter.listener(port)).then(x=>x===null);
 function actorLive(adapter,id){
-  if(!adapter.handles)return Promise.resolve(adapter.inspect(id.pid)).then(observed=>sameIdentity(observed,id));
   const h=adapter.handles.open(id.pid,{creationKey:id.creationKey});try{return !!h?.active();}finally{h?.close();}
 }
-function ownActor(adapter){
-  if(!adapter.handles)return adapter.inspect(process.pid);
-  const h=adapter.handles.open(process.pid);if(!h)throw Error('Cannot open current process');try{return h.metadata();}finally{h.close();}
-}
+const ownActor=adapter=>adapter.inspect(process.pid);
 import {openAuth} from './auth.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {readSettings} from './hub.mjs';
@@ -32,7 +27,17 @@ import {tailscalePlan} from './remote/transports.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
-import {hubCommand} from './command-proof.mjs';
+import {commandInvocation} from './native-inventory.mjs';
+const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
+function hubCommand(id,{entry,exe}={}){
+  // Exact supported Node invocation only: no runtime flags, loader/overlay
+  // injection, alternative executable, or substring match on profile names.
+  const line=id?.commandLine??'';
+  if(!/^\s*(?:"[^"\r\n]*"|[^\s"]+)(?:[ \t]+(?:"[^"\r\n]*"|[^\s"]+))*[ \t]*$/.test(line))return null;
+  const argv=[...line.matchAll(/"([^"]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
+  if(!samePath(id.executable,exe)||!(/^(?:node|node\.exe)$/i.test(argv[0]??'')||samePath(argv[0],exe))||!samePath(argv[1],entry))return null;
+  return commandInvocation(argv.slice(2));
+}
 
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
@@ -166,7 +171,7 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
     if(!sample.sessionId||!Array.isArray(sample.processes))throw Error('Offline cutover process inventory is incomplete');
     const foreign=sample.processes.filter(row=>!allowed||!sameIdentity(row,allowed));
     const uncertain=(sample.uninspectablePids??[]).map(pid=>({pid,unverified:true}));
-    const occupied=!await freePort(adapter,hubPort);
+    const occupied=!await portIsFree(hubPort);
     return [...foreign,...uncertain,...(occupied?[{pid:null,hubListener:true}]:[])];
   };
 }
@@ -213,7 +218,7 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,act
 }
 
 export async function managedCommand(command,options={},deps={}){
-  const adapter=deps.adapter??windowsAdapter();if(!adapter.supported)throw Error('Hub lifecycle installation is currently supported on Windows only');
+  const adapter=deps.adapter??windowsAdapter();if(!adapter.supported||!adapter.handles)throw Error('Hub lifecycle installation is currently supported on Windows only');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
   const useClient=s=>client(s,deps.request??fetch);
   if(!['setup','uninstall','status','pair'].includes(command))throw Error('Unknown Hub command');
@@ -268,7 +273,7 @@ export async function managedCommand(command,options={},deps={}){
     const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await ownActor(adapter);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
     await refuseForeignDsh(adapter,[caller]);
-    for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(!await freePort(adapter,port))throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
+    for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(!await portIsFree(port))throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
     const native=await (deps.dshInvocation??dshInvocation)();
     // Verify the DSH loader accepts this profile and declared overlays before starting any service.
     try{await (deps.compose??compose)(native,home,config);}
@@ -339,7 +344,7 @@ async function restartHub(saved,service,adapter,web,task){
       if(!row.process)continue;
       const ops=createLaunchOps({paths:hubPaths(home,name),adapter}), found=await ops.reconcile(row);
       if(found.state!=='owned'||!sameIdentity(found.identity,row.process))throw Error(`The saved DSH generation could not be verified by identity (${name})`);
-     const listener=adapter.handles?name===DREAMING_PROFILE||(await ops.handshake(row)).state==='verified':await adapter.listener(row.backendPort)===row.process.pid;
+     const listener=name===DREAMING_PROFILE||(await ops.handshake(row)).state==='verified';
      if(!listener)throw Error(`The saved DSH generation's endpoint could not be verified (${name})`);
     }
   };
@@ -351,15 +356,13 @@ async function restartHub(saved,service,adapter,web,task){
     if(isV2(before))await writeFileAtomic(join(hubPaths(home,profile).run,'adopt-only.json'),JSON.stringify({stamp:runtimeStamp(before)})+'\n');
     stopAttempted=true;
     const stopped=await service('stop');
-    if(stopped.running!==false||!await freePort(adapter,hubPort))throw Error('The old Hub did not drain');
+    if(stopped.running!==false||!await portIsFree(hubPort))throw Error('The old Hub did not drain');
     await attest(await readRow());
     startAttempted=true;
     const started=await service('start');
     if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey)throw Error('The new Hub listener could not be verified');
-   if(adapter.handles){
-     const identity=(await readServiceReceipt(home))?.id;
-     if(started.pid!==identity?.pid||!await actorLive(adapter,identity))throw Error('The new Hub identity could not be verified');
-   }else if(await adapter.listener(hubPort)!==started.pid)throw Error('The new Hub listener could not be verified');
+    const identity=(await readServiceReceipt(home))?.id;
+    if(started.pid!==identity?.pid||!await actorLive(adapter,identity))throw Error('The new Hub identity could not be verified');
     const result=await wait('Timed out waiting for the new Hub to adopt DSH',async()=>{
       const data=await web.instances();
       if(data.version!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);
@@ -404,7 +407,7 @@ async function removeManaged(saved,service,adapter,web){
     }
   }else for(const [name,row] of managedRows(prior))if(row?.launch)await stopOfflineGeneration(createLaunchOps({paths:hubPaths(saved.home,name),adapter}),adapter,row);
   const off=await service('uninstall');
-  if(off.installed!==false||!await freePort(adapter,saved.config.hubPort))throw Error('Hub task or listener did not disappear');
+  if(off.installed!==false||!await portIsFree(saved.config.hubPort))throw Error('Hub task or listener did not disappear');
   // An already-dispatched trigger can leave a newer child before the Hub
   // drains. Now that the task and Hub listener are gone, attest the final row.
   const state=await readSettings(saved.home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
