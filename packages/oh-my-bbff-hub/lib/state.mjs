@@ -30,7 +30,7 @@ export function validateState(s) {
   if(v2){
     if(!isPort(s.escapePort??3080)||!isInstanceProfile(s.escapeProfile)||!Object.hasOwn(s.instances,s.escapeProfile)||s.instances[s.escapeProfile]?.publicPort!==(s.escapePort??3080)||s.defaultWorkProfile===s.escapeProfile||s.defaultWorkProfile!==null&&!Object.hasOwn(s.instances,s.defaultWorkProfile))bad();
     if(names.some(k=>!isInstanceProfile(k))||new Set(names.map(k=>k.toLowerCase())).size!==names.length)bad();
-    if(!object(s.topology)||!['fresh','partitioned'].includes(s.topology.phase)||s.topology.phase==='partitioned'&&!hex(s.topology.activationId)||s.topology.phase==='fresh'&&Object.hasOwn(s.topology,'activationId'))bad();
+    if(!object(s.topology)||!['fresh','partitioned'].includes(s.topology.phase)||s.topology.phase==='partitioned'&&!hex(s.topology.activationId)||s.topology.phase==='fresh'&&Object.hasOwn(s.topology,'activationId')||s.topology.kept!==undefined&&(s.topology.phase!=='partitioned'||s.topology.kept!==true))bad();
     if(!object(s.profiles)||Object.keys(s.profiles).some(k=>!isInstanceProfile(k)||!object(s.profiles[k]))||!Array.isArray(s.workspaceRules)||s.workspaceRules.some(r=>!object(r)||typeof r.path!=='string'||!isAbsolute(r.path)||r.profile===s.escapeProfile||!Object.hasOwn(s.instances,r.profile)))bad();
     if(s.remote!==undefined&&(!object(s.remote)||!isPort(s.remote.hubHttpsPort)||typeof s.remote.enabled!=='boolean'||Object.values(s.instances).some(r=>r?.publish?.httpsPort===s.remote.hubHttpsPort)))bad();
   }

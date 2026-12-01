@@ -7,6 +7,8 @@ import {createHash} from 'node:crypto';
 import {buildArgv,createLaunchOps} from '../lib/launch.mjs';
 import {applyMigration,planMigration,partitionPaths} from '../lib/migrate-storages.mjs';
 import * as api from '../lib/partition-launch.mjs';
+import {newInstance} from '../lib/state.mjs';
+import {randomUUID} from 'node:crypto';
 const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/cutover-retry/',import.meta.url));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const text=v=>JSON.stringify(v)+'\n';
@@ -204,4 +206,20 @@ test('initial local confirmation restores prior policy with arm, later pause/res
   const done=await controller.change({action:'resume',expectedRevision:initial.revision,confirm:true});assert.equal(done.schedule.state,'active');assert.equal(done.commissioning.armed,true);assert.ok(!JSON.stringify(done).includes('owner-private'));
   await assert.rejects(controller.change({action:'pause',expectedRevision:initial.revision}),{code:'STALE_REVISION'});
   const paused=await controller.change({action:'pause',expectedRevision:done.revision});assert.equal(paused.schedule.state,'paused');assert.equal(calls.length,2);
+});
+
+
+test('kept setup can boot remaining roots after an unused profile goes to escrow without resealing',async()=>{
+  const f=await fixture();await arm(f);
+  const before=await api.openPartitionV2(f), sealed=await readFile(f.paths.journal), arming=await readFile(f.paths.arming);
+  const old=join(f.home,'profiles','left'), parked=join(f.home,'left-escrow');await rename(old,parked);
+  await assert.rejects(api.openPartitionV2(f),/required partition path is missing/i);
+  const state={schemaVersion:2,revision:3,homeId:randomUUID(),hubPort:3079,profile:'web',escapeProfile:'web',defaultWorkProfile:'base',
+    topology:{phase:'partitioned',activationId:f.activationId,kept:true},workspaceRules:[],profiles:{},instances:{web:newInstance({publicPort:3080}),base:newInstance(),right:newInstance()}};
+  await writeFile(join(f.home,'hub','state.json'),text(state));
+  const after=await api.openPartitionV2(f);
+  assert.deepEqual(after.profiles.map(p=>p.name),['base','right',api.WORKER]);assert.equal(after.activationDigest,before.activationDigest);
+  assert.deepEqual(await readFile(f.paths.journal),sealed);assert.deepEqual(await readFile(f.paths.arming),arming);
+  await rename(parked,old);state.instances.left=newInstance();await writeFile(join(f.home,'hub','state.json'),text(state));
+  assert.ok((await api.openPartitionV2(f)).profiles.some(p=>p.name==='left'));
 });

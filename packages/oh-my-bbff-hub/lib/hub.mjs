@@ -389,7 +389,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     },
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
   try{profileEscrow=await openProfileEscrow({paths,store,inspect:key=>profiles.inspect(key),
-    template:()=>options.templateProfile?.(),pinned:key=>topology().phase==='partitioned'&&(!proof||proof.profiles.some(p=>p.name===key)),
+    template:()=>options.templateProfile?.(),pinned:key=>topology().phase==='partitioned'&&!topology().kept&&(!proof||proof.profiles.some(p=>p.name===key)),
     busy:key=>pending.has(key)&&pending.get(key)!=='profile-escrow'||!!supervisors.get(key)?.isActionPending(),verifyOffline:inventoryOffline,attach,
     async detach(key){
       const owned=[supervisors.get(key),routes.get(key),gates.get(key),opsByName.get(key)];
@@ -737,7 +737,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
+    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},...(viewer.local&&workspaceMoves?.repairs().length?{workspaceMoveRecovery:workspaceMoves.repairs()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,localCredential){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};
@@ -933,6 +933,21 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const inspect=()=>inspectWith(adapter), observeInspect=fleet?()=>fleet.observe(inspectWith):inspect;
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
         cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,observeInspect,draft:native.planDraft,repair:rescue,
+          async keepSetup(record){
+            if(!fleet||fleet.hasPending())throw failure('ACTION_PENDING');
+            const control=async()=>{
+              if(fleet.hasPending())throw failure('ACTION_PENDING');
+              const s=store.snapshot(), activationId=s.topology?.activationId;
+              if(s.topology?.phase!=='partitioned'||s.topology.kept||record.exact?.activationId!==activationId||managedRows(s).some(([,r])=>r.operation))throw failure('CUTOVER_PHASE');
+              const moves=await openWorkspaceMoves({paths,store});if(moves.repairs().length)throw failure('WORKSPACE_MOVE_REPAIR_REQUIRED');
+              await partition.openPartitionV2({home:actualHome,activationId});
+              await store.mutate(next=>{
+                if(fleet.hasPending()||next.topology.activationId!==activationId||next.topology.kept||managedRows(next).some(([,r])=>r.operation))throw failure('STALE_PLAN');
+                next.topology={...next.topology,kept:true};
+              });
+            };
+            return fleet.exclusive(control);
+          },
           checks:()=>native.checkTarget({hubIdentity:id}),terminalUndo:native.terminalUndo,exact:(direction,record)=>native.planExact(direction,record,async()=>{
             const c=await inspect();return [...c.blockers,...c.stop];
           }),

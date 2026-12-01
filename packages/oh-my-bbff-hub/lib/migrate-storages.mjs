@@ -192,6 +192,7 @@ async function rollbackFacts(c,journal){
   if(!same(c.roots,activation.destinations)||!same(rest,restSaved)||residentSessionId!==prior&&(restoring||!previousResidentSessionIds.includes(prior)))throw Error('Rollback ownership differs from approved partition');
   if(!restoring){
     const state=await loadPartitionRecord(c,join(c.home,'hub','state.json'));
+    if(state?.topology?.kept===true)throw Error('Undo expired when the owner kept this setup');
     const {proveWorkspaceMoveChain}=await import('./workspace-move-controller.mjs');
     if(!await proveWorkspaceMoveChain({home:c.home,run:join(c.home,'hub','run')},{homeId:state?.homeId,activationId:activation.id,before:sealedRules,after:currentRules}))throw Error('Workspace ownership differs from the approved reassignment receipts');
   }else if(!same(currentRules,sealedRules))throw Error('Compensation cannot include workspace reassignments');

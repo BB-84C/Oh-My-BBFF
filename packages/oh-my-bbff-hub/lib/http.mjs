@@ -74,7 +74,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
           res.writeHead(200,{...baseHeaders,'Content-Type':'text/plain; charset=utf-8'});res.end(text);return;
         }
         if(!migration)return path==='/api/v1/cutover'&&method==='GET'?send(res,200,{available:false}):send(res,404,{code:'NOT_FOUND'});
-        const answer=await migration.call({method,path,session,body:async()=>{
+        const answer=await migration.call({method,path,session,browserOwner:localValue?.startsWith('v2.')===true,body:async()=>{
           if(method!=='POST'||!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
           try{return await readBody(req);}catch{return null;}
         }});

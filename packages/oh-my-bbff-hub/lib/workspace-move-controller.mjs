@@ -13,6 +13,7 @@ const fail=(code,message=code,status=409)=>Object.assign(Error(message),{code,st
 const guid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const shape=x=>digest(JSON.stringify(x));
+const ruleShape=rules=>shape(rules.map(({path,profile})=>({path:pathKey(path),profile})).sort((a,b)=>b.path.length-a.path.length||a.path.localeCompare(b.path)));
 const absent=async file=>{try{await lstat(file);return false;}catch(e){if(e.code==='ENOENT')return true;throw e;}};
 const ended=r=>!!r&&!r.launch&&!r.process&&!r.operation&&r.desired==='stopped';
 const hashPair=(a,b)=>[...names.map(n=>digest(a[n])),...names.map(n=>digest(b[n]))];
@@ -25,7 +26,7 @@ async function save(home,file,content){await vetPartitionPath(home,file,{file:tr
 
 export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,after}){
   const root=join(paths.run,'workspace-moves');
-  if(await absent(root))return shape(before)===shape(after);
+  if(await absent(root))return ruleShape(before)===ruleShape(after);
   await vetPartitionPath(paths.home,root,{required:true});
   const rows=[];
   for(const id of await readdir(root))if(guid.test(id)){
@@ -33,15 +34,15 @@ export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,
     const r=JSON.parse(await bytes(paths.home,f,256*1024));
     if(r?.id!==id||r.version!==1||r.homeId!==homeId)throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED');
     if(r.activationId!==activationId)continue;
-    if(r.phase!=='committed'||!Number.isSafeInteger(r.finishedRevision)||r.rulesAfter!==shape(r.workspaceRules))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED');
+    if(r.phase!=='committed'||!Number.isSafeInteger(r.finishedRevision)||r.rulesAfter!==ruleShape(r.workspaceRules))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED');
     rows.push(r);
   }
-  let current=shape(before), last=-1;
+  let current=ruleShape(before), last=-1;
   for(const row of rows.sort((a,b)=>a.finishedRevision-b.finishedRevision)){
     if(row.rulesBefore!==current||row.finishedRevision<=last)return false;
     current=row.rulesAfter;last=row.finishedRevision;
   }
-  return current===shape(after);
+  return current===ruleShape(after);
 }
 
 /** One confirmed move, one preserved receipt. Interrupted writes are held
@@ -73,7 +74,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     return {roots,inputs};
   }
   function guard(s,p){
-    if(s.topology?.phase!=='partitioned'||s.homeId!==p.homeId||s.topology.activationId!==p.activationId||shape(s.workspaceRules)!==p.rulesBefore)throw fail('STALE_PLAN','Workspace ownership changed. Review the move again.');
+    if(s.topology?.phase!=='partitioned'||s.homeId!==p.homeId||s.topology.activationId!==p.activationId||ruleShape(s.workspaceRules)!==p.rulesBefore)throw fail('STALE_PLAN','Workspace ownership changed. Review the move again.');
   }
   async function planFor(p,s){
     const {roots,inputs:[source,target]}=await readPair(p.from,p.to,s), cwd=await readSessionCwds?.(p.path,source,target)??{};
@@ -86,14 +87,14 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     committedRules(s){
       const newest=[...receipts.values()].filter(r=>r.phase==='committed'&&r.homeId===s.homeId&&r.activationId===s.topology?.activationId).sort((a,b)=>b.finishedRevision-a.finishedRevision)[0];
       if(!newest)return null;
-      if(newest.rulesAfter!==shape(s.workspaceRules))throw fail('WORKSPACE_MOVE_ROUTING_UNVERIFIED','The current workspace routing does not match the last committed move.');
+      if(newest.rulesAfter!==ruleShape(s.workspaceRules))throw fail('WORKSPACE_MOVE_ROUTING_UNVERIFIED','The current workspace routing does not match the last committed move.');
       return s.workspaceRules;
     },
     async preview({workspaceId,from,to,expectedRevision},actor){
       if(typeof actor!=='string'||!isInstanceProfile(from)||!isInstanceProfile(to)||from===to||typeof workspaceId!=='string'||typeof expectedRevision!=='string')throw fail('BAD_REQUEST','Choose a workspace and a different profile.',400);
       const observed=await catalog(), s=store.snapshot(), item=observed.items.find(x=>x.workspaceId===workspaceId&&x.profile===from);
       if(observed.revision!==expectedRevision||!item)throw fail('STALE_REVISION','Workspace ownership changed. Review it again.');
-      const p={from,to,path:item.path,workspaceId,actor,homeId:s.homeId,activationId:s.topology?.activationId,rulesBefore:shape(s.workspaceRules),until:now()+120_000};
+      const p={from,to,path:item.path,workspaceId,actor,homeId:s.homeId,activationId:s.topology?.activationId,rulesBefore:ruleShape(s.workspaceRules),until:now()+120_000};
       let plan;try{
         guard(s,p);
         if([from,to].some(k=>held(k)||busy(k)))throw fail('ACTION_PENDING','Wait for both profiles to finish their current actions.');
@@ -126,7 +127,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
         const backups=[final.source,final.target], outputs=[final.result.source,final.result.target];
         for(let i=0;i<2;i++)for(const name of names){await save(paths.home,join(slot,`${i}-before-${name}`),backups[i][name]);await save(paths.home,join(slot,`${i}-after-${name}`),outputs[i][name]);}
         for(const key of keys)if(!await verifyOffline(key))throw fail('WORKSPACE_WRITER_UNVERIFIED','A writer appeared during workspace move preparation.');
-        const record={version:1,id,homeId:p.homeId,activationId:p.activationId,from:p.from,to:p.to,path:p.path,phase:'prepared',before:p.before,after:hashPair(...outputs),rulesBefore:p.rulesBefore,rulesAfter:shape(final.result.workspaceRules),workspaceRules:final.result.workspaceRules};
+        const record={version:1,id,homeId:p.homeId,activationId:p.activationId,from:p.from,to:p.to,path:p.path,phase:'prepared',before:p.before,after:hashPair(...outputs),rulesBefore:p.rulesBefore,rulesAfter:ruleShape(final.result.workspaceRules),workspaceRules:final.result.workspaceRules};
         await writeReceipt(record);
         let revision;
         try{

@@ -720,6 +720,7 @@ function paintCutover(){
   const failedPreview=!checkingPreview&&preview?.state==='failed';
   const active=CUTOVER_ACTIVE.includes(phase), waiting=checkingPreview||!!cutover.receipt||!!cutover.unknown, blocked=cutoverItems(data.blockers).length>0;
   const frozen=!online||cutover.sending||waiting;
+  $('cutoverKeep').hidden=caps.keep!==true; $('cutoverKeep').disabled=frozen;
   const denied=cutoverPlanStale(data), held=phase==='held';
   const usablePlan=!checkingPreview&&!failedPreview;
   const choices={
@@ -1773,6 +1774,17 @@ $('portNo').onclick=$('portAskNo').onclick=cancelPort;
 $('dreamPause').onclick=()=>void changeDream('pause');
 $('dreamResume').onclick=()=>void changeDream('resume');
 $('cutoverPreview').onclick=()=>void sendCutover('preview');
+$('cutoverKeep').onclick=async()=>{
+  const data=cutover.data;
+  if(!online||cutover.sending||data?.can?.keep!==true||!data.plan?.id||!confirm('Keep this setup? You will no longer be able to undo the profile switch. Nothing will restart.'))return;
+  cutover.sending=true;paintCutover();
+  try{
+    const answer=await call('cutover/keep',{planId:data.plan.id,confirm:true});
+    if(!answer.ok)cutover.note=refusal(answer.body,'The Hub did not keep this setup.');
+    await readCutover(true);
+  }catch{cutover.note=UNCONFIRMED;}
+  finally{cutover.sending=false;paintCutover();void refresh();}
+};
 $('cutoverRecheck').onclick=()=>void readCutover(true);
 $('cutoverRepairGo').onclick=()=>void startRepairAssistant();
 setInterval(()=>{if(repairUi.tab&&!repairUi.tab.closed)void readCutover(true);},2500);

@@ -1,3 +1,4 @@
+import {isV2,validateState} from './state.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {knownDreamingManageError,normalizeDreamingManage,projectDreamingManage,writesDreaming} from './dreaming-manage.mjs';
 import {createReadStream} from 'node:fs';
@@ -54,7 +55,7 @@ async function proveProfileState(paths,approved){
   if(!state&&approved.profileStateId===null)return;
   if(state?.phase!=='activated'||state.version!==1||state.approval?.id!==approved.profileStateId||state.approval?.sourceProfile!=='web'||state.approval?.targetProfile!==approved.ownership.defaultProfile)throw error('PARTITION_RECOVERY_REQUIRED','Profile state transfer is missing or not committed for this activation');
 }
-async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false,verifyArtifact=true}={}){
+async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false,verifyArtifact=true,registered=null}={}){
   if(armSchedules)await proveProfileState(paths,approved);
   const {home}=paths,{memory,ownership}=approved;
   if(!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Invalid Resident commissioning intent');
@@ -67,7 +68,9 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
   // Escape is a sibling of the frozen source and receives no override.
   await vetPartitionPath(home,paths.legacy);
   const profiles=[];
-  for(const name of [...ownership.workProfiles,WORKER]){
+  const activeWork=registered?ownership.workProfiles.filter(name=>Object.hasOwn(registered.instances,name)):ownership.workProfiles;
+  if(!activeWork.includes(ownership.defaultProfile))throw Error('Registered work profiles lost the approved default root');
+  for(const name of [...activeWork,WORKER]){
     if(name!==WORKER&&(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)||['web','bbff-hub'].includes(name)))throw Error('Unsafe partition profile name');
     const worker=name===WORKER,role=worker?'dreaming':'interactive',profileDir=join(home,'profiles',name),storageRoot=join(profileDir,'storages');
     await vetPartitionPath(home,storageRoot,{required:true});
@@ -84,12 +87,12 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
     if(digest(rolePatch)!==memory.patchSha256?.[role])throw Error('Pinned Memory role overlay mismatch');
     profiles.push({...binding,rolePatch:rolePatch.toString('utf8')});
   }
-  if(profiles.length!==Object.keys(approved.destinations??{}).length||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
+  if(profiles.length!==(registered?activeWork.length+1:Object.keys(approved.destinations??{}).length)||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
   return {profiles,escape:{name:'web',role:'escape',storageRoot:paths.legacy},scheduleOwner:WORKER,armSchedules,
     residentSessionId:ownership.residentSessionId,residentTaskId:ownership.residentTaskId,residentPreviousStatus:approved.residentPreviousStatus,
     // Keep `approval` as the existing ID; runtime consumers can use this
     // bounded projection of the verified cutover's ownership input.
-    routingOwnership:{workProfiles:ownership.workProfiles,defaultProfile:ownership.defaultProfile,workspaceRules:ownership.workspaceRules,dreamingCwd:ownership.dreamingCwd},
+    routingOwnership:{workProfiles:activeWork,defaultProfile:ownership.defaultProfile,workspaceRules:ownership.workspaceRules.filter(r=>activeWork.includes(r.profile)),dreamingCwd:ownership.dreamingCwd},
     activationDigest,activationId:approved.id,approval:approved.id};
 }
 async function verifyEscape({paths,approved},{initial=false}={}){
@@ -170,7 +173,10 @@ export async function openPartitionV2({home,activationId,recovery=false}){
   const receipt=await loadPartitionRecord(paths,join(paths.home,'memory','.dreaming','worker-commissioning.json'));
   const commissioningRecovery=receipt?.id===activationId&&(receipt.phase!=='armed'||receipt.version!==1||receipt.taskId!==opened.approved.ownership.residentTaskId);
   if(commissioningRecovery&&!recovery)throw error('PARTITION_RECOVERY_REQUIRED','An interrupted Resident commissioning requires explicit recovery');
-  return {...await inspectPinned(opened,{armSchedules:true,verifyArtifact:false}),commissioningRecovery:!!commissioningRecovery};
+  const state=await loadPartitionRecord(paths,join(paths.home,'hub','state.json'));
+  const registered=state?.topology?.kept===true?validateState(state):null;
+  if(registered&&(!isV2(registered)||registered.topology.activationId!==activationId||registered.escapeProfile!=='web'||registered.defaultWorkProfile!==opened.approved.ownership.defaultProfile))throw error('PARTITION_RECOVERY_REQUIRED','Kept setup does not match the approved partition identity');
+  return {...await inspectPinned(opened,{armSchedules:true,verifyArtifact:false,registered}),commissioningRecovery:!!commissioningRecovery};
 }
 export const memoryRoleFailure=message=>Object.assign(error('MEMORY_ROLE_INCOMPATIBLE',message),{status:409});
 /** Read the declaration, not an installed JavaScript module. Native --dump-config

@@ -256,7 +256,7 @@ export async function managedCommand(command,options={},deps={}){
     }
     const selected=view?.instances?.find(x=>x.profile===saved.config.profile);
     if(view&&!selected)throw Error('Managed profile does not match running Hub');
-    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(cutover?{cutover}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
+    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(cutover?{cutover}:{}),...(view?.workspaceMoveRecovery?.length?{workspaceMoveRecovery:view.workspaceMoveRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);

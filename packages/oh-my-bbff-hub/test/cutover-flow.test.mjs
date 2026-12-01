@@ -150,3 +150,19 @@ test('owner config needs distinct valid addresses, pins and known working profil
   assert.throws(()=>validateCutoverInput({...raw,memory:{...raw.memory,sha256:'unknown'}},home,3079),/Invalid/);
   assert.throws(()=>validateCutoverInput({...raw,instances:{scope:{}}},home,3079),/Unknown/);
 });
+
+
+test('Keep setup is a local-owner action that expires earlier Undo plans without a stop',async()=>{
+  const home=await makeHome(), exact={direction:'apply',activationId:'fixture'}, id=fingerprint(exact), plan={direction:'apply',id};
+  await cutoverJournal(home).save({phase:'applied',direction:'apply',accepted:'yes',mutated:true,plan,exact,operation:{id:'apply',state:'succeeded'},progress:[]});
+  let kept=false, calls=0;
+  const options={home,config:{},topology:()=>kept?'kept':'partitioned',inspect:async()=>({blockers:[],stop:[]}),draft:async()=>({}),
+    quiesce:()=>assert.fail('Keep does not stop an instance'),keepSetup:async r=>{assert.equal(r.plan.id,id);kept=true;calls++;}};
+  const c=await createCutover(options);assert.equal((await callApi(c))[1].can.keep,true);
+  const keep=(browserOwner,planId=id)=>c.call({method:'POST',path:'/api/v1/cutover/keep',session:'owner',browserOwner,body:async()=>({planId,confirm:true})});
+  assert.equal((await keep(false))[0],403);assert.equal((await keep(true,'stale'))[0],409);
+  assert.deepEqual(await keep(true),[200,{kept:true}]);assert.equal(calls,1);
+  const reopened=await createCutover(options);const [,v]=await callApi(reopened);assert.equal(v.available,false);assert.equal(v.can.keep,undefined);
+  assert.notEqual((await callApi(reopened,'preview',{direction:'rollback'}))[0],202);
+  assert.equal((await keep(true))[0],409);assert.equal(calls,1);
+});

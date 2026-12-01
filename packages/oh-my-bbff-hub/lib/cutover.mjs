@@ -48,7 +48,7 @@ export function ownedDescendants({parents=[],ownerId,sessionId},owned){
 }
 const phases=['preparing','ready','applying','rolling-back','applied','rolled-back','held','failed'];
 const fences=new Set(['preparing','ready','applying','rolling-back','held','failed']);
-export const cutoverTopology=s=>isV2(s)?s.topology.phase:'legacy';
+export const cutoverTopology=s=>isV2(s)?s.topology.kept?'kept':s.topology.phase:'legacy';
 export const cutoverFrozen=r=>fences.has(r?.phase);
 const offWork=r=>['applying','rolling-back'].includes(r?.phase)||r?.phase==='held'&&!!r.accepted;
 
@@ -94,7 +94,7 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,keepSetup,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, queued=null, busy=false, cached=null, sampling=null, armingRepair=false;
   const save=async next=>{await j.save(next);current=next;};
@@ -122,6 +122,7 @@ export async function createCutover({home,topology,config,inspect,observeInspect
   };
   function view(observed){
     let phase=cutoverFrozen(current)||!preview?current?.phase??'idle':'preview';const t=topology();
+    if(t==='kept')return {available:false,phase:'kept',topology:t,can:{}};
     const live=observed??(available()&&typeof inspect==='function'&&!busy?observe():{blockers:[]});
     const replan=current?.phase==='rolled-back', undoObserved=!replan||live.undoId===current.plan.id;
     const undoError=replan&&undoObserved&&live.undoError;
@@ -134,7 +135,7 @@ export async function createCutover({home,topology,config,inspect,observeInspect
     const repairView=phase==='held'?{needed:true,manualUrl:'/api/v1/cutover/manual',status:armingRepair?'STARTING':undoError?'FAILED':'STOPPED',error:repairBlock?`${undoError} Stop ${repairBlock}, then try again.`:undoError||null,...(undoError?{canStart:!repairBlock}:repair?.view())}:null;
     if(queued?.kind==='prepare'&&queued.state==='pending'&&!cutoverFrozen(current))phase='preparing';
     return {available:available(),phase,topology:t,summary,plan,blockers:publicBlockers(live),checking:!!sampling||queued?.kind==='preview'&&queued.state==='pending',progress:current?.progress??progress('quiesce','pending',plan?.direction),operation:queued??current?.operation??null,repair:repairView,
-      can:{preview:readyToAct&&available()&&!!direction()&&!frozen()&&undoObserved&&!undoError,prepare:readyToAct&&!!preview&&!frozen()&&!live.blockers.length&&undoObserved&&!undoError,
+      can:{keep:!!keepSetup&&current?.phase==='applied'&&!!current.accepted&&direction()==='rollback'&&!frozen(),preview:readyToAct&&available()&&!!direction()&&!frozen()&&undoObserved&&!undoError,prepare:readyToAct&&!!preview&&!frozen()&&!live.blockers.length&&undoObserved&&!undoError,
         apply:confirm&&current.direction==='apply',rollback:confirm&&current.direction==='rollback',cancel:readyToAct&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
   }
   const validateConfirm=x=>keys(x,['planId','confirm'])&&typeof x.planId==='string'&&HEX.test(x.planId)&&x.confirm===true;
@@ -153,7 +154,7 @@ export async function createCutover({home,topology,config,inspect,observeInspect
     await save({...next,phase:'failed',progress:progress('preview','failed',next.direction,!!next.plan.recovery),operation:{...next.operation,state:'failed',error:{code:e.code??'CUTOVER_PREPARE_FAILED',message:e.message}}});
   };
   let checkingTarget;
-  async function call({method,path,session,body}){
+  async function call({method,path,session,body,browserOwner=false}){
     if(method==='GET'&&path==='/api/v1/cutover')return [200,await view()];
     if(method==='GET'&&path==='/api/v1/cutover/checks'&&checks){
       checkingTarget??=Promise.resolve().then(checks).finally(()=>{checkingTarget=null;});
@@ -161,6 +162,18 @@ export async function createCutover({home,topology,config,inspect,observeInspect
     }
     if(method!=='POST'||!available())return [404,{code:'NOT_FOUND'}];
     const route=path.slice('/api/v1/cutover/'.length), input=await body();
+    if(route==='keep'){
+      if(!browserOwner)return [403,{code:'LOCAL_ONLY'}];
+      if(!keys(input,['confirm','planId'])||input.confirm!==true||typeof input.planId!=='string')return [400,{code:'BAD_REQUEST'}];
+      return await j.exclusive(async()=>{
+        current=await j.read();
+        if(!keepSetup||busy||frozen()||direction()!=='rollback'||current?.phase!=='applied'||!current.accepted||current.plan.id!==input.planId)return [409,{code:'CUTOVER_PHASE'}];
+        busy=true;
+        try{await keepSetup(current);preview=null;cached=null;return [200,{kept:true}];}
+        catch(e){if(e.status)return [e.status,{code:e.code,message:e.message}];throw e;}
+        finally{busy=false;}
+      });
+    }
     if(route.startsWith('repair/')){
       if(route==='repair/start'&&current?.phase==='rolled-back'&&terminalUndo){
         if(!keys(input,['confirm'])||input.confirm!==true)return [400,{code:'BAD_REQUEST'}];
