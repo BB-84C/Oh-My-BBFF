@@ -1,6 +1,7 @@
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
-import {lstat,readFile} from 'node:fs/promises';
+import {lstat,open,readFile,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
+import {get as httpGet} from 'node:http';
 import {parseDocument} from 'yaml';
 
 const decode=s=>{
@@ -25,12 +26,40 @@ export async function nativeSigningKey(home){
   }catch{throw keyError();}
 }
 
-const retry={state:'retry'}, contradicted={state:'contradiction'};
-export async function nativeHandshake({port,token,secret,request=fetch,now=Date.now,timeoutMs=2500,clockSlopMs=250}){
-  if(!Number.isInteger(port)||port<1||port>65535||decode(token)?.length!==32||!Buffer.isBuffer(secret)||secret.length!==32)return retry;
-  const authority=`127.0.0.1:${port}`, started=now();let r;
+export function parseLaunchToken(text,port){
+  for(const m of text.matchAll(/(?:^|\n)\s*dsh web:\s*(http:\/\/\S*)/g)){
+    let u;try{u=new URL(m[1]);}catch{continue;}
+    const token=u.searchParams.get('token');
+    if(u.host===`127.0.0.1:${port}`&&u.pathname==='/'&&/^[\w-]{20,128}$/.test(token??''))return token;
+  }
+  return null;
+}
+export async function privateLaunchToken(path,port){
+  const s=await lstat(path);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||await realpath(path)!==path)return null;
+  const fd=await open(path,'r');
   try{
-    r=await request(`http://${authority}/?token=${token}`,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
+    const cur=await fd.stat();if(cur.dev!==s.dev||cur.ino!==s.ino||cur.nlink!==1||!cur.isFile())return null;
+    const bytes=Buffer.alloc(65536), {bytesRead}=await fd.read(bytes,0,bytes.length,0);
+    return parseLaunchToken(bytes.toString('utf8',0,bytesRead),port);
+  }finally{await fd.close();}
+}
+
+const retry={state:'retry'}, contradicted={state:'contradiction'};
+function authorityGet(url,{headers,signal}){
+  return new Promise((resolve,reject)=>{
+    // Fetch normalizes Host to the loopback URL. DSH signs the browser's
+    // exact authority, so forward it explicitly using the HTTP client.
+    httpGet(url,{headers,signal},res=>{
+      res.on('error',()=>{});res.resume();
+      resolve({status:res.statusCode,headers:{get:name=>res.headers[name],getSetCookie:()=>res.headers['set-cookie']??[]}});
+    }).once('error',reject);
+  });
+}
+export async function nativeHandshake({port,token,secret,authority=`127.0.0.1:${port}`,request=authority===`127.0.0.1:${port}`?fetch:authorityGet,now=Date.now,timeoutMs=2500,clockSlopMs=250}){
+  if(!Number.isInteger(port)||port<1||port>65535||decode(token)?.length!==32||!Buffer.isBuffer(secret)||secret.length!==32||!/^[a-z0-9.-]+(?::\d{1,5})?$/.test(authority))return retry;
+  const started=now();let r;
+  try{
+    r=await request(`http://127.0.0.1:${port}/?token=${token}`,{method:'GET',redirect:'manual',...(authority===`127.0.0.1:${port}`?{}:{headers:{Host:authority}}),signal:AbortSignal.timeout(timeoutMs)});
     await r.body?.cancel();
   }catch{return retry;}
   if(r.status===401)return contradicted;
@@ -46,5 +75,5 @@ export async function nativeHandshake({port,token,secret,request=fetch,now=Date.
   if(p?.version!==1||p.authority!==authority||!Number.isSafeInteger(p.issuedAt)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=p.issuedAt)return contradicted;
   const observed=now();
   if(p.issuedAt<started-clockSlopMs||p.issuedAt>observed+clockSlopMs||p.expiresAt<=observed)return {state:'retry',reason:'freshness'};
-  return {state:'verified',cookie};
+  return {state:'verified',cookie,setCookie:headers[0]};
 }

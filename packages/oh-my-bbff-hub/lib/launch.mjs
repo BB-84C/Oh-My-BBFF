@@ -11,20 +11,13 @@ import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { sameIdentity } from './windows.mjs';
 import {generationHandles} from './generation-handle.mjs';
 import {portIsFree} from './service.mjs';
-import {nativeHandshake,nativeSigningKey} from './native-handshake.mjs';
+import {nativeHandshake,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from './native-stop.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
 export const redactLog=text=>text.replace(/([?&]token=)[^&\s"']+/gi,'$1[redacted]').replace(/(\b(?:authorization\s*:\s*bearer|api[_ -]?key|auth[_ -]?token)\s*[:=]?\s+)[^\s"']+/gi,'$1[redacted]');
-export function parseLaunchToken(text,port){
-  for(const m of text.matchAll(/(?:^|\n)\s*dsh web:\s*(http:\/\/\S*)/g)){
-    let u;try{u=new URL(m[1]);}catch{continue;}
-    const token=u.searchParams.get('token');
-    if(u.host===`127.0.0.1:${port}`&&u.pathname==='/'&&/^[\w-]{20,128}$/.test(token??''))return token;
-  }
-  return null;
-}
+export {parseLaunchToken};
 export function buildArgv({shim,entry,overlay,overlayFiles=[],port,heapMiB,authorities=[],profile='web'}){
   if(!Number.isInteger(port)||port<1||port>65535||BACKEND_RESERVED_PORTS.includes(port))throw Error('Invalid DSH backend port');
   if(heapMiB!==undefined&&(!Number.isInteger(heapMiB)||heapMiB<128))throw Error('Invalid DSH heap limit');

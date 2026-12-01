@@ -88,9 +88,9 @@ export function makePairHandler(devices,{returnProfile}={}){
   }
   return pair;
 }
-export function createGate({endpoint,devices,target,exchange,onError=()=>{},onConnectError=()=>{}}){
+export function createGate({endpoint,devices,target,exchange,pairing=true,onError=()=>{},onConnectError=()=>{}}){
   const tickets=new Map(), exchanged=new Map(), sockets=new Set(), tracked=new Map(), revoked=new Set();
-  const pair=makePairHandler(devices);
+  const pair=pairing?makePairHandler(devices):null;
   const release=devices.onRevoke(id=>{revoked.add(id);for(const s of tracked.get(id)??[])s.destroy();tracked.delete(id);});
   function track(req,device,generation){
     if(req.socket.destroyed||revoked.has(device.id))return false;
@@ -112,7 +112,7 @@ export function createGate({endpoint,devices,target,exchange,onError=()=>{},onCo
   }
   const server=http.createServer({requestTimeout:30000,headersTimeout:10000,maxHeaderSize:16384},(req,res)=>void (async()=>{
     const route=endpoint(req), u=pathOf(req);if(!u)return send(res,400,'Invalid request target.');
-    if(!allowed(req,route))return send(res,403,'Invalid Host or Origin.');
+    if(!allowed(req,route)||!pairing&&!route.entryUrl)return send(res,403,'Invalid Host or Origin.');
     if(!route.entryUrl&&u.pathname===pairPath)return pair(req,res,route,u);
     if(!route.entryUrl&&u.pathname===pairStylePath&&req.method==='GET')return sendPairStyle(res);
     const device=await authorized(req,route);
