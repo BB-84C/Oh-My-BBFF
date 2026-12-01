@@ -2,6 +2,18 @@ import {legacyTicks} from './native-handle.mjs';
 import {isHubProfile} from './hub-paths.js';
 const argv=line=>[...(line??'').matchAll(/"([^"\r\n]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
 const directBin=p=>typeof p==='string'&&/[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(p);
+const nodeValueFlags=new Set(['-r','--require','--import','--loader','--experimental-loader','-C','--conditions','--inspect-port','--max-old-space-size','--max_old_space_size','--max-semi-space-size','--max_semi_space_size','--env-file','--env-file-if-exists','--icu-data-dir','--openssl-config','--title','--diagnostic-dir']);
+export function nodeScript(commandLine){
+  const args=argv(commandLine);
+  for(let i=1;i<args.length;i++){
+    const a=args[i];
+    if(a==='--')return {args,entry:i+1};
+    if(/^-[ep]|^--(?:eval|print)(?:=|$)/.test(a))break;
+    if(nodeValueFlags.has(a)){i++;continue;}
+    if(!a.startsWith('-'))return {args,entry:i};
+  }
+  return {args,entry:-1};
+}
 
 // Only flags that cannot load code or redirect Node's entry are transparent.
 export function inertNodeFlags(flags){
@@ -24,9 +36,9 @@ export function commandInvocation(argv){
 }
 
 export function servingDsh(row){
-  const args=argv(row.commandLine), portable=/[\\/]dsh\.exe$/i.test(row.executable??'');
-  const entry=portable?0:args.findIndex(directBin);
-  if(entry<0)return false;
+  const portable=/[\\/]dsh\.exe$/i.test(row.executable??''), {args,entry:script}=nodeScript(row.commandLine);
+  const entry=portable?0:script;
+  if(!portable&&!directBin(args[entry]))return false;
   const cli=args.slice(entry+1);
   if((portable||inertNodeFlags(args.slice(1,entry)))&&commandInvocation(cli))return false;
   // Web is the default: `dsh re`, `dsh --profile re`, and no args

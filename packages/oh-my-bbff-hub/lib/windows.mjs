@@ -1,6 +1,7 @@
 import {lstat} from 'node:fs/promises';
 import {makeHandleAdapter,waitProcessExit} from './native-handle.mjs';
 import {nativeInventory} from './native-inventory.mjs';
+import {excludeVerifiedDoor} from './door-writer-exemption.mjs';
 const fields=['pid','creationKey','executable','commandLine','sessionId','ownerId'];
 export const sameIdentity=(a,b)=>!!a&&!!b&&fields.every(k=>a[k]===b[k]);
 export function windowsAdapter(platform=process.platform){
@@ -15,7 +16,7 @@ export function windowsAdapter(platform=process.platform){
   return {
     get supported(){return platform==='win32';},handles,
     async inspect(pid){return inspect(pid);},
-    async inventory(reason){return handles?nativeInventory(handles,reason):unsupported();},
+    async inventory(reason){return handles?excludeVerifiedDoor(nativeInventory(handles,reason),handles):unsupported();},
     terminate,terminateHub:terminate,
     async privateDirectory(path){if(!handles)return;const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub directory');
       const id=inspect(process.pid);if(!id)throw Error('Cannot secure the Hub workspace');handles.secureDirectory(path,id.ownerId);},

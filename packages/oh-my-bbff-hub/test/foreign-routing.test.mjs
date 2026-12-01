@@ -12,7 +12,7 @@ const home=resolve('fixture-only'), work=join(home,'work'), child=join(work,'nes
 const ownership={workProfiles:['beta','alpha'],defaultProfile:'alpha',workspaceRules:[{path:work,profile:'alpha'},{path:child,profile:'beta'}],dreamingCwd:privatePath,residentSessionId:'fixture',residentTaskId:'fixture',sessionCwds:{}};
 const interactive={name:'alpha',role:'interactive',armSchedules:true,rolePatch:'- id: oh-my-bbff-memory\n  disabled: true'};
 
-test('verified work overlay patches one installed Widgets row and preserves other config',()=>{
+test('verified work overlay replaces config on exactly one existing Widgets row',()=>{
   const policy=routingForVerifiedWork(interactive,ownership);assert.ok(policy,'verified Work needs a policy');
   const rows=parse(overlayFor(interactive,{armSchedules:true,foreignSessionRouting:policy}).replace(/!!js [^\n]+/g,'fixture'));
   assert.deepEqual(rows.filter(r=>r.id==='oh-my-bbff-widgets'),[{id:'oh-my-bbff-widgets',config:{foreignSessionRouting:policy}}]);

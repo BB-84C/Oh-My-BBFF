@@ -204,6 +204,9 @@ export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionR
   if(p.name===WORKER)for(const id of disabledRows)if(id!=='session-controller')blocks.push(`- id: ${id}\n  disabled: true`);
   if(foreignSessionRouting){
     if(p.role!=='interactive'||!armSchedules||!foreignSessionRouting.workProfiles.includes(p.name))throw Error('Foreign-session routing requires a verified work profile');
+    // Native DSH replaces a row's config, it does not merge nested keys.
+    // If Widgets gains other config keys, preserve them explicitly before
+    // extending this overlay. Never inject an additional Widgets row.
     blocks.push(`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(foreignSessionRouting)}`);
   }
   return blocks.join('\n')+'\n';

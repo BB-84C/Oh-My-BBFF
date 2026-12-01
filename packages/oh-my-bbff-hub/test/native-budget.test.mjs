@@ -75,6 +75,10 @@ test('native writer scan does not treat command-composition or dump invocations 
   assert.equal(servingDsh(dsh('bbff-hub setup --profile web')),false);
   assert.equal(servingDsh(dsh('--profile bbff-hub --patch alternate.yml')),true);
   assert.equal(servingDsh(row('node misc.mjs --port 55322')),false);
+  // The independent door and Hub hand the DSH path to their own launchers.
+  assert.equal(servingDsh(row(`node bbff-door.mjs serve --port 12000 --dsh-entry ${entry} --managed-config fixture.json`)),false);
+  assert.equal(servingDsh(row(`node oh-my-bbff-hub.mjs serve --dsh-entry ${entry}`)),false);
+  assert.equal(servingDsh(row(`node --require "fixture shim.cjs" --max-old-space-size 4096 ${entry} --profile re --port 55322`)),true);
 });
 
 test('Serve route and pairing authorities do not depend on CLI or stale diagnostics',async()=>{
