@@ -2,7 +2,7 @@ import {once} from 'node:events';
 import {createServer as reserveSocket} from 'node:net';
 import {readDoorRegistration} from './door-control.mjs';
 import {doorLink} from './door-link.mjs';
-import {routingForVerifiedWork} from './foreign-routing.mjs';
+import {optionalLaunchRouting} from './foreign-routing.mjs';
 import {containsPath} from './workspace-routing.js';
 import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
@@ -119,7 +119,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
     catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
     const p=partition.verifyMemoryRole(partitionRow(key),installed);
-    const foreignSessionRouting=installed.widgetsRouting===true?routingForVerifiedWork(p,proof?.approval.ownership):null;
+    const foreignSessionRouting=optionalLaunchRouting(p,proof,{widgetsAvailable:installed.widgetsRouting===true,onWarning:onError});
     const overlayOptions={armSchedules:true,foreignSessionRouting};
     return {...binding,overlay:partition.overlayFor(p,overlayOptions),assertComposition:stdout=>{
       try{partition.assertComposition(stdout,p,overlayOptions);}

@@ -7,7 +7,7 @@ import {overlayFor} from '../lib/partition-launch.mjs';
 const mod=await import('../lib/foreign-routing.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/foreign-routing.mjs',import.meta.url).href)return {routingForVerifiedWork:()=>null};throw e;
 });
-const {routingForVerifiedWork,assertForeignRouting,widgetsSupportsRouting}=mod;
+const {routingForVerifiedWork,optionalLaunchRouting,assertForeignRouting,widgetsSupportsRouting}=mod;
 const home=resolve('fixture-only'), work=join(home,'work'), child=join(work,'nested'), privatePath=join(home,'dreaming');
 const ownership={workProfiles:['beta','alpha'],defaultProfile:'alpha',workspaceRules:[{path:work,profile:'alpha'},{path:child,profile:'beta'}],dreamingCwd:privatePath,residentSessionId:'fixture',residentTaskId:'fixture',sessionCwds:{}};
 const interactive={name:'alpha',role:'interactive',armSchedules:true,rolePatch:'- id: oh-my-bbff-memory\n  disabled: true'};
@@ -34,6 +34,19 @@ test('revision keys only effective paths, owners, default and private boundary',
   assert.equal(routingForVerifiedWork({...interactive,name:'untabled'},ownership),null);
   assert.equal(routingForVerifiedWork(interactive,{...ownership,workProfiles:['alpha'],workspaceRules:[]}),null);
 });
+test('an old string approval ID or bad policy cannot fail a work launch',()=>{
+  const warnings=[], proof={approval:'a'.repeat(64),profiles:[interactive]}, options={widgetsAvailable:true,onWarning:e=>warnings.push(e.message)};
+  for(const invalid of [proof,{...proof,routingOwnership:{...ownership,workspaceRules:[{path:'relative',profile:'alpha'}]}}]){
+    const p=optionalLaunchRouting(interactive,invalid,options);assert.equal(p,null);
+    assert.doesNotMatch(overlayFor(interactive,{armSchedules:true,foreignSessionRouting:p}),/foreignSessionRouting/);
+  }
+  assert.equal(warnings.length,2);assert.ok(warnings.every(x=>/omitted/i.test(x)));
+  const valid=optionalLaunchRouting(interactive,{...proof,routingOwnership:ownership},options);
+  assert.deepEqual(valid,routingForVerifiedWork(interactive,ownership));
+  assert.doesNotMatch(overlayFor(interactive,{armSchedules:true,foreignSessionRouting:optionalLaunchRouting(interactive,proof,{})}),/foreignSessionRouting/);
+  assert.equal(warnings.length,2);
+});
+
 test('native readback rejects a changed policy or row identity',()=>{
   const p=routingForVerifiedWork(interactive,ownership);assert.ok(p);
   const readback=(name,value)=>`- id: oh-my-bbff-widgets\n  name: ${name}\n  config:\n    hostFixture: unchanged\n    foreignSessionRouting: ${JSON.stringify(value)}\n`;

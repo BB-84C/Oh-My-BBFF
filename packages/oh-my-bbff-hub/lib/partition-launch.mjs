@@ -86,6 +86,9 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
   if(profiles.length!==Object.keys(approved.destinations??{}).length||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
   return {profiles,escape:{name:'web',role:'escape',storageRoot:paths.legacy},scheduleOwner:WORKER,armSchedules,
     residentSessionId:ownership.residentSessionId,residentTaskId:ownership.residentTaskId,residentPreviousStatus:approved.residentPreviousStatus,
+    // Keep `approval` as the existing ID; runtime consumers can use this
+    // bounded projection of the verified cutover's ownership input.
+    routingOwnership:{workProfiles:ownership.workProfiles,defaultProfile:ownership.defaultProfile,workspaceRules:ownership.workspaceRules,dreamingCwd:ownership.dreamingCwd},
     activationDigest,activationId:approved.id,approval:approved.id};
 }
 async function verifyEscape({paths,approved},{initial=false}={}){

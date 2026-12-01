@@ -24,6 +24,18 @@ export function routingForVerifiedWork(profile,ownership){
   return {schemaVersion:1,revision:createHash('sha256').update(JSON.stringify(inputs)).digest('hex'),...inputs};
 }
 
+export function optionalLaunchRouting(profile,proof,{widgetsAvailable=false,onWarning=()=>{}}={}){
+  if(!widgetsAvailable||profile?.role!=='interactive'||!Array.isArray(proof?.profiles)||!proof.profiles.some(p=>p?.name===profile.name&&p.role==='interactive'))return null;
+  try{
+    const ownership=proof.routingOwnership;
+    if(!Array.isArray(ownership?.workProfiles)||!ownership.workProfiles.includes(profile.name))throw Error('Missing verified routing projection');
+    return routingForVerifiedWork(profile,ownership);
+  }catch{
+    try{onWarning(Error('Foreign-session routing was omitted: the verified launch policy is unavailable.'));}catch{/* Optional feature cannot block lifecycle. */}
+    return null;
+  }
+}
+
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 export function assertForeignRouting(text,policy){
   // Parse only the Widgets row from a bounded native composition. Its config

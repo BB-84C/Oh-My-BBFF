@@ -62,6 +62,8 @@ test('runtime opens sealed roots without the old archive or a stopped peer packa
   await rename(join(f.home,'profiles','left','node_modules','oh-my-bbff-memory'),join(f.home,'profiles','left','retained-memory'));
   const proof=await api.openPartitionV2(f);
   assert.equal(proof.activationId,f.activationId);assert.equal(proof.profiles.at(-1).commissioningId,f.activationId);
+  assert.equal(proof.approval,f.activationId,'legacy approval ID stays a string');
+  assert.deepEqual(proof.routingOwnership,{workProfiles:['base','left','right'],defaultProfile:'base',workspaceRules:[],dreamingCwd:process.platform==='win32'?join(f.home,'dreaming').toLowerCase():join(f.home,'dreaming')});
   assert.deepEqual(await readFile(f.paths.journal),receipt);assert.deepEqual(await readFile(f.paths.arming),sealed);
 });
 test('canonical roots, archive pin and initial native schedule bytes are enforced',async()=>{
