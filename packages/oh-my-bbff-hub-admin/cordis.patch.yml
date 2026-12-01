@@ -4,6 +4,7 @@
       name: '@deepseek-ai/dsh-mcp-client'
       inject:
         - tools
+        - credentials
       config:
         transport: streamable-http
         serverName: hub-admin
