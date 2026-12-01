@@ -482,6 +482,45 @@ if (process.argv[2] === 'writer') {
       assert.equal((await command('retry-apply',{expectedRevision:saveOnly.data.result.revision,confirm:true})).data.code,'commissioning-required')
     } finally { await dispose() }
   })
+  test('rotation publish write failure disposes the uncommitted agent before restoring the retained Resident', async t => {
+    const { createDreamingKernel }=await import('../lib/dreaming/kernel.js'), { createDreamingResident, RESIDENT_PRESET }=await import('../lib/dreaming/resident.js')
+    const paths=dreamingPaths({home:fixture(t)}), route={provider:'fixture-owner',model:'saved-model',reasoningEffort:'high'}, original='fixture-retained', taskId='fixture-native-task'
+    const getSettings=()=>({dreamEnabled:true,dreamAutoWake:false,rotationEnabled:false,residentModelMode:'fixed',residentProvider:route.provider,residentModel:route.model,residentReasoningEffort:route.reasoningEffort})
+    const kernel=createDreamingKernel({paths,getSettings}), successfulWrite=kernel.write
+    kernel.write({...kernel.readState().state,residentSessionId:original,scheduleTaskId:taskId})
+    let refusal=false, disposedCreated=0, selections=0, armed=true, resumed=[]
+    kernel.write=state=>{
+      if(refusal && state.rotation?.phase==='created') {refusal=false;throw Object.assign(new Error('injected publication failure'),{code:'EPERM'})}
+      return successfulWrite(state)
+    }
+    const agents=new Map(), scopes=new Map()
+    function agent(id){
+      const definitions=new Map(), tools={restrict:()=>()=>{},guard:()=>()=>{},register(x){definitions.set(x.name,x);return()=>definitions.delete(x.name)},get:x=>definitions.get(x)}, systemPrompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
+      const a={id,session:{id},status:'idle',model:{current:()=>route,select(value){assert.deepEqual(value,route);selections++}},ctx:{get:key=>({tools,systemPrompt})[key],on:()=>()=>{},effect:()=>()=>{},reflect:{trace:x=>x}}}
+      agents.set(id,a);return a
+    }
+    agent(original)
+    const native={id:taskId,status:'paused',title:'BBFF Dreaming Resident 🌙',target:{kind:'session',sessionId:original}}
+    const services={schedule:{view:async()=>native,create(){assert.fail('restore never creates a schedule')},edit(){assert.fail('restore never edits the schedule')},run(){assert.fail('restore never wakes the Resident')}},agentPresets:{register(){return()=>{}},mount(){},presetForSession(){return RESIDENT_PRESET}},agents:{get:id=>agents.get(id),list:()=>[...agents.values()],async create({sessionId,setup}){const a=agent(sessionId);await setup(a.ctx,a);return {agent:a,async dispose(){disposedCreated++;agents.delete(sessionId)}}},async resume({resumeSessionId,setup}){resumed.push(resumeSessionId);const a=agent(resumeSessionId);await setup(a.ctx,a);return {agent:a,async dispose(){agents.delete(resumeSessionId)}}}}}
+    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){scopes.set(key,fn);return()=>scopes.delete(key)}}
+    const runtime=()=>createDreamingResident({ctx,kernel,getSettings,worker:true,isArmed:()=>armed})
+    let resident=runtime()
+    try {
+      await resident.start();refusal=true
+      await assert.rejects(resident.rotate({trigger:'manual'}),{code:'EPERM'})
+      assert.equal(disposedCreated,1,'release the newly created handle before recovering')
+      assert.deepEqual([...agents.keys()],[original]);assert.deepEqual(resumed,[])
+      const restored=kernel.readState().state
+      assert.equal(restored.residentSessionId,original);assert.equal(restored.rotation.phase,'restored');assert.equal(native.target.sessionId,original)
+      await resident.dispose();armed=false
+      kernel.write({...restored,residentSessionId:null,previousResidentSessionIds:[original],rotation:{phase:'requested',from:original,to:null,at:Date.now(),carriedRoute:route}})
+      const selectionsBefore=selections
+      resident=runtime();await resident.start()
+      assert.equal(kernel.readState().state.residentSessionId,original,'unarmed worker repairs identity from the verified existing task')
+      assert.equal(kernel.readState().state.rotation.phase,'restored');assert.equal(selections,selectionsBefore);assert.deepEqual(resumed,[])
+      await assert.rejects(scopes.get('schedule/resolve-agent')(original,()=>assert.fail('native fallback')),/commissioning-required/)
+    } finally { await resident.dispose() }
+  })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {
     const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'

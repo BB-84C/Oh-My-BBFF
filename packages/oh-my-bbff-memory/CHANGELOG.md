@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.14 — recover safely from a rotation storage failure
+
+- If the replacement Agent is created but its identity cannot be saved, release that uncommitted Agent before restoring the retained Resident. A worker can repair the retained identity while uncommissioned without opening a session or editing the schedule.
+
 ## 1.0.13 — owner management for the private Dreaming worker
 
 - Hub can read and save Dreaming model selection, cadence and rotation settings on behalf of the local owner. The worker validates model selections and distinguishes saved settings from the native selection and task actually applied. A running review keeps its model. An uncommissioned worker can save settings but does not apply them.

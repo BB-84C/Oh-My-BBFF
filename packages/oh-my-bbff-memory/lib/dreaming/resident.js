@@ -78,7 +78,11 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   const warn = message => { try { logger?.warn?.('Memory Resident: ' + message) } catch {} }
   const service = name => { try { return ctx.get(name) } catch { return undefined } }
   function residentId() { const state = kernel.readState().state;if (!state.stateUnavailable && state.residentSessionId) knownId = state.residentSessionId;return knownId }
-  function liveAgent() { const id = residentId();return id ? service('agents')?.get?.(id) || service('agents')?.list?.().find(agent => String(agent.id) === id) || handle?.agent : null }
+  function liveAgent() {
+    const id = residentId(), agents = service('agents')
+    if (!id) return null
+    return agents?.get?.(id) || agents?.list?.().find(agent => String(agent.id) === id) || (String(handle?.agent?.id) === id ? handle.agent : null)
+  }
   const routeFrom = (value, effortKey = 'reasoningEffort') => {
     if (!value || typeof value.provider !== 'string' || !value.provider || typeof value.model !== 'string' || !value.model) return null
     const effort = value[effortKey] ?? value.reasoningEffort ?? value.effort
@@ -380,17 +384,27 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (rotationPending && !carried) warn('The retired Resident route could not be read; the replacement runs the DSH default and the rotation record says so.')
     mkdirSync(paths.residentWorkspace, { recursive: true })
     const sessionId = 'session-' + randomUUID()
-    handle = await agents.create({ sessionId, meta: { cwd: paths.residentWorkspace, agentPreset: RESIDENT_PRESET }, agentOptions, setup });knownId = sessionId
-    if (disposed) { const closingHandle = handle;handle = null;await closingHandle?.dispose();alive() }
-    const previous = rotationPending?.from ?? state.residentSessionId, latest = kernel.readState().state
-    const appliedRoute = selected ? { provider: selected.provider, model: selected.model, ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}), source: carried ? 'carried-from-retired-session' : basis === 'memory-fixed' ? 'memory-fixed' : 'dsh-default-fallback' } : null
-    const rotation = rotationPending ? { at: rotationPending.at, from: previous, to: sessionId, trigger: rotationPending.trigger, reason: rotationPending.reason, phase: 'created', carriedRoute: appliedRoute, routeUnavailable: carried ? null : rotationPending.routeUnavailable || 'retired-resident-route-unreadable' } : null
-    kernel.write({
-      ...latest,
-      residentSessionId: sessionId,
-      ...(previous ? { previousResidentSessionIds: [...new Set([...(latest.previousResidentSessionIds || []), previous])] } : {}),
-      ...(rotation ? { rotation } : previous ? { residentMigration: { from: previous, to: sessionId, at: now(), reason: 'native-preset-locked; retained fail-closed Resident boundary' } } : {}),
-    })
+    const created = await agents.create({ sessionId, meta: { cwd: paths.residentWorkspace, agentPreset: RESIDENT_PRESET }, agentOptions, setup })
+    const previous = rotationPending?.from ?? state.residentSessionId
+    try {
+      alive()
+      const latest = kernel.readState().state
+      const appliedRoute = selected ? { provider: selected.provider, model: selected.model, ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}), source: carried ? 'carried-from-retired-session' : basis === 'memory-fixed' ? 'memory-fixed' : 'dsh-default-fallback' } : null
+      const rotation = rotationPending ? { at: rotationPending.at, from: previous, to: sessionId, trigger: rotationPending.trigger, reason: rotationPending.reason, phase: 'created', carriedRoute: appliedRoute, routeUnavailable: carried ? null : rotationPending.routeUnavailable || 'retired-resident-route-unreadable' } : null
+      kernel.write({
+        ...latest,
+        residentSessionId: sessionId,
+        ...(previous ? { previousResidentSessionIds: [...new Set([...(latest.previousResidentSessionIds || []), previous])] } : {}),
+        ...(rotation ? { rotation } : previous ? { residentMigration: { from: previous, to: sessionId, at: now(), reason: 'native-preset-locked; retained fail-closed Resident boundary' } } : {}),
+      })
+    } catch (error) {
+      // Do not let recovery adopt a native Agent whose identity never became durable.
+      knownId = null
+      try { await created.dispose() } catch { warn('The unpublished Resident handle did not dispose cleanly.') }
+      finally { scopes.get(created.agent)?.() }
+      throw error
+    }
+    handle = created;knownId = sessionId
     sessionAction = previous ? (rotationPending ? 'created-after-rotation' : 'migrated-locked-session') : 'created'
     const title = readAgentService(handle.agent, 'sessionTitle', presets)
     if (title?.rename && handle.agent.ctx.reflect?.trace) handle.agent.ctx.reflect.trace(title).rename(handle.agent.session, RESIDENT_TITLE)
@@ -423,13 +437,13 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     }
   }
   async function restoreInterruptedRotation() {
-    if (!worker || rotationPending || !allowed()) return false
+    if (!worker || rotationPending || disposed) return false
     const old = kernel.readState().state, { rotation } = old
     if (old.stateUnavailable || old.residentSessionId || rotation?.phase !== 'requested') return false
     const from = rotation.from
     if (typeof from !== 'string' || !from || !old.previousResidentSessionIds.includes(from)) throw new Error('Interrupted rotation has no verified predecessor.')
     const native = await schedule.view()
-    if (!native.available || !allowed()) return false
+    if (!native.available || disposed || rotationPending) return false
     const state = kernel.readState().state
     if (state.stateUnavailable || state.residentSessionId || state.rotation?.phase !== 'requested' || state.rotation.from !== from || state.rotation.at !== rotation.at) return false
     if (native.taskId !== state.scheduleTaskId || native.task.target?.kind !== 'session' || native.task.target.sessionId !== from) throw new Error('Interrupted rotation task no longer targets the retained Resident.')
@@ -468,9 +482,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   async function adoptSchedule() {
     if (disposed) return null
     if (startPromise) { try { await startPromise } catch {} }
-    if (!allowed() || !started) return null
+    if (!started) return null
     const native = service('schedule')
     if (!native) return null
+    if (!allowed()) { await restoreInterruptedRotation();return null }
     if (schedule.adopted(native)) return schedule.view()
     return configure()
   }
@@ -784,7 +799,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
         const loaded = allowed() ? kernel.ensureInitialised() : kernel.readState()
         if (loaded.state.stateUnavailable) return
         await ensurePreset();alive()
-        if (!allowed()) return
+        if (!allowed()) { await restoreInterruptedRotation();return }
         try { recoverInterruptedRun() } catch { warn('Interrupted review could not be recorded; the unfinished marker was preserved.') }
         residentId()
         for (const agent of service('agents')?.list?.() || []) if (String(agent.id) === residentId() && service('agentPresets')?.presetForSession?.(agent.session) === RESIDENT_PRESET) install(agent)
