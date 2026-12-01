@@ -10,13 +10,13 @@ import {openState} from '../lib/state.mjs';
 const load=async p=>import(p).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(p,import.meta.url).href)return {};throw e;});
 const {openAuth}=await load('../lib/auth.mjs'),{makeHttpServer}=await load('../lib/http.mjs');
 const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
-async function fixture(t,{profileSetup}={}){
+async function fixture(t,{profileSetup,mcp}={}){
   await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
   let now=Date.now(),port;const calls=[];
   const ctl={view:()=>({status:'STOPPED',operation:null}),logs:async n=>({lines:[String(n)]}),isBusy:()=>false,action:async n=>calls.push(n)};
   const directToken='A'.repeat(43);
   const paired={cookieValue:()=>null,authenticate:async h=>h==='paired=fixture'?{id:'fixture-device'}:null,renew:()=> 'paired=fixture',revoke:async id=>{calls.push('revoke');return {id};}};
-  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,profileSetup,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
+  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,profileSetup,mcp,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
   srv.listen(0,'127.0.0.1');await once(srv,'listening');port=srv.address().port;
   t.after(()=>{srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
   const auth=await openAuth(paths,`127.0.0.1:${port}`,{now:()=>now});
@@ -25,6 +25,20 @@ async function fixture(t,{profileSetup}={}){
   const signin=async()=>{const token=await auth.mint();const r=await req('/?token='+token);return {r,token,cookie:r.headers.get('set-cookie')?.split(';')[0]};};
   return {req,origin,port,auth,signin,calls,directToken,advance:n=>now+=n};
 }
+test('local MCP has its own auth path and cannot be reached via browser session',async t=>{
+  const {createHubMcp,issueAdminGrant,authenticateAdminGrant}=await import('../lib/mcp/index.mjs');
+  const {token,grant}=issueAdminGrant();let port, calls=0;
+  const mcp=createHubMcp({port:()=>port,authenticate:t=>authenticateAdminGrant(grant,t),operations:{status(_,ctx){assert.equal(ctx.principal.id,grant.id);calls++;return {ready:true};}}});
+  const f=await fixture(t,{mcp});port=f.port;const {cookie}=await f.signin();
+  const post=(path,headers)=>f.req(path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'status'}})});
+  const bearer={Authorization:`Bearer ${token}`};
+  assert.equal((await post('/mcp',{Cookie:cookie})).status,403);
+  assert.equal((await post('/mcp',{...bearer,Forwarded:'for=192.0.2.1'})).status,403);
+  assert.equal((await post('/mcp',{...bearer,Origin:f.origin})).status,403);
+  assert.equal((await post('/mcp?extra=1',bearer)).status,403);
+  assert.equal((await post('/mcp',{})).status,401);
+  const ok=await post('/mcp',bearer);assert.equal(ok.status,200);assert.deepEqual((await ok.json()).result.structuredContent,{ready:true});assert.equal(calls,1);
+});
 test('one-time bootstrap issues strict signed cookie; replay and expiry denied',async t=>{
   const f=await fixture(t);const {r,token,cookie}=await f.signin();assert.equal(r.status,303);assert.equal(r.headers.get('location'),'./');
   for(const flag of ['HttpOnly','SameSite=Strict','Path=/'])assert.ok(r.headers.get('set-cookie').includes(flag));

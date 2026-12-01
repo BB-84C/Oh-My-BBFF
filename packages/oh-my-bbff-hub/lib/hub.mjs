@@ -562,7 +562,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
     instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
-    async open(viewer,key,generation,cookie){
+    async open(viewer,key,generation,localCredential){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};
       const external=viewer.local?null:expose?.route('web',key);
       if(!viewer.local&&(!external||!hubRoute()))return {code:'NOT_PUBLISHED'};
@@ -570,8 +570,8 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       if(!r||!hasGate(key)||pending.has(key)||generation&&generation!==r.launch.generation)return {code:'NOT_READY'};
       if(!generation)return {generation:r.launch.generation};
       if(external)return {location:external.origin+'/'};
-      const grant=await devices.localGrant(cookie);
-      return exactReady(key)?.launch.generation===generation?{location:`http://127.0.0.1:${r.publicPort}/`,cookie:devices.cookie(grant)}:{code:'NOT_READY'};
+      if(!localCredential)return {code:'LOCAL_ONLY'};
+      return exactReady(key)?.launch.generation===generation?{location:`http://127.0.0.1:${r.publicPort}/`,cookie:devices.cookie(localCredential)}:{code:'NOT_READY'};
     }};
 }
 
@@ -604,13 +604,13 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     published:host=>fleet?fleet.published(host):(()=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};})(),
     openDirect:()=>launchDirect(()=>legacyProof?.current(),ops),
     directAvailability:()=>directState(legacyProof?.current(),ops),
-    openInstance:async (generation,authority,cookie)=>{
+    openInstance:async (generation,authority,localCredential)=>{
       const r=legacyProof?.current();if(!r)return null;
       if(generation===undefined)return {generation:r.launch.generation};
       if(r.launch.generation!==generation)return null;
       const external=controlRoutes.get(authority);
       if(external)return {location:external.origin+'/'};
-      const result=gatePort?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(await devices.localGrant(cookie))}:await ops.openNative(r,()=>legacyProof.current()?.launch.generation===generation);
+      const result=gatePort?(localCredential?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(localCredential)}:null):await ops.openNative(r,()=>legacyProof.current()?.launch.generation===generation);
       return legacyProof.current()?.launch.generation===generation?result:null;
     },
     ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});

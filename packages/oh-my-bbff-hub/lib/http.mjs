@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
 import manifest from '../package.json' with {type:'json'};
 import {directLoopback} from './auth.mjs';
+import {isLocalDevice} from './door-contract.mjs';
 import {makePairHandler,sendPairStyle,pairPath,pairStylePath} from './remote/gate.mjs';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
@@ -11,11 +12,16 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
+    // The exact machine-to-machine route owns its independent auth. It never
+    // reaches browser cookie, pairing, ticket or Origin handling below.
+    if(req.url==='/mcp'&&mcp){
+      try{return await mcp({req,res});}catch(e){onError(e);if(!res.headersSent)return send(res,503,{code:'MCP_UNAVAILABLE'});return res.destroy();}
+    }
     const local=directLoopback(req,port());
     const route=local?{authority:req.headers.host,scheme:'http'}:published?.(req.headers.host);
     const origin=route&&`${route.scheme}://${route.authority}`, method=req.method;
@@ -27,17 +33,17 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       if(path===pairStylePath&&method==='GET')return await sendPairStyle(res);
       if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store,{returnProfile:key=>multi()?.supervisors.has(key)?key:null}))(req,res,route,u);
       const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
-      const device=paired?.id==='local-owner'?null:paired;
+      const device=isLocalDevice(paired)?null:paired;
+      const register=value=>store?.localSignIn?.(auth()?.doorCredential(value));
+      const registerCookie=cookie=>!store?.localSignIn||register(auth()?.cookieValue(cookie?.split(';',1)[0]));
       if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         const tokens=u.searchParams.getAll('token'), cookie=tokens.length===1?await auth()?.redeem(tokens[0]):null;
-        return cookie?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Open the local Hub and choose Continue.'});
+        return cookie&&await registerCookie(cookie)?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Open the local Hub and choose Continue.'});
       }
       if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:pairPath});
       const localValue=local?auth()?.cookieValue(req.headers.cookie):null;
-      const localRenew=localValue&&auth()?.renew(localValue);
-      if(localRenew)res.setHeader('Set-Cookie',localRenew);
       if(method==='GET'&&assets.has(path)){
         const [name,type]=assets.get(path), bytes=await readFile(new URL('../web/'+name,import.meta.url));
         res.writeHead(200,{...baseHeaders,'Content-Type':type});res.end(bytes);return;
@@ -47,9 +53,12 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       if(direct&&!local)return send(res,403,{code:'LOCAL_ONLY'});
       if(path==='/api/v1/local-session'&&method==='POST'){
         if(!local||req.headers['sec-fetch-site']!=='same-origin')return send(res,403,{code:'LOCAL_ONLY'});
-        const cookie=auth()?.localSession();return cookie?send(res,204,undefined,{'Set-Cookie':cookie}):send(res,503,{code:'NOT_READY'});
+        const cookie=auth()?.localSession();return cookie&&await registerCookie(cookie)?send(res,204,undefined,{'Set-Cookie':cookie}):send(res,503,{code:'NOT_READY'});
       }
-      if(local?!localValue:!device)return send(res,401,{code:'LOGIN_REQUIRED'});
+      const localGrant=localValue?.startsWith('v2.')&&store?.localSignIn?await register(localValue):null;
+      if(local?!localValue||localValue.startsWith('v2.')&&store?.localSignIn&&!localGrant:!device)return send(res,401,{code:'LOGIN_REQUIRED'});
+      const localRenew=localValue&&auth()?.renew(localValue);
+      if(localRenew)res.setHeader('Set-Cookie',localRenew);
       const session=local?localValue:store.cookieValue(req.headers.cookie);
       if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
       const migration=cutover();
@@ -82,7 +91,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         send(res,202,{status:'draining'});void drain().catch(onError);return;
       }
       if(migration?.frozen()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'CUTOVER_IN_PROGRESS'});
-      if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
+      if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list(localGrant?.id));
       if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local,passive:!local||u.searchParams.get('diagnostics')!=='1'})});
       if(method==='POST'&&path==='/api/v1/remote/tailscale'){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
@@ -93,8 +102,8 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         try{return send(res,200,await control.change(input));}
         catch(e){const status=e.status??{BAD_REQUEST:400,STALE_REMOTE_PLAN:409,REMOTE_CONFLICT:409,REMOTE_UNAVAILABLE:503,REMOTE_CHANGE_FAILED:502}[e.code];if(status)return send(res,status,{code:e.code});throw e;}
       }
-      const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36})\/revoke$/);
-      if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
+      const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36}|local-owner)\/revoke$/);
+      if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);if(localGrant?.id===device?.id&&device)res.removeHeader('Set-Cookie');return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
       const extended=multi(), viewer={local,deviceId:device?.id??null,authority:route.authority,session};
       if(direct){
         if(!localValue?.startsWith('v2.'))return send(res,403,{code:'LOCAL_ONLY'});
@@ -126,7 +135,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         const id=path.slice('/api/v1/launch/'.length), t=tickets.get(id);
         if(!t||t.expire<=Date.now()||t.authority!==route.authority||t.binding!==binding(session))return send(res,401,{code:'INVALID_LAUNCH'});
         tickets.delete(id);
-        const launch=extended?await extended.open(viewer,t.target,t.generation,req.headers.cookie):await openInstance?.(t.generation,route.authority,req.headers.cookie);
+        const launch=extended?await extended.open(viewer,t.target,t.generation,localGrant&&auth().doorCredential(localValue)):await openInstance?.(t.generation,route.authority,localGrant&&auth().doorCredential(localValue));
         return launch?.location?send(res,303,undefined,{Location:launch.location,...(launch.cookie?{'Set-Cookie':localRenew?[localRenew,launch.cookie]:launch.cookie}:{})}):send(res,409,{code:launch?.code??'NOT_READY'});
       }
       if(extended)return send(res,404,{code:'NOT_FOUND'});

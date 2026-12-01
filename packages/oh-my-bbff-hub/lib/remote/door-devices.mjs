@@ -10,8 +10,8 @@ export function parseDoorLedger(raw,{allowEmpty=false}={}){
   if(raw?.version!==1||!Array.isArray(raw.devices)||!allowEmpty&&!raw.devices.length||raw.devices.length>257||!Array.isArray(raw.sessions)||raw.sessions.length>272||!Array.isArray(raw.pairings)||raw.pairings.length>20)reject();
   const devices=new Map(), sessions=new Map();
   for(const d of raw.devices){
-    if(!isId(d?.id)||devices.has(d.id)||!['web','operator'].includes(d.access)||typeof d.name!=='string'||!timestamp(d.lastSeenAt)||!(d.revokedAt===null||timestamp(d.revokedAt)))reject();
-    devices.set(d.id,{id:d.id,access:d.access,name:d.name,createdAt:d.createdAt??null,lastSeenAt:d.lastSeenAt,revokedAt:d.revokedAt});
+    if(!isId(d?.id)||d.kind!==undefined&&(d.kind!=='local-sign-in'||d.id==='local-owner'||d.access!=='operator')||devices.has(d.id)||!['web','operator'].includes(d.access)||typeof d.name!=='string'||!timestamp(d.lastSeenAt)||!(d.revokedAt===null||timestamp(d.revokedAt)))reject();
+    devices.set(d.id,{id:d.id,access:d.access,name:d.name,createdAt:d.createdAt??null,lastSeenAt:d.lastSeenAt,revokedAt:d.revokedAt,...(d.kind?{kind:d.kind}:{})});
   }
   for(const s of raw.sessions){
     if(!devices.has(s?.id)||typeof s.hash!=='string'||!/^[a-f0-9]{64}$/.test(s.hash)||sessions.has(s.hash)||s.expiresAt!==undefined&&!timestamp(s.expiresAt))reject();

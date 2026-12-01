@@ -4,11 +4,11 @@ import {lstat,readFile} from 'node:fs/promises';
 import {EventEmitter} from 'node:events';
 import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-import {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
+import {currentDeviceSession,deviceCookies,isLocalDevice} from '../door-contract.mjs';
 export {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
 const pairingMs=5*60_000;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
-const view=({id,name,access,createdAt=null,lastSeenAt,revokedAt})=>({id,name,access,createdAt,lastSeenAt,revokedAt});
+const view=(row,current)=>{const {id,name,access,createdAt=null,lastSeenAt,revokedAt}=row;return {id,name,access,createdAt,lastSeenAt,revokedAt,...(isLocalDevice(row)?{kind:'local-sign-in',current:id===current}:{})};};
 export async function openDevices(paths,{now=Date.now}={}){
   const file=paths.deviceState, events=new EventEmitter();
   async function read(){
@@ -41,6 +41,18 @@ export async function openDevices(paths,{now=Date.now}={}){
         s.devices.push(device);s.sessions.push({id:device.id,hash:hash(sid)});return {device:view(device),sid};
       });
     },
+    async localSignIn(sid){
+      if(!/^l\.[A-Za-z0-9_-]{43}$/.test(sid??''))return null;
+      const localKey=hash(sid), lookup=s=>s.devices.find(d=>d.kind==='local-sign-in'&&d.localKey===localKey);
+      const prior=lookup(await read());if(prior)return prior.revokedAt===null?view(prior):null;
+      return tx((s,t)=>{
+        const active=lookup(s);if(active)return active.revokedAt===null?view(active):null;
+        // Retain revoked key digests so a signed cookie cannot reopen its grant.
+        if(s.devices.length>=256||s.sessions.length>=272)throw Object.assign(Error('Device limit reached'),{code:'PAIRING_LIMIT'});
+        const row={id:randomUUID(),name:'Local browser sign-in',kind:'local-sign-in',access:'operator',localKey,createdAt:t,lastSeenAt:t,revokedAt:null};
+        s.devices.push(row);s.sessions.push({id:row.id,hash:localKey});return view(row);
+      });
+    },
     localGrant(header){return tx((s,t)=>{
       const current=value(header);
       if(current&&s.sessions.some(x=>x.id==='local-owner'&&x.expiresAt===undefined&&x.hash===hash(current)))return current;
@@ -68,7 +80,7 @@ export async function openDevices(paths,{now=Date.now}={}){
       if(!(await read()).devices.some(d=>canAdvance(d,now())))return;
       await tx((s,t)=>{for(const d of s.devices)if(canAdvance(d,t))d.lastSeenAt=seen[d.id];});
     },
-    async list(){const s=await read();return {devices:s.devices.filter(d=>d.id!=='local-owner').map(view),pending:s.pairings.filter(x=>x.expiresAt>now()).map(({id,name,expiresAt})=>({id,name,expiresAt}))};},
+    async list(current){const s=await read();return {devices:s.devices.map(d=>view(d,current)),pending:s.pairings.filter(x=>x.expiresAt>now()).map(({id,name,expiresAt})=>({id,name,expiresAt}))};},
     cancel:id=>tx(s=>{const i=s.pairings.findIndex(p=>p.id===id);if(i<0)return false;s.pairings.splice(i,1);return true;}),
     async revoke(id){const result=await tx((s,t)=>{const d=s.devices.find(x=>x.id===id);if(!d)return null;d.revokedAt??=t;s.sessions=s.sessions.filter(x=>x.id!==id);return view(d);});if(result)events.emit('revoke',id);return result;},
     onRevoke(fn){events.on('revoke',fn);return ()=>events.off('revoke',fn);}

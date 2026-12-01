@@ -37,6 +37,7 @@ export async function openAuth(paths,authority,{now=Date.now,initialize=true}={}
   };
   return {
     localSession,cookieValue,
+    doorCredential(value){return value?.startsWith('v2.')?'l.'+sig('local-door\0'+value):null;},
     serviceCookie(){const payload=`${now()+TTL}.${random()}`;return `${name}=${payload}.${sig(payload)}`;},
     renew(value){return value?.startsWith('v2.')?serialize(value):null;},
     async mint(){const value=random();await transact(list=>{if(list.length===64)list.shift();list.push({hash:hash(value),exp:now()+TTL});});return value;},

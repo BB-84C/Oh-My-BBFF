@@ -1,5 +1,6 @@
 // Streaming gateway and device socket tracking adapted from dsh-mobile-server/src/gateway.js (MIT).
 import http from 'node:http';
+import {isLocalDevice} from '../door-contract.mjs';
 import {once} from 'node:events';
 import {randomUUID,createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -103,7 +104,7 @@ export function createGate({endpoint,devices,target,exchange,pairing=true,onErro
   const navigation=(req,u)=>req.method==='GET'&&u.pathname==='/'&&wantsHtml(req);
   const authorized=async(req,route)=>{
     const device=await devices.authenticate(req.headers.cookie);
-    return device?.id==='local-owner'&&!route.local?null:device;
+    return isLocalDevice(device)&&!route.local?null:device;
   };
   function ticket(req,device,up,route){
     const now=Date.now();for(const [id,t] of tickets)if(t.expires<=now)tickets.delete(id);

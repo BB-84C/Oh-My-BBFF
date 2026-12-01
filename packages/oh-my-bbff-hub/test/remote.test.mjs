@@ -47,12 +47,18 @@ test('Hub port is persisted, admin-only APIs redact pairing, and a stolen port s
   assert.ok(![port,3079,3080,3081].includes(pub));assert.equal(info.modeStates.relay,'disabled');
   assert.equal((await fetch(origin+'/api/v1/devices')).status,401);
   const issue=await api('devices/pairings',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({name:'Test'})});assert.equal(issue.status,404);
-  assert.deepEqual(await (await api('devices')).json(),{devices:[],pending:[]});
+  const {devices:[grant],pending}=await (await api('devices')).json();assert.deepEqual(pending,[]);
+  assert.equal(grant.kind,'local-sign-in');assert.equal(grant.current,true);assert.equal(grant.revokedAt,null);
+  assert.ok(!JSON.stringify(grant).includes(owner));
   await hub.close();
   const intruder=createServer();intruder.listen(pub,'127.0.0.1');await once(intruder,'listening');
   try{await assert.rejects(serveHub(config),{code:'EADDRINUSE'});}finally{await new Promise(r=>intruder.close(r));}
   hub=await serveHub(config);
   assert.equal((await (await api('remote')).json()).web.publicPort,pub);
+  assert.equal((await (await api('devices')).json()).devices[0].id,grant.id);
+  const revoke=await api(`devices/${grant.id}/revoke`,{method:'POST',headers:{Origin:origin}});
+  assert.equal(revoke.status,200);assert.equal(revoke.headers.get('set-cookie'),null);
+  assert.equal((await api('remote')).status,401,'revoked signed cookie must not recreate a grant');
 });
 function httpCall(port,host,path,{method='GET',body,headers={}}={}){
   return new Promise((resolve,reject)=>{
@@ -93,10 +99,11 @@ test('owner issues a code to the configured Hub; paired phone has lifecycle acce
   const phoneAction=await httpCall(port,remoteHost,'/api/v1/instances/web/actions',{method:'POST',headers:{Origin:`https://${remoteHost}`,Cookie,'Content-Type':'application/json'},body:'{"action":"stop"}'});
   assert.equal(phoneAction.status,200);assert.equal(JSON.parse(phoneAction.text).status,'STOPPED');
   const {devices,pending}=JSON.parse((await ownerCall('/api/v1/devices')).text);assert.equal(pending.length,0);
-  assert.equal(devices[0].name,'Fixture phone');assert.equal(devices[0].createdAt,devices[0].lastSeenAt);
-  for(const [path,method] of [['/api/v1/devices','GET'],['/api/v1/devices/pairings','POST'],[`/api/v1/devices/${devices[0].id}/revoke`,'POST'],['/api/v1/hub/shutdown','POST']])assert.equal((await remote(path,method)).status,403);
+  const phone=devices.find(d=>d.name==='Fixture phone');assert.ok(phone);assert.equal(phone.createdAt,phone.lastSeenAt);
+  assert.equal(devices.filter(d=>d.kind==='local-sign-in'&&d.current).length,1);
+  for(const [path,method] of [['/api/v1/devices','GET'],['/api/v1/devices/pairings','POST'],[`/api/v1/devices/${phone.id}/revoke`,'POST'],['/api/v1/hub/shutdown','POST']])assert.equal((await remote(path,method)).status,403);
   assert.equal((await remote('/api/v1/devices/pairings','POST',owner)).status,401);
-  const revoke=await ownerCall(`/api/v1/devices/${devices[0].id}/revoke`,{method:'POST'});assert.equal(revoke.status,200);assert.ok(JSON.parse(revoke.text).device.revokedAt);
+  const revoke=await ownerCall(`/api/v1/devices/${phone.id}/revoke`,{method:'POST'});assert.equal(revoke.status,200);assert.ok(JSON.parse(revoke.text).device.revokedAt);
   assert.equal((await remote('/api/v1/instances')).status,401);
   assert.equal((await httpCall(gatePort,host,'/api/session/list',{headers:{Cookie}})).status,401);
 });
