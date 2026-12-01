@@ -151,7 +151,7 @@ const EXPOSE = ['kitFor', 'renderSettingsLayout', 'SettingsLayout', 'SettingHelp
  * Load the real bundle and apply it with the services a browser host provides.
  * `modules` populates the family registry view the client keys namespaces from.
  */
-export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modules = [], getResponse, clientPath } = {}) {
+export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modules = [], getResponse, clientPath, contextFactory } = {}) {
   const runtime = createRuntime()
   const warnings = []
   const sandbox = {
@@ -184,12 +184,12 @@ export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modu
   }
   const cleanups = []
   const effect = (fn) => { const value = fn(); if (typeof value === 'function') cleanups.push(value); return value }
-  const ctx = {
+  const baseCtx = {
     get: (name) => services[name],
     provide: (name, value) => { services[name] = value },
     effect,
     slots: { inject: (name, callback) => { try { callback() } catch {} return () => {} }, register: () => () => {} },
-    inject: (names, callback) => callback({ get: (name) => services[name], effect }),
+    inject: (names, callback) => callback({ get: (name) => name === 'slots' ? baseCtx.slots : services[name], effect }),
     on: () => {}, logger: { warn: (message) => warnings.push(String(message)), error: () => {} }, fiber: { uid: 1 },
   }
   const settingsResponse = { ok: true, settings: {}, descriptors: { settings: [], cardFields: [], displayLabels: [] }, defaults: {}, limits: {}, settingsSectionRule: {}, fixedContracts: [], diagnostics: [] }
@@ -199,8 +199,9 @@ export async function loadWidgetsClient({ active = 'en', dictionaries = {}, modu
     const value = (getResponse && getResponse(body)) || settingsResponse
     return { ok: true, status: 200, json: async () => value }
   }
+  const ctx = contextFactory ? contextFactory(baseCtx, services) : baseCtx
   await module.apply(ctx)
   const internals = sandbox.__widgetsTest
   if (modules.length) internals.syncModuleNamespaces({ modules })
-  return { module, internals, runtime, locales, services, sandbox, warnings, cleanups }
+  return { module, internals, runtime, locales, services, sandbox, warnings, cleanups, ctx }
 }

@@ -336,6 +336,7 @@ window.__ModuleLoader__.load({
     /** Read the Host dictionaries and register every (package, language) with DSH. */
     async function loadLocales() {
       const value = await post({ action: 'locales' })
+      if (ROOT_DISPOSED) return
       if (!value || value.ok === false || !value.packages) throw new Error('locale dictionaries unavailable')
       const locale = localeService()
       if (!locale || typeof locale.register !== 'function') throw new Error('locale service unavailable')
@@ -359,7 +360,7 @@ window.__ModuleLoader__.load({
       LOCALE_READY = true
       if (!LOCALE_SUBSCRIBED && typeof locale.subscribe === 'function') {
         LOCALE_SUBSCRIBED = true
-        try { ctxRef.current.effect(() => locale.subscribe(() => uiNotify()), 'oh-my-bbff: locale change') } catch { locale.subscribe(() => uiNotify()) }
+        ctxRef.current.effect(() => locale.subscribe(() => uiNotify()), 'oh-my-bbff: locale change')
       }
       uiNotify()
       return value
@@ -3572,8 +3573,10 @@ window.__ModuleLoader__.load({
           LOCALE_READY = false; LOCALE_TRANSLATOR = null; LOCALE_VALUE = null; LOCALE_SUBSCRIBED = false
           KIT_CACHE.clear(); MODULE_NAMESPACES.clear()
         }, 'oh-my-bbff: shared poll cleanup')
-        const safe = (label, run) => {
-          try { run() } catch (error) { try { console.error('oh-my-bbff ' + label + ':', error) } catch {} }
+        const registerSlots = (label, run) => {
+          try { run() } catch (error) {
+            throw new Error(`oh-my-bbff-widgets: ${label} slot registration failed: ${error?.message ?? error}`, { cause: error })
+          }
         }
 
         // 0.20.0: dictionaries are registered before the first slot exists, so no
@@ -3581,13 +3584,15 @@ window.__ModuleLoader__.load({
         // instead of showing untranslated chrome.
         try {
           await refreshFamilyModules()
+          if (ROOT_DISPOSED) return
           await loadLocales()
+          if (ROOT_DISPOSED) return
         } catch (error) {
           recordServiceFailure('client-call-threw', { service: 'locale', method: 'register', phase: 'registration', error: errorMessage(error) })
           return
         }
 
-        if (UI_REGISTRY.foreignSessionsEnabled) safe('foreign session row label', () => {
+        if (UI_REGISTRY.foreignSessionsEnabled) registerSlots('foreign session row label', () => {
           ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
             name: 'sidebar.session.row.trailing', id: 'bbff-foreign-session', order: 25,
           }, ForeignSessionLabel))
@@ -3596,7 +3601,7 @@ window.__ModuleLoader__.load({
         })
 
         // Global notes live in the left sidebar's global panel seat.
-        safe('notes', () => {
+        registerSlots('notes', () => {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist',
             id: NOTES_ID,
@@ -3611,7 +3616,7 @@ window.__ModuleLoader__.load({
 
         // 0.12.0: global BBFF settings sit right next to the notes panel, in the same left-sidebar
         // seat — same slot, same register shape, one entry after the notes one.
-        safe('settings', () => {
+        registerSlots('settings', () => {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist',
             id: SETTINGS_ID,
@@ -3626,33 +3631,26 @@ window.__ModuleLoader__.load({
 
         // Per-session status panel: registered as soon as the right-sidebar service
         // appears, so it also opens for a session that never had a goal.
-        try {
-          ctx.inject(['sidebarRightTabs'], (scope) => {
-            try {
-              const tabs = scope && scope.sidebarRightTabs
-              if (!tabs) return recordServiceFailure('client-service-missing', { service: 'sidebarRightTabs', method: 'register', phase: 'registration' })
-              if (typeof tabs.register !== 'function') return recordServiceFailure('client-method-missing', { service: 'sidebarRightTabs', method: 'register', phase: 'registration' })
-              const type = {
-                id: GOAL_TYPE_ID,
-                kind: GOAL_KIND,
-                title: () => rootT('statusTab'),
-                keepMounted: true,
-              }
-              ctx.effect(() => tabs.register(type), 'oh-my-bbff: status tab type')
-              ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-                name: 'sidebar.right.pane.tab',
-                key: GOAL_TYPE_ID,
-              }, GoalTabPanel))
-              ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
-                name: 'sidebar.right.pane.tab.title',
-                key: GOAL_TYPE_ID,
-              }, GoalTabTitle))
-            } catch (error) { recordServiceFailure('client-call-threw', { service: 'sidebarRightTabs', method: 'register', phase: 'registration', error: errorMessage(error) }) }
-          })
-        } catch (error) { recordServiceFailure('client-service-access-threw', { service: 'sidebarRightTabs', method: 'register', phase: 'inject', error: errorMessage(error) }) }
+        ctx.inject(['sidebarRightTabs', 'slots'], (scope) => {
+          // The type and its two outlets belong to the dependency fiber. When
+          // its provider is replaced all three are released as one lifetime.
+          const tabs = scope.get('sidebarRightTabs'), slots = scope.get('slots')
+          scope.effect(() => tabs.register({
+            id: GOAL_TYPE_ID,
+            kind: GOAL_KIND,
+            title: () => rootT('statusTab'),
+            keepMounted: true,
+          }), 'oh-my-bbff: status tab type')
+          slots.inject('sidebar.right.pane.tab', () => slots.register({
+            name: 'sidebar.right.pane.tab', key: GOAL_TYPE_ID,
+          }, GoalTabPanel))
+          slots.inject('sidebar.right.pane.tab.title', () => slots.register({
+            name: 'sidebar.right.pane.tab.title', key: GOAL_TYPE_ID,
+          }, GoalTabTitle))
+        })
 
         // The chip in the session header: visible without opening anything.
-        safe('header', () => {
+        registerSlots('header', () => {
           ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
             name: 'conversation.session.header.actions',
             id: 'bbff-goal',

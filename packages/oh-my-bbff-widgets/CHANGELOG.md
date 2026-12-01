@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.10 — safe registration on reload
+
+- The Widgets route is registered and released by its owning DSH fiber through the public API. A route owned by another plugin is never replaced. Duplicate routes and Notes tool registrations fail activation with a diagnostic.
+- The status tab and its sidebar slots are released together when their provider is replaced. Client slot failures are reported instead of silently dropping the contribution.
+
 ## 1.0.9 — optional foreign-session archives
 
 - Hub-managed work profiles can use native per-instance archives to hide sessions belonging elsewhere. Archived foreign rows show their owning profile. The feature does not edit session logs or force-stop activity.

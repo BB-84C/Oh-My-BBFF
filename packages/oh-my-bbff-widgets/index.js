@@ -307,27 +307,9 @@ export function apply(ctx,config={}) {
     try { return JSON.parse(raw) } catch { return {} }
   }
 
-  /**
-   * Replace a same-path exact route a previous plugin version left behind.
-   * `webServer.register` does not bind its disposer to the calling fiber, so an
-   * upgrade that only used `register` would keep serving the old handler.
-   */
-  function reclaimRoute(server, route) {
-    try {
-      const table = server.exact
-      if (!table || typeof table.get !== 'function' || typeof table.set !== 'function') return null
-      if (table.get(route.path) === undefined) return null
-      table.set(route.path, route)
-      try { ctx.logger?.warn?.(`oh-my-bbff-widgets: reclaimed stale route ${route.path}`) } catch {}
-      return () => { if (table.get(route.path) === route) table.delete(route.path) }
-    } catch (error) {
-      try { ctx.logger?.warn?.('oh-my-bbff-widgets: stale route reclaim failed', error) } catch {}
-      return null
-    }
-  }
-
   const { webServer } = services()
-  if (webServer && typeof webServer.register === 'function') {
+  if (typeof webServer?.register !== 'function') throw new Error(`oh-my-bbff-widgets: route ${ROUTE}: webServer.register unavailable`)
+  {
     const routeDefinition = {
       kind: 'exact',
       path: ROUTE,
@@ -410,16 +392,10 @@ export function apply(ctx,config={}) {
           }
         },
     }
-    let disposeRoute = null
     try {
-      disposeRoute = webServer.register(routeDefinition)
+      ctx.effect(() => webServer.register(routeDefinition), `oh-my-bbff-widgets:web-route:${ROUTE}`)
     } catch (error) {
-      const message = String(error && error.message ? error.message : error)
-      if (!/duplicate exact route/i.test(message)) throw error
-      disposeRoute = reclaimRoute(webServer, routeDefinition)
-    }
-    if (typeof disposeRoute === 'function') {
-      try { ctx.effect(() => disposeRoute) } catch { try { ctx.on?.('dispose', disposeRoute) } catch {} }
+      throw new Error(`oh-my-bbff-widgets: route ${ROUTE} registration failed: ${error?.message ?? error}`, { cause: error })
     }
   }
 
@@ -431,9 +407,10 @@ export function apply(ctx,config={}) {
   }
 
   const tools = ctx.get('tools')
-  if (tools && typeof tools.register === 'function') {
-    try {
-      tools.register(defineTool({
+  if (typeof tools?.register !== 'function') throw new Error('oh-my-bbff-widgets: read_user_notes: tools.register unavailable')
+  try {
+    // Native tools.register owns its layered effect on this calling fiber.
+    tools.register(defineTool({
         name: 'read_user_notes',
         description:
           'Read the user\'s global notes (the "笔记" panel of the oh-my-BBFF widget). ' +
@@ -497,8 +474,9 @@ export function apply(ctx,config={}) {
           }
         },
         presentCall: () => ({ card: 'generic', title: 'Read user notes', kind: 'other', rawInput: {} }),
-      }))
-    } catch {}
+    }))
+  } catch (error) {
+    throw new Error(`oh-my-bbff-widgets: read_user_notes registration failed: ${error?.message ?? error}`, { cause: error })
   }
 }
 
