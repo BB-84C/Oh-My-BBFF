@@ -23,6 +23,7 @@ import { routeForBinding, resolveBindingModel, routeOptions } from './models.js'
 import { routeText } from './catalog.js'
 import { normalizeTeamSettings, teamDepthCapacity } from './team-settings.js'
 import { createHash } from 'node:crypto'
+import { withTeamRead } from './shared-store.js'
 import { createTree } from './tree.js'
 import { SKILL_NAME_PATTERN, skillNameArgument, resourceServerArgument, isMcpResourceTool, unknownRestrictionNames, promptSectionConvention, orchestratorServiceName } from './dsh-adapter.js'
 
@@ -125,7 +126,8 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   }
 
   /** Doctrine text for this agent right now (mode can change while it lives). */
-  function doctrineFor(agent) {
+  const doctrineFor = agent => withTeamRead(() => observedDoctrine(agent))
+  function observedDoctrine(agent) {
     if (apps.get(agent)?.suspended) return ''
     const catalog = getCatalog(agent)
     const currentSettings = settings()
@@ -595,6 +597,9 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   /** One path for first admission, binding changes and a recreated live Agent. */
   function ensure(agent, { admit = false, strict = false } = {}) {
     if (!agent) return null
+    return withTeamRead(() => ensureObserved(agent, strict), { fresh: true })
+  }
+  function ensureObserved(agent, strict) {
     const cls = classifyBound(agent)
     const revision = revisionFor(agent)
     let record = apps.get(agent)
@@ -621,9 +626,11 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
         if(!agent)return ''
         if(context.scope !== agent)throw new Error('Team enforcement requires the native Agent assembly scope')
         context.signal?.throwIfAborted?.()
-        const record = ensure(agent,{admit:!!context.signal,strict:!!context.signal})
-        if (context.signal && !record?.yielded) verifyStepRoute(agent, record, context.modelSelection)
-        return record?.revision || ''
+        return withTeamRead(() => {
+          const record = ensureObserved(agent, !!context.signal)
+          if (context.signal && !record?.yielded) verifyStepRoute(agent, record, context.modelSelection)
+          return record?.revision || ''
+        }, { fresh: true })
       })
       anchorError=null
       return true

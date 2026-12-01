@@ -33,6 +33,7 @@
 // substitution.
 
 import { existsSync, readFileSync } from 'node:fs'
+import { freezeTeamDocument, observeTeam } from './shared-store.js'
 import { join } from 'node:path'
 import { nativeToolGroup } from './dsh-adapter.js'
 import { msg, isMessageRef } from './bbff-contract.js'
@@ -712,24 +713,24 @@ export function normalizeRole(role) {
 }
 
 function readOverlay(path, errors) {
-  if (!path || !existsSync(path)) return null
+  if (!path) return null
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8'))
     if (!parsed || typeof parsed !== 'object') throw new Error('top level must be an object')
     return { path, roles: Array.isArray(parsed.roles) ? parsed.roles : [], remove: isStringList(parsed.remove) ? parsed.remove : [] }
   } catch (error) {
-    errors.push(`${path}: ${error && error.message ? error.message : String(error)}`)
+    if (error?.code !== 'ENOENT') errors.push(`${path}: ${error && error.message ? error.message : String(error)}`)
     return null
   }
 }
 
-export function catalogPaths({ home, cwd }) {
+export function catalogPaths({ home, cwd, exists = existsSync }) {
   const workspace = cwd ? join(cwd, '.dsh', 'team', 'roles.json') : null
   const legacyWorkspace = cwd ? join(cwd, '.dsh', 'crew', 'roles.json') : null
   return {
     global: home ? join(home, 'oh-my-bbff-team', 'roles.json') : null,
     // New workspace overlay wins outright. Only read the legacy file if absent.
-    workspace: workspace && existsSync(workspace) ? workspace : legacyWorkspace,
+    workspace: workspace && exists(workspace) ? workspace : legacyWorkspace,
   }
 }
 
@@ -801,13 +802,17 @@ export function buildCatalog(seeds, overlays, errors = []) {
  * Build the effective catalog: seeds → global overlay → workspace overlay.
  * @returns {{ roles: object[], byId: Map, errors: string[], sources: string[], removed: string[] }}
  */
-export function loadCatalog({ home, cwd, seeds = SEED_ROLES } = {}) {
+export function loadCatalog({ home, cwd, seeds = SEED_ROLES, paths = catalogPaths({ home, cwd }) } = {}) {
   const errors = []
-  const paths = catalogPaths({ home, cwd })
   const overlays = []
   for (const [label, path] of [['global', paths.global], ['workspace', paths.workspace]]) {
-    const overlay = readOverlay(path, errors)
-    if (overlay) overlays.push({ ...overlay, label })
+    if (!path) continue
+    const observed = observeTeam('role-overlay:'+path, () => {
+      const issues = []
+      return freezeTeamDocument({ overlay: readOverlay(path, issues), issues })
+    })
+    errors.push(...observed.issues)
+    if (observed.overlay) overlays.push({ ...observed.overlay, label })
   }
   return buildCatalog(seeds, overlays, errors)
 }

@@ -26,13 +26,14 @@ const CHILD_MODES = new Set(['continuable', 'one-shot', 'external'])
 
 export const TREE_READ_POLICY = Object.freeze({ coldRevalidateMs: 30_000, statConcurrency: 8, validatedEntries: 4096, readBatchEvents: 64, yieldAfterMs: 8 })
 
-export function createTree(get, { bindings = null, ledger = null, getSettings = () => ({}), now = Date.now, coldRevalidateMs = TREE_READ_POLICY.coldRevalidateMs, sessionBudget = createTeamSessionBudget(getSettings, { now }) } = {}) {
+export function createTree(get, { bindings = null, ledger = null, getSettings = () => ({}), now = Date.now, coldRevalidateMs = TREE_READ_POLICY.coldRevalidateMs, sessionBudget = null, sessionRoot } = {}) {
   const service = () => get('subagents')
   const store = ledger || createLedger()
   const ownsLedger = !ledger
   let disposed = false
   // sessionId -> { revision, at } of the last stat; reset by invalidate().
   const validated = new Map(), walks = new Map(), statFlights = new Map()
+  sessionBudget ??= createTeamSessionBudget(getSettings, { now, sessionsRoot:sessionRoot, locationOf:id=>validated.get(id)?.snapshot?.location })
   const reads = { stats: 0, decodes: 0, skipped: 0 }
   const liveAgent = id => { try { return get('agents')?.get?.(String(id)) } catch { return undefined } }
   /** The live tree root, or null when the agent is not (yet) published in a tree. */
@@ -134,14 +135,14 @@ export function createTree(get, { bindings = null, ledger = null, getSettings = 
     const key = String(id), persistence = get('sessionPersistence')
     if (disposed || typeof persistence?.stat !== 'function') return Promise.resolve(undefined)
     const known = validated.get(key)
-    if (known && known.persistence === persistence && now() - known.at < coldRevalidateMs) return Promise.resolve(known.snapshot)
+    if (known && known.persistence === persistence && now() - known.at < (known.snapshot ? coldRevalidateMs : 2000)) return Promise.resolve(known.snapshot)
     let flight = statFlights.get(key)
     if (!flight) {
       reads.stats += 1
       flight = Promise.resolve().then(() => persistence.stat(key, {})).then(snapshot => {
         if (disposed) return undefined
         const revision = typeof snapshot?.revision === 'string' && snapshot.revision ? snapshot.revision : null
-        if (snapshot && revision) validated.set(key, { revision, snapshot, persistence, at: now() })
+        if (!snapshot || revision) validated.set(key, { revision, snapshot, persistence, at: now() })
         else validated.delete(key)
         while (validated.size > TREE_READ_POLICY.validatedEntries) validated.delete(validated.keys().next().value)
         return snapshot || undefined

@@ -1,7 +1,7 @@
 // Durable role bindings. Dispatch/hire writes the reserved id before native
 // child activation so the role and route attach before the child's first step.
 import { DEFAULT_TEAM_SETTINGS } from './team-settings.js'
-import { createSharedJson, jsonObject } from './shared-store.js'
+import { createSharedJson, jsonObject, freezeTeamDocument, observeTeam } from './shared-store.js'
 
 export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTINGS.bindingLimit } = {}) {
   const empty = () => ({ version: 1, bindings: {}, activeFormations: {}, retention: { evicted: 0, blocked: 0, lastEvicted: [] } })
@@ -11,20 +11,20 @@ export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTING
     return { ...empty(), ...value }
   } })
   const limitOf = () => { const value = getLimit(); return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_TEAM_SETTINGS.bindingLimit }
-  const overTarget = value => Math.max(0, Object.keys(value.bindings).length - limitOf())
   const field = (map, id) => Object.hasOwn(map, id) ? map[id] : null
   const peek = fn => { try { return fn(store.read()) } catch { return null } }
-
-  return {
-    assertReadable() { store.read() },
-    diagnostics() {
+  function diagnostics() {
+    return observeTeam(diagnostics, () => {
+      const limit = limitOf()
       try {
-        const value = store.read(), excess = overTarget(value)
+        const value = store.read(), count = Object.keys(value.bindings).length, excess = Math.max(0, count - limit)
         // A local registry cannot certify that a cold row is unowned elsewhere.
-        // Keep durable bindings, including one-shot admission reservations.
-        return { ...empty().retention, ...value.retention, blocked: excess, overTarget: excess, complete: true, failedLoad: false, loadError: null, limit: limitOf(), count: Object.keys(value.bindings).length, settingPath: 'settings.bindingLimit' }
-      } catch (error) { return { complete: false, failedLoad: true, loadError: error.message, limit: limitOf(), count: null, overTarget: null, settingPath: 'settings.bindingLimit' } }
-    },
+        return freezeTeamDocument({ ...empty().retention, ...value.retention, blocked: excess, overTarget: excess, complete: true, failedLoad: false, loadError: null, limit, count, settingPath: 'settings.bindingLimit' })
+      } catch (error) { return Object.freeze({ complete: false, failedLoad: true, loadError: error.message, limit, count: null, overTarget: null, settingPath: 'settings.bindingLimit' }) }
+    })
+  }
+  return {
+    assertReadable() { store.read() }, diagnostics,
     applyFormation(leadId, formationId, updates) {
       return store.transaction(async (value, write) => {
         value.activeFormations = { ...value.activeFormations, [leadId]: formationId }

@@ -1,6 +1,6 @@
 // Team operations use exact live caller authority; observations never cold-resume.
 import { dirname, join } from 'node:path'
-import { createSharedJson, jsonObject } from './shared-store.js'
+import { createSharedJson, jsonObject, withTeamRead } from './shared-store.js'
 import { randomUUID } from 'node:crypto'
 import { classify, assertPosition, positionRemedy, TREE_ROOT_POSITIONS } from './classify.js'
 import { routeText } from './catalog.js'
@@ -14,6 +14,7 @@ import { createActivity } from './activity.js'
 import { createTree } from './tree.js'
 import { createLedgerFeed } from './ledger-feed.js'
 import { createLedger } from './ledger.js'
+import { createTeamSessionBudget } from './session-budget.js'
 
 const blocks = (message) => [{ type: 'text', text: message }]
 const CATALOG_MODES = new Set(['continuable', 'one-shot', 'external'])
@@ -101,7 +102,8 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
   // Lead-only actions; tree-root actions (activity, job kill) also allow an Orchestrator root (TREE_ROOT_POSITIONS).
   const assertLead = (caller) => assertPosition(caller, get, getTeamSettings(), 'compact members')
   const assertLeadAction = (caller, action, options) => assertPosition(caller, get, getTeamSettings(), action, options)
-  const activity = createActivity({ get, getSettings: getTeamSettings, logger: ctx.logger, now: Date.now, ledger, statOf })
+  const activity = createActivity({ get, getSettings: getTeamSettings, logger: ctx.logger, now: Date.now, ledger, statOf,
+    sessionBudget:createTeamSessionBudget(getTeamSettings,{sessionsRoot:sessionRoot,locationOf:id=>nativeTree.peekStat?.(id)?.location}) })
   const bindingDiagnostics = new Map()
   function recordBindingDiagnostic(sessionId, issue) {
     const id=String(sessionId),signature=JSON.stringify(issue),previous=bindingDiagnostics.get(id)
@@ -617,5 +619,6 @@ export function createTeamOps(ctx, { bindings, getCatalog, getTeamSettings = () 
     await Promise.allSettled([...jobs.values()].map((job) => job.promise))
   }
 
-  return { roster, steer, compact, scheduleCompact, activityWindow, recordBindingDiagnostic, killDescendantJob, onCreated, onDisposed, onStatus, seed: agent => feed.created(agent), dispose, ledgerDiagnostics: () => ({ ...ledger.diagnostics(), feed: feed.diagnostics() }), peekContext, peekReport, reportRows, teamView, reportImportDiagnostics:reportImport.diagnostics, whenReportImportSettled:()=>reportImport.flight.then(()=>reportImport.diagnostics()), reportTimeFixDiagnostics:reportTimeBackfill.diagnostics, whenReportTimeBackfillSettled:()=>reportTimeBackfill.flight.then(()=>reportTimeBackfill.diagnostics()) }
+  const observe = fn => (...args) => withTeamRead(() => fn(...args))
+  return { roster:observe(roster), steer, compact, scheduleCompact, activityWindow:observe(activityWindow), recordBindingDiagnostic, killDescendantJob, onCreated, onDisposed, onStatus, seed: agent => feed.created(agent), dispose, ledgerDiagnostics: () => ({ ...ledger.diagnostics(), feed: feed.diagnostics() }), peekContext:observe(peekContext), peekReport:observe(peekReport), reportRows:observe(reportRows), teamView:observe(teamView), reportImportDiagnostics:reportImport.diagnostics, whenReportImportSettled:()=>reportImport.flight.then(()=>reportImport.diagnostics()), reportTimeFixDiagnostics:reportTimeBackfill.diagnostics, whenReportTimeBackfillSettled:()=>reportTimeBackfill.flight.then(()=>reportTimeBackfill.diagnostics()) }
 }

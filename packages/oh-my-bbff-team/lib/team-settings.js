@@ -1,6 +1,6 @@
 // One Team-owned settings schema, defaults and read normalization. Never writes profile or user data.
 import { readFileSync } from 'node:fs'
-import { fileIdentity } from './shared-store.js'
+import { fileIdentity, freezeTeamDocument, observeTeam } from './shared-store.js'
 import { join } from 'node:path'
 import { validateDoctrineTemplates } from './doctrine-templates.js'
 import { validateTeamDisplayLabels, teamSettingDescriptors } from './settings-metadata.js'
@@ -70,6 +70,9 @@ export function normalizeTeamSettings(value) {
 }
 export function teamSettingsState({home}) {
   const path=join(home,'oh-my-bbff-team','settings.json')
+  return observeTeam('settings-state:'+path,()=>readSettingsState(path))
+}
+function readSettingsState(path) {
   let value={},diagnostics=[]
   try { value=JSON.parse(readFileSync(path,'utf8'));validateTeamSettingsPatch(value) }
   catch(error) { if(error?.code!=='ENOENT')diagnostics.push({code:'team-settings',reason:String(error?.message||error)}) }
@@ -78,20 +81,21 @@ export function teamSettingsState({home}) {
   return {settings,defaults,schema:TEAM_SETTINGS_SCHEMA,sources,path,diagnostics,settingDescriptors:teamSettingDescriptors(settings,defaults,TEAM_SETTINGS_SCHEMA)}
 }
 // Hot paths (roster, team view, activity) read settings many times per request. Re-parse
-// settings.json only when its file identity changes (atomic writes replace it); one statSync
-// per call instead of a read + parse + validate. Each caller gets its own copy.
+// settings.json only when its file identity changes. A read operation shares
+// a single immutable result; the next operation validates the current identity.
 const settingsMemo = new Map()
 export function readTeamSettings({home}) {
   const path=join(home,'oh-my-bbff-team','settings.json')
-  let identity
-  try { identity=fileIdentity(path) } catch { return teamSettingsState({home}).settings }
-  const cached=settingsMemo.get(path)
-  if(cached?.identity!==identity){
-    const fresh=teamSettingsState({home})
-    if(fresh.diagnostics.length)return JSON.parse(JSON.stringify(cached?.settings??fresh.settings))
-    settingsMemo.set(path,{identity,settings:fresh.settings}); if(settingsMemo.size>8)settingsMemo.delete(settingsMemo.keys().next().value)
-  }
-  return JSON.parse(JSON.stringify(settingsMemo.get(path).settings))
+  return observeTeam('settings:'+path,()=>{
+    let identity
+    const cached=settingsMemo.get(path)
+    try { identity=fileIdentity(path) } catch { return cached?.settings??freezeTeamDocument(teamSettingsState({home}).settings) }
+    if(cached?.identity===identity)return cached.settings
+    const fresh=teamSettingsState({home}), settings=freezeTeamDocument(fresh.settings)
+    if(fresh.diagnostics.length)return cached?.settings??settings
+    settingsMemo.set(path,{identity,settings}); if(settingsMemo.size>8)settingsMemo.delete(settingsMemo.keys().next().value)
+    return settings
+  })
 }
 
 /**

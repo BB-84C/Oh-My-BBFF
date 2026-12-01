@@ -223,7 +223,7 @@ export function createActivity({get,getSettings=()=>DEFAULT_TEAM_SETTINGS,logger
     }
     const p=get('sessionPersistence')
     if(!p?.stat||!p?.open)return{value:null,status:'unavailable',reason:'Session persistence is unavailable for the bounded summary scan'}
-    const snapshot=snapshotHint?.persistence===p&&snapshotHint?.snapshot?snapshotHint.snapshot:await p.stat(id,{signal})
+    const snapshot=snapshotHint?.persistence===p&&snapshotHint?.snapshot?snapshotHint.snapshot:statOf?await statOf(id,signal):await p.stat(id,{signal})
     if(!snapshot)return{value:null,status:'ready',reason:'No committed turn-end fact',scanned:0,key:'not-stored',persistence:p}
     // eventCount is OPTIONAL in the native contract. Reuse the same bounded point-probe
     // counter as activity.window; never treat an absent optimization as missing history.

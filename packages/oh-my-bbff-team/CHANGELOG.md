@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.8 — reduce roster filesystem work
+
+- A roster or panel read validates each shared Team file once and reuses an immutable snapshot across its rows. The next operation sees peer changes. Role admission still takes a fresh observation and writes still use the shared-home lock.
+- Cold activity and roster checks reuse native session locations when available. Team's fallback path lookup shares a bounded directory index instead of searching every bucket for each member.
+
 ## 1.0.7 — shared-home cutover safeguards
 
 - An unavailable ledger no longer triggers repeated full reads of member sessions. Team reports why the ledger is unavailable and leaves the existing files in place.

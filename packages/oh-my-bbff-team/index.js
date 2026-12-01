@@ -17,7 +17,7 @@
 import { homedir } from 'node:os'
 import { join, resolve, isAbsolute } from 'node:path'
 import { statSync, readFileSync } from 'node:fs'
-import { fileIdentity } from './lib/shared-store.js'
+import { fileIdentity, observeTeam, withTeamRead } from './lib/shared-store.js'
 import { loadCatalog, catalogPaths, routeText, ROLE_KINDS, DELEGATION_MODES, REUSE_MODES, LEADER_BRIEF_FIELDS } from './lib/catalog.js'
 import { createBindingStore } from './lib/bindings.js'
 import { createTree } from './lib/tree.js'
@@ -48,7 +48,6 @@ export const inject = ['tools']
 
 export const VERSION = PACKAGE_META.version
 const API_ROUTE = '/oh-my-bbff-team/api'
-const CATALOG_TTL_MS = 3_000
 
 export const FAMILY_DESCRIPTOR = Object.freeze({
   contract: 1,
@@ -80,17 +79,21 @@ export function apply(ctx, config = {}) {
   function getCatalog(agent) {
     const header = agent ? sessionHeaderFacts(agent.session?.header).value : undefined
     const cwd = header?.cwd || ''
-    const paths = catalogPaths({ home, cwd })
-    const key = cwd
-    const marks = `${stamp(paths.global)}|${stamp(paths.workspace)}`
-    const hit = catalogs.get(key)
-    if (hit && hit.marks === marks && Date.now() - hit.at < CATALOG_TTL_MS) return hit.catalog
-    const catalog = loadCatalog({ home, cwd })
-    catalogs.set(key, { marks, at: Date.now(), catalog })
-    if (catalog.errors.length && (!hit || hit.marks !== marks)) {
-      try { logger?.warn?.(`oh-my-bbff-team catalog: ${catalog.errors.join('; ')}`) } catch {}
-    }
-    return catalog
+    return observeTeam('catalog:'+dataDir+':'+cwd, () => {
+      const paths = catalogPaths({ home, cwd, exists:path=>stamp(path)!=='missing' })
+      const global = stamp(paths.global), workspace = stamp(paths.workspace), marks = `${global}|${paths.workspace}|${workspace}`
+      const hit = catalogs.get(cwd)
+      if (global !== null && workspace !== null && hit?.marks === marks) return hit.catalog
+      const catalog = loadCatalog({ home, cwd, paths })
+      if (global !== null && workspace !== null) {
+        catalogs.set(cwd, { marks, catalog })
+        if (catalogs.size > 256) catalogs.delete(catalogs.keys().next().value)
+      }
+      if (catalog.errors.length && (!hit || hit.marks !== marks)) {
+        try { logger?.warn?.(`oh-my-bbff-team catalog: ${catalog.errors.join('; ')}`) } catch {}
+      }
+      return catalog
+    })
   }
 
   // Binding compatibility is read-only. Preserve route identities and legacy
@@ -100,7 +103,7 @@ export function apply(ctx, config = {}) {
   const getTeamSettings = () => readTeamSettings({ home })
   // Team metadata ledger (derived, rebuildable SQLite): every repeated read answers from it.
   const ledger = createLedger({ file: join(dataDir, 'ledger.sqlite'), ringSize: getTeamSettings().activityMaxLimit, logger })
-  const tree = createTree(get, { bindings, ledger, getSettings: getTeamSettings, ...(Number.isSafeInteger(config.treeRevalidateMs) ? { coldRevalidateMs: config.treeRevalidateMs } : {}) })
+  const tree = createTree(get, { bindings, ledger, sessionRoot:join(home,'sessions'), getSettings: getTeamSettings, ...(Number.isSafeInteger(config.treeRevalidateMs) ? { coldRevalidateMs: config.treeRevalidateMs } : {}) })
   const enforcer = createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes, getTeamSettings, tree, getFormationState: agent => team.formations.list(agent), getContextFacts: id => team.ops.peekContext(id), onBindingInvalid: (agent, issue) => team.ops.recordBindingDiagnostic(agent.id, issue) })
   const team = createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings, tree, pendingFile: join(dataDir, 'compaction-pending.json'), formationsFile: join(dataDir, 'formations.json'), reportFile: join(dataDir, 'report-checkpoints.json'), reportImportFile: join(dataDir, 'report-import.json'), sessionRoot: join(home, 'sessions') })
   const configStore = createConfigStore(ctx, { home, onCommit: () => {
@@ -165,7 +168,7 @@ export function apply(ctx, config = {}) {
 
   // Contract v1.2 (additive, feature-detected): role badges for Team members and
   // subagents in the root's cards. Older roots simply lack the method.
-  const annotate = (ids) => {
+  const annotate = ids => withTeamRead(() => {
     const out = {}
     for (const id of ids) {
       const binding = bindings.get(String(id))
@@ -183,7 +186,7 @@ export function apply(ctx, config = {}) {
       }]
     }
     return out
-  }
+  })
   if (typeof ctx.inject === 'function') {
     ctx.inject([FAMILY_SERVICE], (scope) => {
       const family = scope.get(FAMILY_SERVICE)
@@ -214,7 +217,8 @@ export function apply(ctx, config = {}) {
     for await (const chunk of req) chunks.push(chunk)
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return {} }
   }
-  async function handler(req, res) {
+  const handler = (req,res) => req.method === 'GET' ? withTeamRead(() => request(req,res)) : request(req,res)
+  async function request(req, res) {
     try {
       const url = new URL(req.url || '/', 'http://local')
       const body = await readBody(req)
