@@ -24,10 +24,15 @@ async function assertTree(dir,{fingerprint=false}={}){
   const pending=[dir], rows=[];let count=0,total=0;
   while(pending.length){
     const at=pending.pop();
-    for(const item of await readdir(at,{withFileTypes:true})){
+    const items=await readdir(at,{withFileTypes:true}).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
+    for(const item of items){
+      if(!fingerprint&&at===dir&&(native?item.name.toLowerCase():item.name)==='storages')continue;
       if(++count>100_000)throw sourceBlocked('The source profile tree exceeds its verification bound.');
       const path=join(at,item.name);
-      if(item.isSymbolicLink()||reparse(path))throw sourceBlocked('The source profile contains a reparse point or junction.');
+      let linked;
+      try{linked=item.isSymbolicLink()||reparse(path);}
+      catch(e){const exists=await lstat(path).then(()=>true,x=>{if(x.code==='ENOENT')return false;throw x;});if(!exists)continue;throw e;}
+      if(linked)throw sourceBlocked('The source profile contains a reparse point or junction.');
       if(item.isDirectory()){
         pending.push(path);if(fingerprint)rows.push([relative(dir,path),'directory']);
       }else if(!item.isFile())throw sourceBlocked('The source profile contains an unsupported filesystem entry.');
@@ -81,6 +86,14 @@ function hazardousRows(bytes,dir){
   return [...found];
 }
 
+export async function bootstrapSourceStamp(dir,patchName){
+  const stamp=async path=>{
+    try{const a=await lstat(path,{bigint:true});return [a.dev,a.ino,a.size,a.mtimeNs,a.ctimeNs,a.nlink].join(':')+':'+a.isSymbolicLink();}
+    catch(e){if(e.code==='ENOENT')return 'missing';throw e;}
+  };
+  return (await Promise.all(['package.json',patchName].map(name=>stamp(join(dir,name))))).join('|');
+}
+
 // The only byte payload returned internally is the patch. Never return it to a browser.
 export async function readBootstrapSource(dir,patchName){
   if(basename(patchName)!==patchName)throw sourceBlocked('Invalid native profile patch name.');
@@ -93,13 +106,13 @@ export async function readBootstrapSource(dir,patchName){
   const specs=[], ids=[], hazards=[];
   for(const [id,value] of Object.entries(deps)){
     if(!pkg.test(id)||typeof value!=='string'||!value||value!==value.trim()||value.length>1024||/[\0\r\n]/.test(value))throw sourceBlocked('The source has an unsupported dependency declaration.',[rowName(id)??'dependency']);
-    if(/^link:/i.test(value)||/^file:/i.test(value)&&(!isAbsolute(value.slice(5))||!/\.tgz$/i.test(value))){hazards.push(id);continue;}
+    if(/^link:/i.test(value)||/^file:/i.test(value)&&(!isAbsolute(value.slice(5))||!/\.tgz$/i.test(value)||resolvesToSource(value,dir))){hazards.push(id);continue;}
     const spec=value.startsWith('file:')?value:`${id}@${value}`;
     if(!value.startsWith('file:')&&!/^(?:npm:[@\w./-]+@)?[\w.*^~+<>=| -]+$/i.test(value))throw sourceBlocked('Only registry dependencies and absolute tarballs can be copied.',[id]);
     specs.push(spec);ids.push(id);
   }
   const rowIds=[...hazards,...hazardousRows(patch,dir)];
-  if(rowIds.length)throw sourceBlocked('Fix the listed relative or linked dependencies and profile-local patch paths before copying.',rowIds);
+  if(rowIds.length)throw sourceBlocked('Fix the listed relative, linked, or source-local dependencies and patch paths before copying.',rowIds);
   const seal=createHash('sha256').update(manifest).update('\0').update(patch??'').digest('hex');
   return {specs,ids,patch,seal};
 }

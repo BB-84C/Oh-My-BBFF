@@ -66,7 +66,17 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         }});
         return send(res,...answer);
       }
-      if(profileSetup()?.isPending()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'ACTION_PENDING',message:'Profile setup is still being verified.'});
+      const setup=profileSetup();
+      let parsed;
+      const body=()=>parsed??=(async()=>{
+        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
+        try{const x=await readBody(req);return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
+      })();
+      if(setup?.isTopologyCommit?.()&&!['GET','HEAD','OPTIONS'].includes(method)){
+        const revoke=method==='POST'&&/^\/api\/v1\/devices\/[\da-f-]{36}\/revoke$/.test(path);
+        const stop=method==='POST'&&/^\/api\/v1\/(?:instances|profiles)\/[\w.-]{1,64}\/actions$/.test(path)&&(await body())?.action==='stop';
+        if(!revoke&&!stop)return send(res,409,{code:'ACTION_PENDING',message:'Profile setup is still being verified.'});
+      }
       if(method==='POST'&&path==='/api/v1/hub/shutdown'){
         if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
         send(res,202,{status:'draining'});void drain().catch(onError);return;
@@ -92,12 +102,6 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         if(!answer)return send(res,404,{code:'NOT_FOUND'});
         return send(res,answer.url?200:409,answer);
       }
-      const setup=profileSetup();
-      let parsed;
-      const body=()=>parsed??=(async()=>{
-        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
-        try{const x=await readBody(req);return x&&typeof x==='object'&&!Array.isArray(x)?x:null;}catch{return null;}
-      })();
       if(path==='/api/v1/profile-setup'||path.startsWith('/api/v1/profile-setup/')||method==='POST'&&path==='/api/v1/profiles'){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         if(setup&&!localValue?.startsWith('v2.'))return send(res,403,{code:'LOCAL_ONLY'});
@@ -137,12 +141,12 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       }
       if(method==='POST'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/actions'){
         if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'EXPECTED_JSON'});
-        let body;try{body=await readBody(req);}catch{return send(res,400,{code:'INVALID_BODY'});}
-        if(!body||Object.keys(body).length!==1||!['start','stop','restart'].includes(body.action))return send(res,400,{code:'INVALID_ACTION'});
+        const input=await body();if(!input)return send(res,400,{code:'INVALID_BODY'});
+        if(!input||Object.keys(input).length!==1||!['start','stop','restart'].includes(input.action))return send(res,400,{code:'INVALID_ACTION'});
         if(ctl.isBusy())return send(res,409,{code:'ACTION_PENDING'});
         const snapshot=ctl.view();
-        if((body.action==='start'&&['STARTING','READY','UNHEALTHY'].includes(snapshot.status))||(body.action==='stop'&&snapshot.status==='STOPPED'))return send(res,200,{status:snapshot.status});
-        const id=randomUUID();void (async()=>ctl.action(body.action))().catch(onError);
+        if((input.action==='start'&&['STARTING','READY','UNHEALTHY'].includes(snapshot.status))||(input.action==='stop'&&snapshot.status==='STOPPED'))return send(res,200,{status:snapshot.status});
+        const id=randomUUID();void (async()=>ctl.action(input.action))().catch(onError);
         return send(res,202,{operationId:id});
       }
       return send(res,404,{code:'NOT_FOUND'});

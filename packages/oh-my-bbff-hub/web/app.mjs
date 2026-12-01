@@ -1436,7 +1436,11 @@ async function readProfileSetup(force=false){
     if(!usable.some(choice=>choice.id===bootstrap.selected))bootstrap.selected=usable.find(choice=>choice.id===data.recommendedChoice)?.id??usable[0]?.id??null;
     if(bootstrap.receipt&&bootstrap.receipt.id===data.lastOperation?.id&&data.lastOperation.state!=='pending'){
       const receipt=bootstrap.receipt;bootstrap.receipt=null;bootstrap.error=setupFailure(data.lastOperation);
-      if(receipt.kind==='create'&&!bootstrap.error){$('profileName').value='';bootText($('profileFlash'),`${receipt.name} was created, stopped, with no workspaces assigned.`);}
+      if(receipt.kind==='create'&&!bootstrap.error){
+        $('profileName').value='';
+        const drift=data.lastOperation.warning?.code==='SOURCE_COMPOSITION_DRIFT'?` ${data.lastOperation.warning.message}`:'';
+        bootText($('profileFlash'),`${receipt.name} was created, stopped, with no workspaces assigned.${drift}`);
+      }
       if(bootstrap.error&&receipt.kind==='create'){rememberSourceError(data.lastOperation.error,receipt.source);bootText($('profileFlash'),sourceIds(data.lastOperation.error).length?'':bootstrap.error);}
       slowAt=0;
     }

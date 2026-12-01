@@ -4,9 +4,10 @@ import {once} from 'node:events';
 import {randomInt} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {createServer} from 'node:net';
-import {access,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
+import {access,cp,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {createRequire} from 'node:module';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {serveHub} from '../lib/hub.mjs';
@@ -39,7 +40,7 @@ async function fixture(t){
   const raw=windowsAdapter(), owned=x=>x.commandLine?.toLowerCase().includes(home.toLowerCase());
   const adapter={...raw,async inventory(reason){const s=await raw.inventory(reason);return {...s,processes:s.processes.filter(owned),uninspectablePids:[]};}};
   let hub, reloaded=false, closing;
-  const cli=args=>exec(process.execPath,[native,...args],{cwd:home,env,windowsHide:true,timeout:25000,maxBuffer:4*1024*1024});
+  const cli=(args,patch={})=>exec(process.execPath,[native,...args],{cwd:home,env:{...env,...patch},windowsHide:true,timeout:85000,maxBuffer:4*1024*1024});
   const run=nativeProfileRunner({home,entry:native,env});
   const restart=async()=>{await closing;reloaded=false;hub=await serveHub({home,port:hubPort,publicPort:escapePort,entry:native,adapter,env,bootstrapReload:()=>{const previous=hub;closing=previous.close().then(()=>{reloaded=true;});}});};
   t.after(async()=>{await hub?.close();const state=await read(paths.state).catch(()=>null);for(const r of Object.values(state?.instances??{})){if(!r.process)continue;
@@ -107,7 +108,17 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
     if(['FAILED','CONFLICT','BLOCKED'].includes(x.status))throw Error(x.lastError??x.status);
     return x.status==='READY'&&x.can.open;
   },45_000);
+  assert.equal((await read(f.paths.state)).instances.web.publicPort,f.escapePort);
   assert.equal((await read(f.paths.state)).instances.web.process,null);
+  assert.equal((await f.req('/api/v1/instances/web/actions',{action:'start'})).status,202);
+  await f.wait('kept Web READY alongside disjoint recovery',async()=>{
+    const x=(await f.req('/api/v1/instances')).value.instances.find(r=>r.profile==='web');
+    if(['FAILED','CONFLICT','BLOCKED'].includes(x.status))throw Error(x.lastError??x.status);
+    return x.status==='READY'&&x.can.open;
+  },45_000);
+  assert.ok((await read(f.paths.state)).instances[configured.escapeProfile].process);
+  assert.equal((await f.req('/api/v1/instances/web/actions',{action:'stop'})).status,202);
+  await f.wait('verified Web stop',async()=>!(await read(f.paths.state)).instances.web.launch);
   assert.equal((await f.req(target,{action:'stop'})).status,202);
   await f.wait('verified recovery stop',async()=>!(await read(f.paths.state)).instances[configured.escapeProfile].launch);
   assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
@@ -135,4 +146,47 @@ test('native already-partitioned state is not re-bootstrapped; clean Create rema
   const made=await f.result(await f.req('/api/v1/profiles',{profile:'clean-work',source:{kind:'clean-dsh'},expectedRevision:s.revision}));assert.equal(made.state,'succeeded',JSON.stringify(made));
   const state=await read(f.paths.state);assert.equal(state.topology.phase,'partitioned');assert.equal(state.escapeProfile,'web');assert.equal(state.defaultWorkProfile,'base');assert.equal(state.instances['clean-work'].launch,null);
   assert.deepEqual((await read(join(f.home,'profiles','clean-work','package.json'))).dependencies??{},{});
+});
+
+
+test('real dsh bbff-hub setup keeps customized Web stopped and offers Keep Web without hub.config.json',settings,async t=>{
+  const f=await fixture(t), web=await stageWeb(f), home=f.home, commandDir=join(home,'profiles','bbff-hub');
+  const installation=join(commandDir,'node_modules','oh-my-bbff-hub');
+  const source=fileURLToPath(new URL('../',import.meta.url)), require=createRequire(native), boot=await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')));
+  await mkdir(commandDir,{recursive:true});boot.initProfile(commandDir,['@deepseek-ai/dsh-base','oh-my-bbff-hub']);
+  await mkdir(installation,{recursive:true});
+  for(const piece of ['package.json','cordis.patch.yml','lib','bin','scripts','web'])await cp(join(source,piece),join(installation,piece),{recursive:true});
+  for(const dependency of ['yaml','koffi',`@koromix/koffi-win32-${process.arch}`]){
+    const dst=join(installation,'node_modules',dependency);await mkdir(dirname(dst),{recursive:true});
+    await cp(await realpath(join(source,'node_modules',dependency)),dst,{recursive:true});
+  }
+  // Only the fixture's occupied defaults are remapped. The native command
+  // profile, setup stock check, and both scheduled processes still run.
+  const hook=join(home,'setup-fixture.cjs'), scope=installation.replaceAll('\\','/').toLowerCase(), known=home.toLowerCase();
+  const code=`const {registerHooks}=require('node:module');const hookHome=${JSON.stringify(home)};if(process.env.DSH_HOME!==hookHome)throw Error('Foreign fixture home');
+registerHooks({load(url,ctx,next){const result=next(url,ctx), here=decodeURI(url).replaceAll('\\\\','/').toLowerCase();if(!here.includes(${JSON.stringify(scope+'/')}))return result;
+let text=String(result.source);if(/\\/lib\\/(?:hub-paths|state|managed|hub|remote\\/gate)\\.(?:mjs|js)$/.test(here)){
+text=text.replace(/\\b3079\\b/g,'${f.hubPort}').replace(/\\b3080\\b/g,'${f.escapePort}');}
+if(here.endsWith('/lib/windows.mjs')){const line='async inventory(reason){return handles?excludeVerifiedDoor(nativeInventory(handles,reason),handles):unsupported();},';if(!text.includes(line))throw Error('Fixture discovery hook drift');text=text.replace(line,'async inventory(reason){if(!handles)return unsupported();const found=await excludeVerifiedDoor(nativeInventory(handles,reason),handles);return {...found,uninspectablePids:[],processes:found.processes.filter(x=>x.commandLine?.toLowerCase().includes('+JSON.stringify(${JSON.stringify(known)})+'))};},');}
+return {...result,source:text};}});`;
+  await writeFile(hook,code);
+  const vbs=join(installation,'scripts','run-hidden.vbs'), wrapper=await readFile(vbs,'utf8'), marker='env("DSH_HOME") = WScript.Arguments(0)';assert.ok(wrapper.includes(marker));
+  await writeFile(vbs,wrapper.replace(marker,marker+'\nenv("NODE_OPTIONS") = "--require=" & q & "'+hook.replaceAll('\\','/')+'" & q'));
+  const env={NODE_OPTIONS:`--require="${hook.replaceAll('\\','/')}"`};
+  await assert.rejects(access(join(home,'hub.config.json')),{code:'ENOENT'});
+  try{
+    const {stdout}=await f.cli(['bbff-hub','setup'],env);
+    assert.match(stdout.split(/\r?\n/,1)[0],/Existing Web was kept stopped and unchanged/);
+    const s=await read(f.paths.state);assert.equal(s.instances.web.process,null);assert.equal(s.instances.web.launch,null);assert.equal(s.instances.web.desired,'stopped');
+    const origin=`http://127.0.0.1:${f.hubPort}`;
+    const cookie=(await openAuth(f.paths,new URL(origin).host,{initialize:false})).localSession().split(';',1)[0];
+    const response=await fetch(origin+'/api/v1/profile-setup',{headers:{Origin:origin,Cookie:cookie},signal:AbortSignal.timeout(6000)});
+    assert.equal(response.status,200);const plan=await response.json();assert.equal(plan.state,'first-run');assert.ok(plan.choices.some(c=>c.id==='keep-web'&&c.canPreview));
+    assert.deepEqual(await readFile(join(web.dir,'package.json')),web.manifest);assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
+    assert.equal(await readFile(join(web.dir,'storages','owner-fixture.txt'),'utf8'),'do not copy');
+    await assert.rejects(access(join(home,'hub.config.json')),{code:'ENOENT'});
+  }finally{
+    await f.cli(['bbff-hub','uninstall'],env);
+    await assert.rejects(access(join(commandDir,'hub-registration.json')),{code:'ENOENT'});
+  }
 });

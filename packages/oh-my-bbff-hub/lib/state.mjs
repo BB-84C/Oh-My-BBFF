@@ -42,7 +42,7 @@ export function validateState(s) {
   for(const [name,r] of rows){
   if(v2&&name!==DREAMING_PROFILE){
     const p=r?.publish;
-    if(typeof r?.autoStart!=='boolean'||!nonempty(r.settingsRevision)||r.settingsRevision.length>128||!object(p)||typeof p.enabled!=='boolean'||p.httpsPort!==null&&!isPort(p.httpsPort)||p.enabled&&(p.httpsPort===null||r.publicPort===null)||name!==s.escapeProfile&&r.publicPort===3080)bad();
+    if(typeof r?.autoStart!=='boolean'||!nonempty(r.settingsRevision)||r.settingsRevision.length>128||!object(p)||typeof p.enabled!=='boolean'||p.httpsPort!==null&&!isPort(p.httpsPort)||p.enabled&&(p.httpsPort===null||r.publicPort===null)||name!==s.escapeProfile&&r.publicPort===3080&&!(s.topology.phase==='fresh'&&name===primary&&s.profiles[name]?.bootstrapKeptWeb===true))bad();
     if(p.httpsPort!==null){if(exposed.has(p.httpsPort))bad();exposed.add(p.httpsPort);}
   }
   if(!r||!['stopped','running'].includes(r.desired)||!stamp(r.lastTransitionUtc)||!(r.lastFailure===null||nonempty(r.lastFailure))||!r.retry||!integer(r.retry.consecutiveFailures)||typeof r.retry.latched!=='boolean'||!(r.retry.nextAttemptAtUtc===null||stamp(r.retry.nextAttemptAtUtc)))bad();

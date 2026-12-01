@@ -10,13 +10,13 @@ import {openState} from '../lib/state.mjs';
 const load=async p=>import(p).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(p,import.meta.url).href)return {};throw e;});
 const {openAuth}=await load('../lib/auth.mjs'),{makeHttpServer}=await load('../lib/http.mjs');
 const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
-async function fixture(t){
+async function fixture(t,{profileSetup}={}){
   await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
   let now=Date.now(),port;const calls=[];
   const ctl={view:()=>({status:'STOPPED',operation:null}),logs:async n=>({lines:[String(n)]}),isBusy:()=>false,action:async n=>calls.push(n)};
   const directToken='A'.repeat(43);
-  const paired={cookieValue:()=>null,authenticate:async h=>h==='paired=fixture'?{id:'fixture-device'}:null,renew:()=> 'paired=fixture'};
-  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
+  const paired={cookieValue:()=>null,authenticate:async h=>h==='paired=fixture'?{id:'fixture-device'}:null,renew:()=> 'paired=fixture',revoke:async id=>{calls.push('revoke');return {id};}};
+  const srv=makeHttpServer({port:()=>port,ctl,auth:()=>auth,devices:()=>paired,profileSetup,published:host=>host==='fixture.invalid'?{authority:host,scheme:'https'}:null,openDirect:async()=>({url:`http://127.0.0.1:40929/?token=${directToken}`}),openInstance:async generation=>generation?{location:'http://127.0.0.1:40929/',cookie:'dsh-auth-test=fixture-native-cookie; HttpOnly; Path=/'}:{generation:'fixture'}});
   srv.listen(0,'127.0.0.1');await once(srv,'listening');port=srv.address().port;
   t.after(()=>{srv.closeAllConnections();return new Promise(resolve=>srv.close(resolve));});
   const auth=await openAuth(paths,`127.0.0.1:${port}`,{now:()=>now});
@@ -93,4 +93,16 @@ test('instance Open ticket is cookie-bound, single-use and does not return the n
   const other=await f.signin();assert.equal((await f.req(url,{headers:{Cookie:other.cookie}})).status,401);
   const first=await f.req(url,{headers:{Cookie:cookie+'; harmless-other-app=updated'}});assert.equal(first.status,303);assert.match(first.headers.get('location'),/^http:\/\/127\.0\.0\.1:40929/);
   assert.equal((await f.req(url,{headers:{Cookie:cookie}})).status,401);
+});
+
+
+test('topology commit fences starts but keeps Stop and device revoke available',async t=>{
+  let committing=true;
+  const f=await fixture(t,{profileSetup:()=>({isTopologyCommit:()=>committing,call:async()=>null})}), {cookie}=await f.signin();
+  const requestAction=action=>f.req('/api/v1/instances/web/actions',{method:'POST',headers:{Origin:f.origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({action})});
+  assert.equal((await requestAction('start')).status,409);
+  assert.equal((await requestAction('stop')).status,200);
+  const r=await f.req('/api/v1/devices/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/revoke',{method:'POST',headers:{Origin:f.origin,Cookie:cookie}});
+  assert.equal(r.status,200);assert.deepEqual(f.calls,['revoke']);
+  committing=false;assert.equal((await requestAction('start')).status,202);
 });

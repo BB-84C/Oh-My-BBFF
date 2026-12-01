@@ -294,8 +294,15 @@ export async function managedCommand(command,options={},deps={}){
     const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
     const fence=await partitionFence({home});
     if(fence.phase==='pending'||fence.phase==='armed'&&(!isV2(prior)||prior.topology.activationId!==fence.activationId))throw Error('Finish offline partition recovery before setup. No service was installed.');
-    const factoryFresh=!prior&&config.profile===PROFILE&&config.instancePort===3080&&!config.overlayFiles.length&&config.heapMiB===undefined;
-    if(factoryFresh)await (deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}))(['profiles','stock',PROFILE]);
+    let factoryFresh=!prior&&config.profile===PROFILE&&config.instancePort===3080&&!config.overlayFiles.length&&config.heapMiB===undefined;
+    let bootstrapFirstRun=false;
+    if(factoryFresh)try{await (deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}))(['profiles','stock',PROFILE]);}
+    catch(error){
+      if(error.code!=='STOCK_NOT_PRISTINE')throw error;
+      // A customized Web is work, not a stock recovery profile. Install the
+      // management UI without implicitly starting or altering that profile.
+      factoryFresh=false;bootstrapFirstRun=true;
+    }
     saved={...native,home,taskName:namedTask(home),carrier:caller,config,factoryFresh};
     await writeFileAtomic(path,JSON.stringify(saved)+'\n');
     const service=serviceFor(saved), web=useClient(saved);
@@ -333,7 +340,8 @@ export async function managedCommand(command,options={},deps={}){
         return {profile:v.profile,url:await web.open(),alreadyInstalled:false};
       }
       const inert=await web.status();if(inert.status!=='STOPPED'||inert.pid!==null||inert.desired!=='stopped')throw Error('Hub is not inert before profile Start');
-      if(interrupted)return {profile:config.profile,url:await web.open(),startNotSent:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
+      if(bootstrapFirstRun)return {profile:config.profile,url:await web.open(),bootstrapFirstRun:true};
+     if(interrupted)return {profile:config.profile,url:await web.open(),startNotSent:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
       await web.action('start');
       const attested=async()=>{const row=(await readSettings(home)).instances[config.profile];return (await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(row)).state==='owned';};
       const ready=await waitForSetup({web,config,attest:attested,interrupted:()=>interrupted});

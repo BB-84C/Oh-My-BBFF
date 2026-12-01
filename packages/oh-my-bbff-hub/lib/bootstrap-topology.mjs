@@ -3,12 +3,18 @@ import {lstat,mkdir,readdir,realpath,rename} from 'node:fs/promises';
 import {join,relative} from 'node:path';
 import {DREAMING_PROFILE,isPort,isV2,managedRows,newInstance} from './state.mjs';
 import {sameIdentity} from './windows.mjs';
+import {recordProfileLineage} from './profiles.mjs';
+import {verifyMemoryRole} from './partition-launch.mjs';
 
 const err=(code,message=code)=>Object.assign(Error(message),{code,status:409});
 const seal=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
-function staticState(s){const {revision,...value}=s;return value;}
+function staticState(s){
+  const {revision,...value}=s;
+  if(value.profiles)value.profiles=Object.fromEntries(Object.entries(value.profiles).map(([name,meta])=>{const {bootstrapHoldOnce,...steady}=meta;return [name,steady];}));
+  return value;
+}
 
-export function bootstrapTopology({paths,store,run,adapter,stopping=()=>false,serviceIdentity=()=>null}){
+export function bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort,stopping=()=>false,serviceIdentity=()=>null}){
   const stopped=s=>managedRows(s).every(([,r])=>!r.launch&&!r.process&&!r.operation&&r.desired==='stopped');
   async function preflightEscape(s,receipt){
     if(isV2(s)&&s.topology.phase==='partitioned')return 'The existing partitioned Hub must keep its current escape profile.';
@@ -29,23 +35,46 @@ export function bootstrapTopology({paths,store,run,adapter,stopping=()=>false,se
     const current=await run(['profiles','bootstrap-recovery',choice.escape]), proven=JSON.parse(current);
     if(proven.profileDir!==join(paths.home,'profiles',choice.escape)||proven.storageRoot!==join(proven.profileDir,'storages'))throw err('PROFILE_READBACK_FAILED');
     const blocker=await preflightEscape(store.snapshot());if(blocker)throw err('PROFILE_BUSY',blocker);
+    const keep=choice.id==='keep-web'?choice.template:null;
+    const recoveryPort=await allocateRecoveryPort([before.hubPort,...managedRows(before).flatMap(([,r])=>[r.publicPort,r.backendPort])]);
     await store.mutate(s=>{
       if(seal(staticState(s))!==seal(staticState(before))||!stopped(s))throw err('STALE_PLAN');
-      const main=s.profile??paths.profile, publicPort=isV2(s)?s.escapePort??3080:s.instances[main].publicPort??3080;
-      if(!isPort(publicPort)||publicPort===s.hubPort||Object.hasOwn(s.instances,choice.escape))throw err('PROFILE_READBACK_FAILED');
-      const others=Object.fromEntries(Object.keys(s.instances).map(k=>[k,newInstance()]));
-      Object.assign(s,{schemaVersion:2,profile:main,escapeProfile:choice.escape,escapePort:publicPort,defaultWorkProfile:null,topology:{phase:'fresh'},workspaceRules:[],
-        profiles:{...Object.fromEntries(Object.keys(others).map(k=>[k,{...s.profiles?.[k],awaitingIsolation:true}])),[choice.escape]:{bootstrapRecovery:true,createdByHub:true}},instances:{...others,[choice.escape]:newInstance({publicPort})}});
+      const main=s.profile??paths.profile;
+      if(!isPort(recoveryPort)||recoveryPort===s.hubPort||Object.hasOwn(s.instances,choice.escape)||keep&&keep!==main)throw err('PROFILE_READBACK_FAILED');
+      const others=Object.fromEntries(Object.entries(s.instances).map(([k,r])=>[
+        k,k===keep?{...newInstance(),...r}:newInstance()
+      ]));
+      const profiles=Object.fromEntries(Object.keys(others).map(k=>{
+        const meta={...s.profiles?.[k]};
+        if(k===keep){delete meta.awaitingIsolation;meta.bootstrapKeptWeb=true;meta.bootstrapHoldOnce=true;}else meta.awaitingIsolation=true;
+        return [k,meta];
+      }));
+      Object.assign(s,{schemaVersion:2,profile:main,escapeProfile:choice.escape,escapePort:recoveryPort,defaultWorkProfile:null,topology:{phase:'fresh'},workspaceRules:[],
+        profiles:{...profiles,[choice.escape]:{bootstrapRecovery:true,createdByHub:true}},instances:{...others,[choice.escape]:newInstance({publicPort:recoveryPort})}});
       delete s.worker;
     });
     return seal(staticState(store.snapshot()));
   }
   async function created(name,source){
-    const s=store.snapshot();if(!isV2(s))return; // Native profile is eligible for a later setup; don’t change schema here.
+    const s=store.snapshot();if(!isV2(s))return;
+    let metadata={createdByHub:true,bootstrapSource:source,awaitingIsolation:true};
+    if(s.topology.phase==='partitioned'&&s.defaultWorkProfile){
+      try{
+        const {profiles}=JSON.parse(await run(['profiles','list']));
+        const base=profiles.find(p=>p.name===s.defaultWorkProfile), actual=profiles.find(p=>p.name===name);
+        const memory=JSON.parse(await run(['profiles','memory-role',name]));
+        verifyMemoryRole({name,role:'interactive'},memory);
+        metadata={...metadata,...recordProfileLineage(base,actual),awaitingIsolation:false};
+      }catch{/* A clean or incompatible source remains staged until it has a verified binding. */}
+    }
     await store.mutate(next=>{
       if(Object.hasOwn(next.instances,name)||name===DREAMING_PROFILE)throw err('PROFILE_EXISTS');
-      next.profiles[name]={createdByHub:true,bootstrapSource:source,awaitingIsolation:true};next.instances[name]=newInstance();
+      next.profiles[name]=metadata;next.instances[name]=newInstance();
     });
+  }
+  async function failedCreate(name){
+    if(!isV2(store.snapshot())||typeof name!=='string')return;
+    await store.mutate(s=>{if(!Object.hasOwn(s.instances,name))s.profiles[name]={...s.profiles[name],unverified:true};});
   }
   async function undo(receipt,preserve){
     if(!receipt||await preflightEscape(store.snapshot(),receipt))throw err('UNDO_CONFLICT','A profile or launch changed after setup; nothing was replaced.');
@@ -69,6 +98,6 @@ export function bootstrapTopology({paths,store,run,adapter,stopping=()=>false,se
       });
     }catch(error){if(moved)throw Object.assign(err('PROFILE_SETUP_REPAIR_REQUIRED','Undo stopped after preserving profiles in the private Hub escrow.'),{partial:true});throw error;}
   }
-  return {preflightEscape,configure,created,undo};
+  return {preflightEscape,configure,created,failedCreate,undo};
 }
 const rowName=name=>typeof name==='string'&&/^[A-Za-z0-9][\w.-]{0,63}$/.test(name)&&!name.endsWith('.');

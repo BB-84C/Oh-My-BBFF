@@ -14,7 +14,7 @@ const diagnostics=e=>({code:e?.status?e.code:'PROFILE_UNAVAILABLE',message:e?.st
 const revisionState=s=>[s.schemaVersion,s.profile,s.topology,s.escapeProfile,s.defaultWorkProfile,Object.entries(s.instances).map(([k,x])=>[k,x.publicPort,x.autoStart,x.desired,x.launch?.generation??null])];
 
 /** The optional UI workflow never falls through to a legacy mutation route. */
-export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
+export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
   const file=join(paths.run,'profile-setup.json'), plans=new Map(), sources=new Map();
   let pending=null, newest=null;
   async function read(){
@@ -25,22 +25,24 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
   }
   const save=r=>writeFileAtomic(file,JSON.stringify(r)+'\n');
   async function source(name,{force=false}={}){
-    const stamp=now(), cached=sources.get(name);
-    if(!force&&cached&&stamp-cached.at<30_000)return cached.value;
+    let stamp;try{stamp=await run(['profiles','bootstrap-source-stamp',name]);}catch{}
+    const cached=sources.get(name);
+    if(!force&&cached&&stamp!==undefined&&stamp===cached.stamp)return cached.value;
     let value;
     try{const x=JSON.parse(await run(['profiles','bootstrap-source',name]));if(typeof x.seal!=='string')throw Error('Missing preimage');value={seal:x.seal};}
     catch(e){value={reason:e.status?e.message:'The source profile could not be verified.',rowIds:e.rowIds??[]};}
-    sources.set(name,{at:stamp,value});return value;
+    sources.set(name,{stamp,value});return value;
   }
   async function facts({force=false}={}){
     const record=await read(), s=snapshot(), inv=JSON.parse(await run(['profiles','list']));
     if(!Array.isArray(inv.names)||!Array.isArray(inv.profiles))throw err('PROFILE_UNAVAILABLE','Native profiles are unavailable.',503);
     const discovered=inv.profiles.filter(p=>p?.isWeb&&isInstanceProfile(p.name)), registered=isV2(s)&&s.topology.phase==='partitioned';
-    const state=record.state==='repair-needed'||record.lastOperation?.state==='pending'&&!pending?'repair-needed':registered?'ready':record.state;
+    const state=record.state==='repair-needed'||['configure','undo'].includes(record.lastOperation?.kind)&&record.lastOperation.state==='pending'&&!pending?'repair-needed':registered?'ready':record.state;
     const escape=registered?s.escapeProfile:record.escapeProfile, template=record.templateProfile??(registered?s.defaultWorkProfile:null);
     const available=discovered.filter(p=>p.name!==escape);
     const profiles=await Promise.all(available.map(async p=>{
-      const verified=await source(p.name,{force});
+      const interrupted=record.lastOperation?.kind==='create'&&record.lastOperation.state==='pending'&&!pending&&record.lastOperation.profile===p.name;
+      const verified=s.profiles?.[p.name]?.unverified||interrupted?{reason:'This profile was not fully created. Inspect or repair its files before using it.',rowIds:[]}:await source(p.name,{force});
       return {name:p.name,canUseAsSource:!!verified.seal,canMarkTemplate:!!verified.seal,...(verified.reason?{unavailableReason:verified.reason,rowIds:verified.rowIds}:{}),seal:verified.seal??null};
     }));
     const existingWeb=available.some(p=>p.name==='web')?'web':null;
@@ -95,9 +97,9 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       changes:input.action==='undo'?[{label:'Previous setup',text:'Restore the earlier Hub profile markings and escrow the new unused profiles.'}]:[{label:'Existing Web',text:'Keep the original profile and its data unchanged.'},{label:'Recovery',text:'Create a separate clean recovery profile.'}],
       blockers:blocks,canApply,expiresAtUtc:new Date(expiresAt).toISOString()};
   }
-  function queue(kind,fn){
+  function queue(kind,fn,profile){
     if(pending)throw err('ACTION_PENDING');
-    const value={id:randomUUID(),kind,state:'pending',error:null};pending=value;
+    const value={id:randomUUID(),kind,state:'pending',error:null,...(profile?{profile}:{})};pending=value;
     void Promise.resolve().then(()=>exclusive(()=>withFileLock(file,async()=>{
       const record=await read();
       try{
@@ -107,7 +109,8 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
         if(restart)setImmediate(reload);
       }catch(error){
         value.state='failed';value.error=diagnostics(error);newest={...value};
-        await save({...await read(),...(error.partial?{state:'repair-needed'}:{}),lastOperation:newest});
+        if(kind==='create'&&error.partial)await failedCreate(profile);
+        await save({...await read(),...(error.partial&&kind!=='create'?{state:'repair-needed'}:{}),lastOperation:newest});
       }
     }))).catch(error=>{newest={...value,state:'failed',error:diagnostics(error)};}).finally(()=>{pending=null;});
     return {operationId:value.id};
@@ -157,12 +160,12 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       const original=input.source.kind==='profile'?eligible(live,input.source.profile):null;stale(live,input.expectedRevision);
       await save({...record,lastOperation:value});
       const result=JSON.parse(await run(['profiles','bootstrap-create',input.profile,input.source.kind,input.source.profile??'',original?.seal??'',bbffVersion??'']));
-      try{if(result.name!==input.profile)throw err('PROFILE_READBACK_FAILED');await created(input.profile,input.source);}
+      try{if(result.name!==input.profile)throw err('PROFILE_READBACK_FAILED');await created(input.profile,input.source);if(result.drift)value.warning={code:'SOURCE_COMPOSITION_DRIFT',message:'Native readback resolved a different bundle version or order than the source.',...result.drift};}
       catch(error){error.partial=true;throw error;}
       return record;
-    });
+    },input.profile);
   }
-  return {isPending:()=>pending!==null,async call({method,path,viewer,body}){
+  return {isTopologyCommit:()=>pending?.kind==='configure'||pending?.kind==='undo',async call({method,path,viewer,body}){
     const adding=path==='/api/v1/profiles'&&method==='POST';
     if(!adding&&path!==base&&!path.startsWith(base+'/'))return null;
     if(!viewer.local)return adding?null:[403,{code:'LOCAL_ONLY'}];

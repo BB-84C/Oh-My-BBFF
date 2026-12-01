@@ -9,7 +9,7 @@ import {writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
-import {bootstrapEscrowSeal,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
+import {bootstrapEscrowSeal,bootstrapSourceStamp,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
 
 const exec=promisify(execFile);
 const error=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -96,6 +96,9 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       const p=await describe(n,argv[2],true);
       return JSON.stringify(p.bundles.filter(r=>r.enabled&&/^oh-my-bbff(?:-|$)/.test(r.id)).map(({id,sharedHome})=>({id,sharedHome})));
     }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-source-stamp'&&argv.length===3){
+      return await bootstrapSourceStamp(await profileDir(n,argv[2]),n.boot.PROFILE_PATCH_FILENAME);
+    }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-source'&&argv.length===3){
       const dir=await profileDir(n,argv[2]);
       if(!(await describe(n,argv[2])).isWeb)throw sourceBlocked('The source is not a verified native Web profile.');
@@ -105,6 +108,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-create'&&argv.length===7){
       const [, ,name,kind,source,expectedSeal,pin]=argv;
       if(!isInstanceProfile(name)||!['profile','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
+      const original=kind==='profile'?await describe(n,source):null;
       const plan=kind==='profile'?await readBootstrapSource(await profileDir(n,source),n.boot.PROFILE_PATCH_FILENAME):null;
       if(plan&&plan.seal!==expectedSeal)throw error('STALE_SOURCE');
       if(kind==='clean-dsh-bbff'&&!/^\d+\.\d+\.\d+$/.test(pin))throw error('BBFF_NOT_AVAILABLE');
@@ -123,7 +127,11 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_READBACK_FAILED');
         if(plan?.patch&&!plan.patch.equals(await readFile(join(dest,n.boot.PROFILE_PATCH_FILENAME))))throw error('PROFILE_READBACK_FAILED');
         const seal=kind==='recovery'||kind==='clean-dsh-bbff'?await bootstrapEscrowSeal(dest):(await readBootstrapSource(dest,n.boot.PROFILE_PATCH_FILENAME)).seal;
-        return JSON.stringify({name,seal});
+        const drift=original?{
+          versions:original.bundles.filter(x=>verified.bundles.find(y=>x.id===y.id)?.version!==x.version).map(x=>x.id),
+          order:JSON.stringify(original.bundles.map(x=>x.id))!==JSON.stringify(verified.bundles.map(x=>x.id))
+        }:null;
+        return JSON.stringify({name,seal,...(drift&&(drift.versions.length||drift.order)?{drift}:{})});
       }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true});}
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-clean-host'&&argv.length===2){

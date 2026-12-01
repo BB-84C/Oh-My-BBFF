@@ -33,6 +33,15 @@ test('literal paths into the source are refused by row id, including nested inse
   await writeFile(f.patch,`- id: custom-row\n  config:\n    file: ${direct}\n- insert:\n    - id: provider-local\n      name: ${uri}\n- id: native-relative\n  config:\n    file: ./secret.json\n- id: computed\n  config:\n    file: !!js ctx.get('profileContext').dir + '/artifact'\n`);
   await assert.rejects(readBootstrapSource(f.dir,'cordis.patch.yml'),e=>e.code==='SOURCE_BLOCKED'&&e.rowIds?.join(',')==='custom-row,native-relative,provider-local');
 });
+test('source-local absolute tarballs are refused and storages are intentionally not walked',async()=>{
+  const f=await fixture(), tarball=join(f.dir,'embedded.tgz');await writeFile(tarball,'not a real package');
+  await f.write({'embedded-plugin':'file:'+tarball});
+  await assert.rejects(readBootstrapSource(f.dir,'cordis.patch.yml'),e=>e.code==='SOURCE_BLOCKED'&&e.rowIds?.join(',')==='embedded-plugin');
+  await f.write({});const target=join(f.root,'other-storage');await mkdir(target);
+  await symlink(target,join(f.dir,'storages'),process.platform==='win32'?'junction':'dir');
+  const result=await readBootstrapSource(f.dir,'cordis.patch.yml');assert.deepEqual(result.specs,[]);
+});
+
 test('source refuses a nested reparse point without reading the target',async()=>{
   const f=await fixture(), nested=join(f.dir,'node_modules'), external=join(f.root,'elsewhere');await mkdir(nested);await mkdir(external);await writeFile(join(external,'sentinel'),'do not copy');
   await symlink(external,join(nested,'fixture-link'),process.platform==='win32'?'junction':'dir');

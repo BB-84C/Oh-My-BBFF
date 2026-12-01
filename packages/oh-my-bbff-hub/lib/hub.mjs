@@ -66,6 +66,22 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   const snapshot=store.snapshot, row=key=>key===DREAMING_PROFILE?snapshot().worker:snapshot().instances[key];
   const hasGate=key=>options.door?options.door.has(row(key)?.publicPort):gates.has(key);
   const recovery=key=>snapshot().escapeProfile===key&&snapshot().profiles[key]?.bootstrapRecovery===true;
+  const keptWeb=key=>key===PROFILE&&snapshot().profile===key&&snapshot().topology.phase==='fresh'&&snapshot().profiles[key]?.bootstrapKeptWeb===true;
+  const bootstrapRoot=key=>recovery(key)?join(paths.home,'profiles',key,'storages'):keptWeb(key)?join(paths.home,'storages'):null;
+  async function physicalRoot(dir){
+    if(!dir)return null;
+    try{const st=await lstat(dir);if(!st.isDirectory()||st.isSymbolicLink()||resolve(await realpath(dir)).toLowerCase()!==resolve(dir).toLowerCase())throw failure('PARTITION_UNVERIFIED');}
+    catch(e){if(e.code!=='ENOENT')throw e;}
+    return resolve(dir).toLowerCase();
+  }
+  async function assertBootstrapWriter(key){
+    const target=await physicalRoot(bootstrapRoot(key));
+    for(const [other,r] of launched()){
+      if(other===key)continue;
+      const candidate=await physicalRoot(r.launch.storageRoot??bootstrapRoot(other));
+      if(!candidate||candidate===target)throw failure('SHARED_STORAGE_BUSY');
+    }
+  }
   let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl;
   let proof=null,commissioningHold=false;
   const topology=()=>snapshot().topology;
@@ -90,7 +106,8 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     if(authorizeTopology)return await authorizeTopology({paths,state:current,profile:key,role});
     const fence=await partition.partitionFence({home:paths.home});
     if(current.topology.phase==='fresh'){
-      if(!['clear','rolled-back'].includes(fence.phase)||role!=='escape'||key!==PROFILE&&!recovery(key))throw failure('PARTITION_UNVERIFIED');
+      if(!['clear','rolled-back'].includes(fence.phase)||(!keptWeb(key)&&(role!=='escape'||key!==PROFILE&&!recovery(key))))throw failure('PARTITION_UNVERIFIED');
+      if(start&&bootstrapRoot(key))await assertBootstrapWriter(key);
       if(recovery(key)&&start)await profileRunner(['profiles','bootstrap-recovery',key]);
       return null;
     }
@@ -110,6 +127,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   async function assertConcurrency(key){
     const peers=launched().filter(([name])=>name!==key).map(([name])=>name);
     if(!peers.length)return;
+    if(bootstrapRoot(key)&&peers.every(p=>bootstrapRoot(p)))return; // only one customized profile; verified stock recovery mounts no BBFF bundle
     for(const p of [...peers,key]){
       let items;
       try{items=JSON.parse(await profileRunner(['profiles','capabilities',p]));}catch{throw Object.assign(failure('SHARED_HOME_UNVERIFIED'),{message:`Cannot verify installed BBFF capabilities for ${p}.`});}
@@ -120,6 +138,10 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   }
   async function launchBinding(key){
     const binding=await authorized(key,{start:true});
+    if(keptWeb(key))return {overlay:'[]\n',assertComposition:dump=>{
+      const found=/^- id: storage-json\s*\r?\n((?:[ \t].*\r?\n)*)(?=^- id: |$)/m.exec(dump)?.[1];
+      if(!found||!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')")||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
+    }};
     if(!binding||key===snapshot().escapeProfile)return binding;
     let installed;
     try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
@@ -136,10 +158,10 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   const writerStatus=()=>scans.status().stale?null:unmanaged;
   async function peer(key,id){
     if(await options.peer?.(id))return true;
-    const targetRoot=bindingFor(key)?.storageRoot;
+    const targetRoot=bindingFor(key)?.storageRoot??bootstrapRoot(key);
     for(const [other,ops] of opsByName){
       if(other===key)continue;
-      const binding=bindingFor(other), peerRoot=binding?.storageRoot;
+      const binding=bindingFor(other), peerRoot=binding?.storageRoot??bootstrapRoot(other);
       const distinct=targetRoot&&peerRoot&&resolve(targetRoot).toLowerCase()!==resolve(peerRoot).toLowerCase();
       if((distinct||authorizeTopology)&&await ops.attestPeer?.(row(other),id,binding,{requireListener:false}))return true;
     }
@@ -265,7 +287,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&unmanaged?'WARNING: another serving DSH could share this storage. Inspect ownership before starting another instance.':null;
-    return {...safe,status,lastError:needsIsolation?'Profile created. Verified storage isolation is required before starting it.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+    return {...safe,status,lastError:needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
       sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
@@ -491,7 +513,9 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     await options.door?.sync(snapshot());
     await expose?.reconcileJournal();
     if(!options.preserveRuntime)for(const k of supervisors.keys()){
-      const r=row(k);if(!r.launch&&r.desired!==(r.autoStart?'running':'stopped'))await store.update(x=>{x.desired=x.autoStart?'running':'stopped';},k);
+      const r=row(k);
+      if(keptWeb(k)&&snapshot().profiles[k]?.bootstrapHoldOnce)await store.mutate(s=>{delete s.profiles[k].bootstrapHoldOnce;});
+      else if(!r.launch&&r.desired!==(r.autoStart?'running':'stopped'))await store.update(x=>{x.desired=x.autoStart?'running':'stopped';},k);
     }
   }catch(e){await Promise.allSettled([...gates.values()].map(g=>g.close()));throw e;}
   return {supervisors,attach,exclusive,worker:workerSupervisor,hasPending:()=>pending.size>0,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
@@ -701,10 +725,10 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     }
     if(!maintenance){
       const run=options.profileRunner??nativeProfileRunner({home:actualHome,entry:options.entry,dshNode:options.dshNode,env:options.env});
-      const lifecycle=bootstrapTopology({paths,store,run,adapter,stopping:()=>!!fleet?.hasPending()||!!supervisor?.isActionPending?.(),serviceIdentity:()=>registeredIdentity});
+      const lifecycle=bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort:excluded=>selectPublicPort('auto',[door?.controlPort,...excluded]),stopping:()=>!!fleet?.hasPending()||!!supervisor?.isActionPending?.(),serviceIdentity:()=>registeredIdentity});
       profileSetup=makeProfileSetup({paths,run,snapshot:store.snapshot,bbffVersion:manifest.bootstrapBbffVersion??null,exclusive:fleet?.exclusive,
         preflightEscape:async(...args)=>!serviceId&&!options.bootstrapReload?'Profile setup requires a registered Hub service.':await lifecycle.preflightEscape(...args),
-        configure:lifecycle.configure,undo:lifecycle.undo,reload:options.bootstrapReload??(()=>void close().catch(onError)),
+        configure:lifecycle.configure,undo:lifecycle.undo,failedCreate:lifecycle.failedCreate,reload:options.bootstrapReload??(()=>void close().catch(onError)),
         created:async(name,source)=>{await lifecycle.created(name,source);await fleet?.attach(name);}});
     }
     if(adoptionStamp)try{await unlink(handoff);}catch(e){if(e.code!=='ENOENT')await discardHandoff('unconsumable');}

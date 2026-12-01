@@ -49,7 +49,7 @@ For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the n
 
 ## Set up work profiles from the Hub
 
-On the local Hub page, **Keep Web** leaves your existing Web profile unchanged, marks it as the template, and creates a separate clean recovery profile with its own storage. Stop the current managed instance explicitly if the review lists it as a blocker. The Hub reloads after the change; it does not start a new DSH process automatically.
+On the local Hub page, **Keep Web** leaves your existing Web profile unchanged, keeps its URL and ability to start, marks it as the template, and creates a clean recovery profile with a separate port and storage root. The original Web keeps using its default storage root and cannot start if another running instance uses that root. Stop the current managed instance explicitly if the review lists it as a blocker. The Hub reloads after the change without starting a new DSH process. First setup for a customized Web opens this review instead of starting Web as the recovery instance.
 
 **Create a profile** can use an eligible existing Web profile or clean DSH. Copying re-adds the source's native dependency specs and keeps its patch bytes as-is, but does not copy sessions, workspace or schedule data, or other profile-local state. Linked dependencies, relative file dependencies, junctions, and patch rows that point into the source profile are refused. Created profiles stay stopped and unassigned. Starting a new work profile still requires a verified storage-isolation binding.
 
