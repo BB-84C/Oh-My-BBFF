@@ -1,5 +1,6 @@
 import {fileURLToPath} from 'node:url';
 import {windowsPowerShell} from './windows-powershell.mjs';
+import {makeHandleAdapter} from './native-handle.mjs';
 const helper=fileURLToPath(new URL('./windows-identity.ps1',import.meta.url));
 const fields=['pid','creationKey','executable','commandLine','sessionId','ownerId'];
 export const sameIdentity=(a,b)=>!!a&&!!b&&fields.every(k=>a[k]===b[k]);
@@ -13,6 +14,7 @@ export function windowsAdapter(platform=process.platform) {
   };
   return {
     get supported(){return platform==='win32';},
+    handles:platform==='win32'?makeHandleAdapter({platform}):undefined,
     inspect:pid=>call(['identity',String(pid)]),inventory:()=>call(['inventory',String(process.pid)]),listener:port=>call(['listener',String(port)]),
     census:ports=>call(['census',String(process.pid),Buffer.from(JSON.stringify([...new Set(ports)])).toString('base64')]),
     async terminateHub(expected){

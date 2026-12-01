@@ -133,7 +133,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     const p=hubPaths(paths.home,key), isEscape=key===snapshot().escapeProfile;
     await mkdir(p.cwd,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const st=await lstat(p.cwd);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub runtime directory');
-    const base=launchOps({...options,paths:p,hubPort:port,adapter,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:tailscale?[tailscale.hostname]:[],...(isEscape?{overlayFiles:[],heapMiB:undefined}:{})});
+    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:tailscale?[tailscale.hostname]:[],...(isEscape?{overlayFiles:[],heapMiB:undefined}:{})});
     const verify=listenerProof({adapter,candidate:()=>row(key),ready:()=>checkReady(key),pollMs:0,onLost:()=>gates.get(key)?.dropOld(null)});
     listenerProofs.set(key,verify);
     await bindInstanceGate(key,base,verify);
@@ -155,34 +155,35 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     if(options.dreamingControl){workerControl=options.dreamingControl;return;}
     if(!proof)return;
     const worker=partitionRow(DREAMING_PROFILE);if(!worker)return;
-    const p=await partition.privateWorkerPaths(hubPaths(paths.home,DREAMING_PROFILE),worker), secret=await partition.workerSecret(paths);
+    const p=await partition.privateWorkerPaths(hubPaths(paths.home,DREAMING_PROFILE),worker);
+    const secretFor=async r=>r?.launch?(await partition.workerGenerationSecret(p,r.launch.generation))??await partition.workerSecret(paths,{initialize:false}):null;
     if(!row(DREAMING_PROFILE)){
       if(options.preserveRuntime)return;
       await store.mutate(s=>{s.worker=emptyInstance();s.worker.desired='running';});
     }
     // An explicit local stop is durable across Hub restarts and plugin edits.
     const workerStore={snapshot:()=>({instances:{[DREAMING_PROFILE]:row(DREAMING_PROFILE)}}),update:fn=>store.mutate(s=>{fn(s.worker);s.worker.lastTransitionUtc=new Date().toISOString();})};
-    const control=getEndpoint=>partition.createDreamingControl({proof,getEndpoint,getSecret:()=>secret});
+    const control=(getEndpoint,getSecret)=>partition.createDreamingControl({proof,getEndpoint,getSecret});
     const verify=listenerProof({adapter,pollMs:0,candidate:()=>row(DREAMING_PROFILE),ready:()=>{
       const v=workerSupervisor?.view();return v?.status==='READY'&&!v.verificationPending&&!v.operation?row(DREAMING_PROFILE):null;
     }});
     listenerProofs.set(DREAMING_PROFILE,verify);
-    const base=launchOps({...options,paths:p,hubPort:port,adapter,stablePort:true,excludePorts:()=>ports(),peer:id=>peer(DREAMING_PROFILE,id),partitionSpec:()=>launchBinding(DREAMING_PROFILE),
-      env:{...(options.env??process.env),[partition.CONTROL_ENV]:secret},authorities:[],privateProbe:async(origin,r,identity)=>{
-        // This health probe runs after supervisor reconciliation, including
-        // during STARTING; it must not depend on public READY status.
-        try{const binding=bindingFor(DREAMING_PROFILE);if(!binding||!await base.attestPeer(r,identity,binding))return false;
-          await control(()=>origin).status();return true;
+    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,excludePorts:()=>ports(),peer:id=>peer(DREAMING_PROFILE,id),partitionSpec:()=>launchBinding(DREAMING_PROFILE),
+      spawnEnv:async spec=>({[partition.CONTROL_ENV]:await partition.workerGenerationSecret(p,spec.generation,{initialize:true})}),
+      retireGeneration:gen=>partition.retireWorkerSecret(p,gen),authorities:[],privateProbe:async(origin,r,identity)=>{
+        try{const binding=bindingFor(DREAMING_PROFILE);if(!binding||!await actorVerified(r,identity,binding))return false;
+          await control(()=>origin,()=>secretFor(r)).status();return true;
         }catch{return false;}
       }});
     opsByName.set(DREAMING_PROFILE,base);
     const endpoint=r=>r?`http://127.0.0.1:${r.backendPort}`:null;
-    const passiveControl=control(()=>endpoint(verify.current()));
-    const activeControl=control(async()=>{
+    const actorVerified=(r,id,binding)=>nativeAdapter.handles?base.handle(r)?.active():base.attestPeer(r,id,binding);
+    workerControl={status:()=>{
+      const r=verify.current();return control(()=>endpoint(r),()=>secretFor(r)).status();
+    },change:input=>{
       const r=verify.current(), binding=bindingFor(DREAMING_PROFILE);
-      return r&&binding&&sameIdentity(await nativeAdapter.inspect(r.process.pid),r.process)&&await base.attestPeer(r,r.process,binding)?endpoint(r):null;
-    });
-    workerControl={status:passiveControl.status,change:activeControl.change};
+      return control(async()=>r&&binding&&await actorVerified(r,r.process,binding)?endpoint(r):null,()=>secretFor(r)).change(input);
+    }};
     const ops={...base,preflight:async()=>{await authorized(DREAMING_PROFILE,{start:true});await assertConcurrency(DREAMING_PROFILE);return base.preflight();}};
     workerSupervisor=makeSupervisor({store:workerStore,ops,profile:DREAMING_PROFILE,exclusive,fresh,memoryLimit:options.memoryLimit});
   }
@@ -561,22 +562,24 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     const pendingPartition=await partition.partitionFence({home:actualHome});
     const maintenance=cutoverFrozen(boot);
     if(pendingPartition.phase==='pending'&&!options.authorizeTopology&&!maintenance)throw Error('Partition migration is pending; no DSH process was started');
-    store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh});
+    let adoptionPath, adoptionStamp;
+    const handoff=join(paths.run,'adopt-only.json');
+    if(serviceId)try{
+      const st=await lstat(handoff);if(!st.isFile()||st.isSymbolicLink()||st.size>1024)throw Error('Unsafe Hub adoption receipt');
+      adoptionStamp=JSON.parse(await readFile(handoff,'utf8')).stamp;
+      const saved=await readSettings(actualHome).catch(e=>{throw Error('Hub adoption requires existing state',{cause:e});});
+      if(!isV2(saved)||adoptionStamp!==runtimeStamp(saved))throw Error('Hub adoption receipt disagrees with saved generations');
+      adoptionPath=handoff;
+    }catch(e){if(e.code!=='ENOENT')throw e;}
+    store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh,adoptionStamp});
     if(!isV2(store.snapshot())&&pendingPartition.phase==='armed'&&!maintenance)throw Error('Partition is committed but Hub v2 state has not been activated');
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
-    let adoptionPath;
     if(maintenance){
       const view=()=>({profile,desired:'stopped',status:'STOPPED',pid:null,publicPort:null,lastError:'A local cutover is holding DSH offline.'});
       supervisor={view,logs:async()=>({lines:[],truncated:false}),isActionPending:()=>true,close:async()=>{}};
     }else if(isV2(store.snapshot())){
       if(relay)throw Error('Relay is not supported by the multi-profile Hub');
-      const handoff=join(paths.run,'adopt-only.json');
-      if(serviceId)try{
-        const st=await lstat(handoff);if(!st.isFile()||st.isSymbolicLink()||st.size>1024)throw Error('Unsafe Hub adoption receipt');
-        if(JSON.parse(await readFile(handoff,'utf8')).stamp!==runtimeStamp(store.snapshot()))throw Error('Hub adoption receipt disagrees with saved generations');
-        adoptionPath=handoff;
-      }catch(e){if(e.code!=='ENOENT')throw e;}
       fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,preserveRuntime:!!adoptionPath});
       supervisor=fleet.supervisors.get(profile);
     } else {
@@ -600,7 +603,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(servePlan)addRoutes(servePlan.hub,{...servePlan.web,scheme:'https',origin:`https://${servePlan.web.authority}`});
     tailControl=tailscaleControl(servePlan,{snapshotDir:paths.run,run:tailscaleRunner});
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
-    const legacyOps=createLaunchOps({paths,hubPort:port,adapter:legacyCensus.adapter,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
+    const legacyOps=createLaunchOps({paths,hubPort:port,adapter:legacyCensus.adapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
     ops={...legacyOps,async probe(r,id){return await legacyCensus.adapter.listener(r.backendPort)===id.pid?legacyOps.probe(r,id):{healthy:false};}};
     supervisor=makeSupervisor({store,ops,profile,fresh:legacyCensus.fresh,memoryLimit:options.memoryLimit});
     startLegacy=()=>{

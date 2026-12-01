@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { sameIdentity } from './windows.mjs';
+import {generationHandles} from './generation-handle.mjs';
+import {nativeHandshake,nativeSigningKey} from './native-handshake.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
@@ -55,7 +57,7 @@ export async function entryPath(input){
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false}){
   let resolved, lastLog=null, cachedToken=null, canaryCookie=null;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
@@ -96,7 +98,16 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return r;
   }
   const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
+  async function handshake(row){
+    if(privateProbe)return {state:'retry'};
+    try{const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
+      return await nativeHandshake({port:row.backendPort,token,secret:await nativeSigningKey(paths.home)});
+    }catch{return {state:'retry'};}
+  }
+  const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
   return {
+    handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),
+    async retire(row){await actors?.retire(row);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
       // Raw startup logs remain in the ACL-protected Hub directory. Only this
@@ -144,14 +155,22 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async spawn(spec){
       const fd=await open(paths.generation(spec.generation).log,'wx',0o600);
       try{
-        const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env:childEnv,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
-        await once(child,'spawn');child.unref();const found=await adapter.inspect(child.pid);
-        return matchesSpec(found,spec)?found:null;
+        const env=spawnEnv?{...childEnv,...await spawnEnv(spec)}:childEnv;
+        const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
+        await once(child,'spawn');
+        try{const found=actors?await actors.recordSpawn(spec,child.pid):await adapter.inspect(child.pid);
+          return matchesSpec(found,spec)?found:null;
+        }finally{child.unref();}
       }finally{await fd.close();}
     },
     async reconcile(row){
       if(!row.launch)return {state:'gone'};
       const spec=await receipt(row);lastLog=spec.generation;
+      if(actors&&row.process){
+        const found=await actors.adopt(row);
+        if(found.state!=='owned')return found;
+        return {...found,competingPids:(await unverified(await adapter.inventory(),found.identity)).map(x=>x.pid)};
+      }
       const list=await adapter.inventory();
       if(!list.sessionId)return conflict('Not in an interactive login session');
       const report=async identity=>({state:'owned',identity,competingPids:(await unverified(list,identity)).map(x=>x.pid)});

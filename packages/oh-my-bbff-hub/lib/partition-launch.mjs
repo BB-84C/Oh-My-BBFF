@@ -1,6 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {lstat,readFile,realpath,mkdir,writeFile} from 'node:fs/promises';
+import {lstat,readFile,realpath,mkdir,writeFile,unlink} from 'node:fs/promises';
 import {isAbsolute,join,resolve} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
@@ -225,8 +225,10 @@ export function assertComposition(dump,profile,{armSchedules=profile.armSchedule
     if(!cfg.some(line=>line.match(/^    commissioningId: ['"]?([a-f0-9]{64})['"]?$/)?.[1]===profile.commissioningId)||!cfg.includes(`    commissioningResume: ${profile.commissioningResume}`))throw Error('Wrong effective worker commissioning input');
   }
 }
-export async function workerSecret(paths){
-  const file=join(paths.auth,'dreaming-control.key');
+const workerKeyFile=(paths,generation)=>paths.generation(generation).receipt.replace(/\.json$/,'.control-key');
+async function readWorkerSecret(file,initialize){
+  if(!initialize){let value;try{value=(await regular(file)).toString('ascii');}catch(e){if(e.code==='ENOENT')return null;throw e;}
+    if(!/^[\w-]{43}$/.test(value))throw Error('Invalid private Dreaming control key');return value;}
   return withFileLock(file,async()=>{
     let value;try{value=(await regular(file)).toString('ascii');}
     catch(e){if(e.code!=='ENOENT')throw e;value=randomBytes(32).toString('base64url');await writeFile(file,value,{flag:'wx',mode:0o600});}
@@ -234,6 +236,9 @@ export async function workerSecret(paths){
     return value;
   });
 }
+export const workerSecret=(paths,{initialize=true}={})=>readWorkerSecret(join(paths.auth,'dreaming-control.key'),initialize);
+export const workerGenerationSecret=(paths,generation,{initialize=false}={})=>readWorkerSecret(workerKeyFile(paths,generation),initialize);
+export const retireWorkerSecret=(paths,generation)=>unlink(workerKeyFile(paths,generation)).catch(e=>{if(e.code!=='ENOENT')throw e;});
 export async function privateWorkerPaths(paths,worker){
   const cwd=join(paths.home,'dreaming');await vetPartitionPath(paths.home,cwd,{required:true});
   return {...paths,profile:WORKER,cwd,profileDir:worker.profileDir};

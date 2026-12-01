@@ -8,9 +8,11 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
   const update=fn=>store.update(fn,profile);
   const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;verificationFailures=0;competingPids=[];};
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
+  const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
   function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation};}
   async function fail(msg){
+    await retire(row());
     await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
     resetObservations();status=row().retry.latched?'FAILED':'BACKOFF';lastError=msg;
   }
@@ -44,6 +46,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
         catch(e){conflict(e.message);return false;}
       }
     }
+    await retire(r);
     await update(x=>{clear(x);x.lastFailure=null;});status='STOPPED';resetObservations();return true;
   });
   async function tickInner(){
@@ -60,7 +63,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
     }
     verificationFailures=0;
     if(found.state==='conflict'){conflict(found.reason??'Cannot verify DSH ownership');return;}
-    if(found.state==='gone'){if(r.desired==='running')await fail('DSH generation exited before or during service');else{await update(clear);status='STOPPED';}return;}
+    if(found.state==='gone'){if(r.desired==='running')await fail('DSH generation exited before or during service');else{await retire(r);await update(clear);status='STOPPED';}return;}
     if(!r.process){await update(x=>{x.process=found.identity;});r=row();}
     if(r.desired==='stopped'){await stopGeneration('stop');return;}
     firstProbe??=now();
@@ -92,5 +95,5 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
     })().finally(()=>{pending=null;actionWork=null;});
     return actionWork;
   };
-  return {view,tick,action,isBusy:()=>busy||!!pending,isActionPending:()=>!!pending,logs:(n)=>ops.log(row(),n),async close(){closed=true;await Promise.allSettled([probeWork,actionWork]);}};
+  return {view,tick,action,isBusy:()=>busy||!!pending,isActionPending:()=>!!pending,logs:(n)=>ops.log(row(),n),async close(){closed=true;await Promise.allSettled([probeWork,actionWork]);await ops.close?.();}};
 }

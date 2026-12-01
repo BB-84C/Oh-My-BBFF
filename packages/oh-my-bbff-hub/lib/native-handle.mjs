@@ -1,4 +1,6 @@
 import {createRequire} from 'node:module';
+import {setTimeout as pause} from 'node:timers/promises';
+import {channel} from 'node:diagnostics_channel';
 
 const require=createRequire(import.meta.url);
 const EPOCH=504911232000000000n, MAX_U64=(1n<<64n)-1n;
@@ -27,9 +29,59 @@ function loadWin32(){
   const mem=bind('K32GetProcessMemoryInfo','int',[handle,'void *','uint32']);
   const width=ffi.sizeof('size_t');
   if(width!==4&&width!==8)throw Error('Unsupported PROCESS_MEMORY_COUNTERS ABI');
+  const terminate=bind('TerminateProcess','int',[handle,'uint32']);
+  const createSnapshot=bind('CreateToolhelp32Snapshot',handle,['uint32','uint32']);
+  const first=bind('Process32FirstW','int',[handle,'void *']), next=bind('Process32NextW','int',[handle,'void *']);
+  function scan(){
+    const h=createSnapshot(2,0);if(invalid(h))throw fault('PROCESS_QUERY_FAILED','Could not capture Windows process table');
+    try{
+      const offset=width===8?44:36, b=Buffer.alloc(width===8?568:556), result=[];b.writeUInt32LE(b.length);
+      if(!first(h,b)){if(error()===18)return result;throw fault('PROCESS_QUERY_FAILED','Could not read Windows process table');}
+      do{const end=b.toString('utf16le',offset,offset+520).indexOf('\0');
+        result.push({pid:b.readUInt32LE(8),parentPid:b.readUInt32LE(width===8?32:24),image:b.toString('utf16le',offset,end<0?offset+520:offset+end*2)});
+      }while(next(h,b));
+      if(error()!==18)throw fault('PROCESS_QUERY_FAILED','Windows process snapshot was incomplete');
+      return result;
+    }finally{close(h);}
+  }
+  const image=bind('QueryFullProcessImageNameW','int',[handle,'uint32','void *','void *']);
+  const session=bind('ProcessIdToSessionId','int',['uint32','void *']);
+  const nt=ffi.load('ntdll.dll').func('__stdcall','NtQueryInformationProcess','int32',[handle,'uint32','void *','uint32','void *']);
+  const adv=ffi.load('advapi32.dll'), security=(name,out,args)=>adv.func('__stdcall',name,out,args);
+  const token=security('OpenProcessToken','int',[handle,'uint32','void *']);
+  const tokenInfo=security('GetTokenInformation','int',[handle,'uint32','void *','uint32','void *']);
+  const sidSize=security('GetLengthSid','uint32',[handle]);
+  function owner(h){
+    const data=Buffer.alloc(width);
+    if(!token(h,0x0008,data))throw fault('PROCESS_QUERY_FAILED','Could not query process owner');
+    const t=ffi.decode(data,'void *'), need=Buffer.alloc(4);
+    try{
+      tokenInfo(t,1,null,0,need);
+      const size=need.readUInt32LE();if(!size||size>1024)throw fault('PROCESS_QUERY_FAILED','Invalid native process owner length');
+      const b=Buffer.alloc(size);if(!tokenInfo(t,1,b,b.length,need))throw fault('PROCESS_QUERY_FAILED','Could not read process owner');
+      const sid=ffi.decode(b,'void *'), len=sidSize(sid);
+      if(len<8||len>68)throw fault('PROCESS_QUERY_FAILED','Invalid native process owner SID');
+      const bytes=Buffer.from(ffi.decode(sid,'uint8',len)), n=bytes[1];
+      if(n*4+8!==len)throw fault('PROCESS_QUERY_FAILED','Invalid native process owner SID');
+      return `S-${bytes[0]}-${bytes.readUIntBE(2,6)}${Array.from({length:n},(_,i)=>'-'+bytes.readUInt32LE(8+i*4)).join('')}`;
+    }finally{close(t);}
+  }
+  function command(h){
+    const need=Buffer.alloc(4);nt(h,60,null,0,need);
+    const size=need.readUInt32LE(), head=width*2;
+    if(size<=head||size>128*1024)throw fault('PROCESS_QUERY_FAILED','Invalid native command-line length');
+    const b=Buffer.alloc(size);if(nt(h,60,b,b.length,need)<0)throw fault('PROCESS_QUERY_FAILED','Could not read process command line');
+    const len=b.readUInt16LE();if(!len||len%2!==0||head+len>b.length)throw fault('PROCESS_QUERY_FAILED','Invalid native command-line payload');
+    return b.toString('utf16le',head,head+len);
+  }
   return table={
-    open(pid){const h=open(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,0,pid);return invalid(h)?{error:error()}:{handle:h};},
-    close,wait:h=>wait(h,0),
+    open(pid,signal){const h=open(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE|(signal?1:0),0,pid);return invalid(h)?{error:error()}:{handle:h};},
+    close,wait:h=>wait(h,0),scan,terminate:h=>terminate(h,1),
+    metadata(h,pid){
+      const cap=Buffer.alloc(4), binary=Buffer.alloc(32768*2), ls=Buffer.alloc(4);cap.writeUInt32LE(binary.length/2);
+      if(!image(h,0,binary,cap)||!session(pid,ls))throw fault('PROCESS_QUERY_FAILED','Could not read compatibility process metadata');
+      return {executable:binary.toString('utf16le',0,cap.readUInt32LE()*2),commandLine:command(h),sessionId:ls.readUInt32LE(),ownerId:owner(h)};
+    },
     filetime(h){
       const b=Buffer.alloc(32);
       if(!times(h,b.subarray(0,8),b.subarray(8,16),b.subarray(16,24),b.subarray(24,32)))throw fault('PROCESS_QUERY_FAILED','Cannot read process creation time');
@@ -65,6 +117,7 @@ export function makeHandleAdapter({platform=process.platform,load=loadWin32}={})
     return Object.freeze({pid,filetime,
       active(){check();const status=api.wait(handle);if(status===WAIT_OBJECT_0)return false;if(status===WAIT_TIMEOUT)return true;throw fault('PROCESS_QUERY_FAILED','Could not read process wait state');},
       rss(){check();return api.rss(handle);},
+      metadata(){check();return {pid,creationKey:legacyTicks(filetime),...api.metadata(handle,pid)};},
       close(){if(!closed){closed=true;if(!api.close(handle))throw fault('PROCESS_QUERY_FAILED','Could not close process handle');}}
     });
   }

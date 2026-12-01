@@ -61,7 +61,7 @@ async function ensureDir(path,recursive=false){
   const info=await lstat(path);
   if(!info.isDirectory()||info.isSymbolicLink())throw Error(`Unsafe Hub directory: ${path}`);
 }
-export async function openState(paths,port,{ now=Date.now, preparePrivate, factoryFresh=false }={}) {
+export async function openState(paths,port,{ now=Date.now, preparePrivate, factoryFresh=false, adoptionStamp }={}) {
   if(!isPort(port))throw Error('Invalid Hub port');
   await ensureDir(paths.home,true);
   await ensureDir(paths.root);
@@ -79,6 +79,7 @@ export async function openState(paths,port,{ now=Date.now, preparePrivate, facto
   const commit=s=>writeFileAtomic(paths.state, JSON.stringify(validateState(s),null,2)+'\n');
   let current=await withFileLock(paths.state,async()=>{
     const old=await read();
+    if(adoptionStamp!==undefined&&(!isV2(old)||runtimeStamp(old)!==adoptionStamp))throw Error('Hub adoption receipt disagrees with saved generations');
     if(old){if((old.profile??PROFILE)!==paths.profile)throw Error('Hub already manages a different profile');return old;}
     const s=initial();await commit(s);return s;
   });
