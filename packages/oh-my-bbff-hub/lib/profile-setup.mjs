@@ -166,7 +166,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       return record;
     },input.profile);
   }
-  return {isTopologyCommit:()=>pending?.kind==='configure'||pending?.kind==='undo',async call({method,path,viewer,body}){
+  return {templateProfile:async()=>((await read()).templateProfile??snapshot().defaultWorkProfile??null),isTopologyCommit:()=>pending?.kind==='configure'||pending?.kind==='undo',async call({method,path,viewer,body}){
     const adding=path==='/api/v1/profiles'&&method==='POST';
     if(!adding&&path!==base&&!path.startsWith(base+'/'))return null;
     if(!viewer.local)return adding?null:[403,{code:'LOCAL_ONLY'}];

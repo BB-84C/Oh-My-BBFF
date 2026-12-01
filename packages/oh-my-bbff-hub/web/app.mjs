@@ -925,6 +925,7 @@ function shelfFor(profile){
   ref.spec.setAttribute('aria-label',`Plugin to add to ${profile}`);
   root.addEventListener('toggle',()=>{if(root.open)void loadInventory(profile).then(paint);});
   ref.addForm.addEventListener('submit',event=>{event.preventDefault();void addBundle(profile);});
+  ref.deleteProfile.addEventListener('click',()=>void reviewProfileDeletion(profile));
   $('profileRows').append(root);
   shelf={root,ref,key:'',plan:null};shelves.set(profile,shelf);
   return shelf;
@@ -995,6 +996,7 @@ function paintShelf(row){
   }
   ref.addForm.hidden=!editable;
   ref.spec.disabled=ref.add.disabled=frozen||!canAdd;
+  ref.deleteActions.hidden=!may('profileEscrow')||worker||row.role==='escape';ref.deleteProfile.disabled=frozen||!detail;
   put(ref.add,may('upgradeImpact')?'Review change':stopped?'Add':'Add or update');
   ref.lock.hidden=!lock;put(ref.lock,lock?(worker?`Stop ${row.profile} to change its plugins.`:'Live changes are not available while this instance is unready.'):'');
   const plan=shelf.plan;
@@ -1009,9 +1011,49 @@ function paintShelf(row){
     ref.planNo.disabled=working;
   }
 }
+async function readProfileEscrow(){
+  if(!online||!may('profileEscrow')||!$('profileEscrow').open)return;
+  try{
+    const response=await get('profile-escrow');if(!response.ok)throw Error('Escrow not available');
+    const data=await response.json();
+    $('profileEscrowRows').replaceChildren(...data.entries.map(entry=>{
+      const row=document.createElement('li');row.className='bundle';
+      const label=document.createElement('span');label.textContent=entry.profile;row.append(label);
+      if(entry.canRestore){
+        const action=document.createElement('button');action.type='button';action.className='button button-small';action.textContent='Restore';
+        action.addEventListener('click',async()=>{
+          if(!confirm(`Restore ${entry.profile} as stopped?`))return;
+          action.disabled=true;
+          const done=await submit(`profile-escrow/${encodeURIComponent(entry.id)}/restore`,{confirm:true},message=>note('profileEscrowFlash',message));
+          if(done){note('profileEscrowFlash',`${entry.profile} restored as stopped.`);await readProfileEscrow();}
+          else action.disabled=false;
+        });row.append(action);
+      }else{
+        const manual=document.createElement('a');manual.href='./api/v1/cutover/manual';manual.textContent='Recovery needed';row.append(manual);
+      }
+      return row;
+    }));
+    if(!data.entries.length){const empty=document.createElement('li');empty.textContent='No profiles in recovery storage.';$('profileEscrowRows').append(empty);}
+  }catch{note('profileEscrowFlash','The Hub could not read its recovery storage.');}
+}
+async function reviewProfileDeletion(profile){
+  const shelf=shelves.get(profile), detail=inventories.get(profile);
+  if(!online||!may('profileEscrow')||!shelf||!detail)return;
+  shelf.ref.deleteProfile.disabled=true;
+  try{
+    const result=await call(`profiles/${encodeURIComponent(profile)}/delete/preview`,{expectedRevision:detail.revision});
+    if(!result.ok){tell(profile,refusal(result.body,'Deletion could not be reviewed.'));return;}
+    const plan=result.body;
+    if(!plan.canApply){tell(profile,plan.blockers.map(b=>b.reason).join(' '));return;}
+    if(!confirm(`Move ${profile} to recovery storage? Its files are preserved, but it will no longer appear as an active profile.`))return;
+    if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/delete`,{planId:plan.planId,confirm:true}))await readProfileEscrow();
+  }catch{tell(profile,UNREACHED);}finally{shelf.ref.deleteProfile.disabled=false;}
+}
+$('profileEscrow').addEventListener('toggle',()=>void readProfileEscrow());
 function paintProfiles(){
   const view=app.dataset.view, shown=!!registry&&may('profiles')&&(view==='live'||view==='offline');
   $('profiles').hidden=!shown;
+  $('profileEscrow').hidden=!shown||!may('profileEscrow');
   if(!shown)return;
   const base=registry.baseProfile, rank=row=>row.role==='escape'?2:row.profile===base?0:1, rowsEl=$('profileRows');
   const list=registry.profiles.filter(row=>row&&typeof row.profile==='string').sort((a,b)=>rank(a)-rank(b));

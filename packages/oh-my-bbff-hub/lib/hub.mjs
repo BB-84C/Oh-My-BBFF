@@ -35,6 +35,7 @@ import {targetResolver,upgradeImpact} from './upgrade-impact.mjs';
 import {ADMIN_GRANT_FILE,authenticateAdminGrant,createHubMcp} from './mcp/index.mjs';
 import {hubActor,makeMcpOperations} from './mcp-operations.mjs';
 import {adminPortOverride,provisionAdminEscape} from './admin-provision.mjs';
+import {openProfileEscrow} from './profile-escrow.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -54,7 +55,7 @@ async function selectPublicPort(wanted,excluded){
   await new Promise((resolve,reject)=>socket.close(e=>e?reject(e):resolve()));
   return port;
 }
-const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local});
+const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local,profileEscrow:local});
 
 function fleetWriters(sample,rows,hasHandle){
   if(!sample)return null;
@@ -109,7 +110,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       if(!candidate||candidate===target)throw failure('SHARED_STORAGE_BUSY');
     }
   }
-  let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl;
+  let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl,profileEscrow;
   let proof=null,commissioningHold=false;
   const topology=()=>snapshot().topology;
   if(topology().phase==='partitioned'&&!authorizeTopology){
@@ -127,6 +128,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   const ports=(except)=>[row(DREAMING_PROFILE)?.backendPort,...Object.entries(snapshot().instances).flatMap(([key,r])=>[r.backendPort,...(key===except?[]:[r.publicPort])])];
   const profileRunner=options.profileRunner??nativeProfileRunner({home:paths.home,entry:options.entry,dshNode:options.dshNode,env:options.env});
   const authorized=async(key,{start=false}={})=>{
+    if(profileEscrow?.holds(key))throw failure('PROFILE_ESCROW_REPAIR_REQUIRED');
     const current=snapshot(), role=key===current.escapeProfile?'escape':key===DREAMING_PROFILE?'dreaming':'work';
     if(current.profiles[key]?.unverified)throw failure('PROFILE_READBACK_FAILED');
     if(current.profiles[key]?.awaitingIsolation)throw failure('PARTITION_UNVERIFIED');
@@ -307,14 +309,14 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const r=row(key), v=supervisors.get(key)?.view();if(!r||!v)return null;
     const isEscape=key===snapshot().escapeProfile, p=publishView(key), gate=hasGate(key), busy=pending.has(key)||!!v.operation;
     const isReady=gate&&!!exactReady(key)&&v.status==='READY'&&!v.verificationPending&&!busy, open=isReady&&(local||p.state==='on');
-    const needsIsolation=snapshot().profiles[key]?.awaitingIsolation===true;
+    const escrowHeld=profileEscrow?.holds(key), needsIsolation=snapshot().profiles[key]?.awaitingIsolation===true||escrowHeld;
     const status=needsIsolation?'STOPPED':!gate&&v.status==='STOPPED'?'CONFLICT':v.status;
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
     const {backendPort,competingPids,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,status,lastError:needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+    return {...safe,status,lastError:escrowHeld?'This profile is held for escrow recovery.':needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
       sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
@@ -370,6 +372,14 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       return installLiveBundle(await liveManager(key,generation),spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'?key:null});
     },
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
+  try{profileEscrow=await openProfileEscrow({paths,store,inspect:key=>profiles.inspect(key),
+    template:()=>options.templateProfile?.(),pinned:key=>topology().phase==='partitioned'&&(!proof||proof.profiles.some(p=>p.name===key)),
+    busy:key=>pending.has(key)&&pending.get(key)!=='profile-escrow'||!!supervisors.get(key)?.isActionPending(),verifyOffline:inventoryOffline,attach,
+    async detach(key){
+      const owned=[supervisors.get(key),routes.get(key),gates.get(key),opsByName.get(key)];
+      supervisors.delete(key);routes.delete(key);gates.delete(key);opsByName.delete(key);derivatives.delete(key);
+      await Promise.allSettled(owned.map(x=>x?.close?.()));await options.door?.sync(snapshot());
+    }});}catch(e){onError(e);}
   const impact=upgradeImpact({profile:k=>profiles.inspect(k),profiles:()=>profiles.list(),generation:k=>row(k)?.launch?.generation??null,
     resolve:options.impactResolver??targetResolver({registry:options.env?.npm_config_registry??process.env.npm_config_registry}),
     describeBundle:async(p,t,generation)=>{
@@ -423,6 +433,17 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   }
   async function call({method,path,u,viewer,body}){
     try{
+      const escrowRoute=path.match(/^\/api\/v1\/profile-escrow(?:\/([a-f0-9-]{36})\/restore)?$/);
+      if(escrowRoute){
+        if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
+        if(!profileEscrow)throw failure('PROFILE_ESCROW_UNVERIFIED',503);
+        if(method==='GET'&&!escrowRoute[1])return [200,await profileEscrow.list()];
+        if(method==='POST'&&escrowRoute[1]){
+          const input=await body();if(!keys(input,'confirm')||input.confirm!==true)throw failure('CONFIRMATION_REQUIRED',400);
+          return queue('profile-restore',escrowRoute[1],viewer,()=>exclusive(()=>profileEscrow.restore({id:escrowRoute[1],confirm:true})),{resource:'profile-escrow-catalog'});
+        }
+        return null;
+      }
       if(method==='POST'&&path==='/api/v1/upgrade-impact/preview'){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         return [200,await impact.preview(await body(),viewer.session)];
@@ -446,7 +467,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
           catch(e){if(current.commissioning?.armed===false&&['PARTITION_RECOVERY_REQUIRED','DREAMING_OUTCOME_UNKNOWN'].includes(e.code))commissioningHold=true;throw failure(typeof e.code==='string'&&/^[A-Z_]{3,64}$/.test(e.code)?e.code:'DREAMING_OUTCOME_UNKNOWN');}
         });
       }
-      const registry=path.match(/^\/api\/v1\/profiles(?:\/([\w.-]{1,64})(?:\/(bundles|base-sync|actions)(\/preview)?)?)?$/);
+      const registry=path.match(/^\/api\/v1\/profiles(?:\/([\w.-]{1,64})(?:\/(bundles|base-sync|actions|delete)(\/preview)?)?)?$/);
       if(registry){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         const [,key,command,preview]=registry;
@@ -461,6 +482,16 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
           if(!keys(input,'profile','fromBase','expectedRevision')||typeof input.fromBase!=='string'||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
           const create=await profiles.prepareCreate(input);
           return queue('create-profile',input.profile,viewer,create,{resource:'profiles'});
+        }
+        if(command==='delete'){
+          if(viewer.managementGrant||privateWorker)throw failure('LOCAL_ONLY',403);
+          if(!profileEscrow)throw failure('PROFILE_ESCROW_UNVERIFIED',503);
+          if(preview){
+            if(!keys(input,'expectedRevision')||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
+            return [200,await profileEscrow.preview({profile:key,expectedRevision:input.expectedRevision},viewer.session)];
+          }
+          if(!keys(input,'planId','confirm')||typeof input.planId!=='string'||input.confirm!==true)throw failure('CONFIRMATION_REQUIRED',400);
+          return queue('profile-delete',key,viewer,()=>exclusive(()=>profileEscrow.remove(key,input,viewer.session)),{className:'profile-escrow'});
         }
         if(privateWorker&&command==='actions'&&!preview){
           if(!keys(input,'action')||!['start','stop'].includes(input.action))throw failure('BAD_REQUEST',400);
@@ -749,7 +780,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       supervisor={view,logs:async()=>({lines:[],truncated:false}),isActionPending:()=>true,close:async()=>{}};
     }else if(isV2(store.snapshot())){
       if(relay)throw Error('Relay is not supported by the multi-profile Hub');
-      fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,door,preserveRuntime:!!adoptionStamp});
+      fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,door,preserveRuntime:!!adoptionStamp,templateProfile:()=>profileSetup?.templateProfile()});
       supervisor=fleet.supervisors.get(profile);
     } else {
     const saved=store.snapshot().instances[profile];

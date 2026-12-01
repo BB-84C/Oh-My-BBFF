@@ -288,6 +288,10 @@
           </header>
           <article id="shelf" class="card shelf" aria-labelledby="profilesTitle">
             <div id="profileRows"></div>
+            <details id="profileEscrow" class="more" hidden>
+              <summary>Profiles in recovery storage</summary>
+              <div class="more-body"><ul class="bundles" id="profileEscrowRows"></ul><p id="profileEscrowFlash" class="unit-flash" role="alert" hidden></p></div>
+            </details>
             <details id="dshImpact" class="more" hidden><summary><span class="more-label">Review a DeepSeek Harness update</span></summary><div class="more-body shelf-body"><form id="dshImpactForm" class="inline-form"><input id="dshImpactVersion" class="field" aria-label="DSH version or dist-tag" placeholder="Version or tag" required maxlength="64"><button class="button" type="submit">Review DSH update</button></form><p id="dshImpactError" class="unit-flash" role="alert" hidden></p></div></details>
             <details id="profileNew" class="more">
               <summary><span class="more-label">Create a profile</span></summary>
@@ -449,6 +453,7 @@
           <input class="field" name="spec" data-ref="spec" placeholder="Plugin package name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200" required>
           <button class="button" type="submit" data-ref="add">Add</button>
         </form>
+        <div class="actions" data-ref="deleteActions" hidden><button class="button" type="button" data-ref="deleteProfile">Review profile deletion</button></div>
         <p class="unit-flash" data-ref="flash" role="alert" hidden></p>
         <div class="actions" data-ref="syncActions" hidden>
           <button class="button" type="button" data-ref="syncGo">Review the update from base</button>

@@ -12,6 +12,10 @@ If the management tool prevents the escape instance from opening, stop that exac
 
 On the next `dsh bbff-hub setup`, with the escape instance stopped, Hub detects the removal and revokes only its dedicated management credential. It does not reinstall the removed bundle. If the current Hub has not provisioned the bundle because the escape instance was running, stop only that instance and rerun setup. Do not add a bearer token to the profile patch or the command line.
 
+## Recover an interrupted profile escrow
+
+If Profiles shows **Recovery needed**, do not start, recreate, or reuse that profile name. The hold survives Hub restart. The receipt is `hub/run/profile-escrow/<id>/receipt.json` in the verified target home. The original directory is either still under `profiles/<name>` or preserved at `hub/run/profile-escrow/<id>/profile`. Verify its exact physical birth and same volume against the receipt. Preserve both paths and the receipt until the owner approves repair; never overwrite an existing path or recursively delete either directory. A fully archived entry has one Restore action which restores the same directory stopped.
+
 ## Repair an interrupted profile switch
 
 Use this guide only when the local Hub reports **Repair needed**. Before any storage write, a verified failure can just be canceled in the Hub. A successful switch has a separate, normally supported **Undo**. This guide does not authorize an unattended repair, production changes, installing another profile, or resetting native configuration.
