@@ -509,6 +509,8 @@ const cutoverDirection=data=>{
   return data.topology==='partitioned'?'rollback':data.topology==='legacy'?'apply':null;
 };
 const cutoverSignature=data=>JSON.stringify([data?.phase,data?.topology,data?.plan?.id,data?.plan?.direction,data?.operation?.id,data?.operation?.state]);
+const previewOperation=data=>data?.operation?.kind==='preview'?data.operation:null;
+const cutoverPreviewChecking=data=>cutover.sending==='preview'||cutover.receipt?.choice==='preview'||previewOperation(data)?.state==='pending';
 const cutoverProcess=item=>[
   item.label??item.profile??'DSH process',
   item.label&&item.profile?`${item.profile} profile`:null,
@@ -689,18 +691,21 @@ function paintCutover(){
   if(!shown){if($('cutoverConfirm').open)$('cutoverConfirm').close();return;}
   const {phase,plan,can:caps={}}=data, kind=cutoverDirection(data);
   paintRepair(phase==='held'?data.repair:null);
-  const active=CUTOVER_ACTIVE.includes(phase), waiting=!!cutover.receipt||!!cutover.unknown, blocked=cutoverItems(data.blockers).length>0;
+  const checkingPreview=cutoverPreviewChecking(data), preview=previewOperation(data);
+  const failedPreview=!checkingPreview&&preview?.state==='failed';
+  const active=CUTOVER_ACTIVE.includes(phase), waiting=checkingPreview||!!cutover.receipt||!!cutover.unknown, blocked=cutoverItems(data.blockers).length>0;
   const frozen=!online||cutover.sending||waiting;
   const denied=cutoverPlanStale(data), held=phase==='held';
+  const usablePlan=!checkingPreview&&!failedPreview;
   const choices={
     preview:!!kind&&caps.preview===true&&(CUTOVER_TERMINAL.includes(phase)||!plan||phase==='preview'),
-    prepare:!!plan&&!plan.exact&&phase==='preview'&&caps.prepare===true,
-    review:plan?.exact===true&&phase==='ready'&&(caps[plan.direction]===true||blocked),
+    prepare:usablePlan&&!!plan&&!plan.exact&&phase==='preview'&&caps.prepare===true,
+    review:usablePlan&&plan?.exact===true&&phase==='ready'&&(caps[plan.direction]===true||blocked),
     recheck:phase==='ready'&&blocked,
     cancel:!!plan&&caps.cancel===true,
   };
   // A blocked draft still shows the Prepare step, but cannot send it. A stale confirmation is invalidated immediately.
-  if(blocked&&plan&&!plan.exact&&phase==='preview')choices.prepare=true;
+  if(usablePlan&&blocked&&plan&&!plan.exact&&phase==='preview')choices.prepare=true;
   if(cutover.dialog&&(frozen||((blocked||denied)&&cutover.dialog.choice!=='cancel')||cutover.dialog.planId!==plan?.id||cutover.dialog.phase!==phase||!choices[cutover.dialog.choice]))$('cutoverConfirm').close();
   const [,tone,summary]=CUTOVER_PHASES[phase]??['Unavailable','stopped','The setup state is not available.'];
   const progress=cutoverItems(data.progress), current=progress.findIndex(step=>step.state==='running');
@@ -715,13 +720,13 @@ function paintCutover(){
   const stopped=held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}.`:'';
   const heldLine="The switch didn’t finish. Your original data is kept.";
   const status=!online?'Waiting for the Hub to reconnect. No action will be sent again.':cutover.unknown?'The Hub did not confirm the request. Do not repeat it or start DSH separately.':
-    cutover.receipt?'Waiting for the Hub to report the result…':cutover.sending?'Sending your request…':cutover.readFailed?'Could not refresh the setup status. Showing the last check.':
+    checkingPreview?'Checking…':cutover.receipt?'Waiting for the Hub to report the result…':cutover.sending?'Sending your request…':cutover.readFailed?'Could not refresh the setup status. Showing the last check.':
       held?heldLine:phase==='failed'&&caps.cancel===true?'No changes from this request were applied. Cancel preparation before making a new preview.':
         active||CUTOVER_TERMINAL.includes(phase)?'':summary;
   $('cutoverStatus').hidden=!status;put($('cutoverStatus'),status);
   const operationError=['held','failed'].includes(phase)&&data.operation?.error?refusal(data.operation.error,'Review the setup before continuing.') : '';
   $('cutoverDiagnostic').hidden=!operationError;put($('cutoverDiagnostic'),operationError);
-  const error=cutover.note;
+  const error=cutover.note||(failedPreview?refusal(preview.error,'Could not prepare the preview. Nothing was approved.'):'');
   $('cutoverFlash').hidden=!error;put($('cutoverFlash'),error);
   $('cutoverRecovery').hidden=!(plan?.exact===true);
   put($('cutoverStoppedAt'),held?stopped:'');
@@ -730,7 +735,7 @@ function paintCutover(){
     phase==='preview'&&cutoverItems(plan?.stop).length?`The Hub will stop: ${plan.stop.map(cutoverProcess).join(' · ')}`:'';
   $('cutoverStops').hidden=!stops;put($('cutoverStops'),stops);
   $('cutoverBlock').hidden=!blocked;
-  const showPlan=!!plan&&['preview','ready'].includes(phase);
+  const showPlan=usablePlan&&!!plan&&['preview','ready'].includes(phase);
   $('cutoverPlan').hidden=!showPlan;
   $('cutoverProgress').hidden=!progress.length||['idle','preview'].includes(phase);
   $('cutoverDetails').hidden=!(showPlan||held||blocked||operationError||!$('cutoverProgress').hidden);
@@ -768,13 +773,18 @@ function paintCutover(){
 function setCutover(data){
   const prior=cutover.data, mark=cutoverSignature(data);
   if(data?.available!==true){clearCutover();return;}
-  if(cutover.receipt&&(data.operation?.id===cutover.receipt.id||mark!==cutover.receipt.before))cutover.receipt=null;
+  const receipt=cutover.receipt, preview=previewOperation(data);
+  const previewFinished=receipt?.choice==='preview'&&preview?.id===receipt.id&&preview.direction===receipt.direction&&
+    (preview.state==='failed'||preview.state==='succeeded'&&data.phase==='preview'&&data.plan?.id&&data.plan.exact===false&&data.plan.direction===receipt.direction);
+  if(previewFinished||(receipt&&receipt.choice!=='preview'&&(data.operation?.id===receipt.id||mark!==receipt.before)))cutover.receipt=null;
   if(cutover.unknown&&mark!==cutover.unknown)cutover.unknown=null;
   if(data.plan?.id!==cutover.deniedPlan)cutover.deniedPlan=null;
   cutover.data=data;
   cutover.readFailed=false;
   if(prior?.topology!==data?.topology)slowAt=0;
   paintCutover();
+  if(previewFinished&&(document.activeElement===document.body||document.activeElement===$('cutoverPreview')))
+    ($('cutoverDetails').open&&!$('cutoverPlan').hidden?$('cutoverPlanTitle'):$('cutoverTitle')).focus();
 }
 function clearCutover(){
   cutover.epoch++;Object.assign(cutover,{data:null,key:'',note:'',receipt:null,unknown:null,nextRead:0,readDelay:0,readFailed:false,absent:false,deniedPlan:null});
@@ -837,7 +847,8 @@ function reviewCutover(choice){
 async function sendCutover(choice,reviewed){
   const data=cutover.data, plan=data?.plan;
   const direction=cutoverDirection(data);
-  if(!data||!cutoverOwn()||!online||cutover.sending||cutover.receipt||cutover.unknown||!direction)return;
+  if(!data||!cutoverOwn()||!online||cutover.sending||cutover.receipt||cutover.unknown||cutoverPreviewChecking(data)||!direction)return;
+  if(['prepare','review'].includes(choice)&&previewOperation(data)?.state==='failed')return;
   if(choice==='preview'&&direction==='apply'&&data.phase!=='preview'&&cutoverItems(data.blockers).length)return;
   if(choice!=='preview'&&(!plan||plan.id!==reviewed?.planId||data.phase!==reviewed.phase))return;
   const action=choice==='review'?direction:choice;
@@ -847,7 +858,7 @@ async function sendCutover(choice,reviewed){
   if(!['preview','cancel'].includes(choice)&&cutoverItems(data.blockers).length)return;
   const body=choice==='preview'?{direction}:choice==='prepare'?{direction,planId:plan.id,confirm:true}:{planId:plan.id,confirm:true};
   const before=cutoverSignature(data);
-  cutover.sending=true;cutover.note='';const epoch=++cutover.epoch;paintCutover();
+  cutover.sending=choice;cutover.note='';const epoch=++cutover.epoch;paintCutover();
   try{
     const sent=await call(`cutover/${action}`,body);
     if(!cutoverOwn()||cutover.epoch!==epoch)return;
@@ -857,7 +868,7 @@ async function sendCutover(choice,reviewed){
         error==='STALE_PLAN'&&plan?.exact?'This exact preview is out of date. Cancel preparation, then make a new preview.':
         refusal(sent.body,'The Hub did not accept the request.');
       if(sent.status===409&&plan&&error==='STALE_PLAN')cutover.deniedPlan=plan.id;
-    }else if(sent.status===202&&typeof sent.body?.operationId==='string')cutover.receipt={id:sent.body.operationId,before};
+    }else if(sent.status===202&&typeof sent.body?.operationId==='string')cutover.receipt={id:sent.body.operationId,before,choice,direction};
     else if(sent.body?.available===true){
       if(choice==='preview')cutover.deniedPlan=null;
       setCutover(sent.body);
