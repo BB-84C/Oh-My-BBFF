@@ -2153,3 +2153,16 @@ a.button {
 #workspaceMoveNotice { margin-top: 12px; }
 #workspaceMoveDialog .button, .workspace-move-actions .button { min-height: 44px; }
 @media (max-width: 540px) { .workspace-move-actions:has(button:not([hidden])) { padding-inline: 16px; } }
+
+/* Optional local-owner controls below the existing Dreaming status. */
+.dream-manage :is(form,details) { margin: 11px 0 0; }
+.dream-manage .native > summary { min-height: 38px; }
+.dream-manage dl { margin: 10px 0; }
+.dream-manage :is(dd,pre,.row-id) { min-width: 0; overflow-wrap: anywhere; }
+.dream-manage-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 10px 0; }
+.dream-manage-fields > label { flex: 1 1 150px; }
+.dream-manage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.dream-manage .button { min-height: 44px; }
+.dream-candidate pre { white-space: pre-wrap; font: .82rem/1.5 var(--ds-font-family-code); }
+.dream-candidate textarea { min-height: 64px; }
+@media (max-width: 540px) { .dream-manage-fields > label { flex-basis: 100%; } }

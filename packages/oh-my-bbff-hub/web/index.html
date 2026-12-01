@@ -367,6 +367,62 @@
               <button id="dreamPause" class="button" type="button">Pause</button>
               <button id="dreamResume" class="button button-primary" type="button">Resume</button>
             </div>
+            <details id="dreamManage" class="more" hidden>
+              <summary><span class="more-label">Manage</span></summary>
+              <div class="more-body shelf-body dream-manage">
+                <p id="dreamManageNote" class="shelf-note" role="status">Loading Dreaming settings…</p>
+                <p id="dreamManageError" class="unit-flash" role="alert" hidden></p>
+                <p id="dreamManageResult" class="shelf-note" role="status" hidden></p>
+                <button id="dreamManageReload" class="button" type="button" hidden>Read settings again</button>
+                <form id="dreamManageForm" hidden>
+                  <dl class="facts dream-routes">
+                    <div><dt>Saved model</dt><dd id="dreamSavedRoute"></dd></div>
+                    <div><dt>Selected for next review</dt><dd id="dreamSelectedRoute"></dd></div>
+                    <div><dt>Last request used</dt><dd id="dreamLastRoute"></dd></div>
+                  </dl>
+                  <details id="dreamRouteEdit" class="native">
+                    <summary>Change model</summary>
+                    <div class="dream-manage-fields">
+                      <label class="bootstrap-field">Provider<select id="dreamProvider" class="field field-select"></select></label>
+                      <label class="bootstrap-field">Model<select id="dreamModel" class="field field-select" disabled></select></label>
+                      <label id="dreamEffortWrap" class="bootstrap-field" hidden>Reasoning effort<select id="dreamEffort" class="field field-select"></select></label>
+                    </div>
+                  </details>
+                  <div class="dream-manage-fields">
+                    <label class="bootstrap-field">Review every (hours)<input id="dreamCadence" class="field" type="number" min="0.017" step="any" required></label>
+                    <p id="dreamCurrentCadence" class="shelf-note"></p>
+                  </div>
+                  <div class="dream-manage-actions">
+                    <button id="dreamManageSave" class="button button-primary" type="submit" disabled>Review and save</button>
+                    <button id="dreamRetryApply" class="button" type="button" hidden>Retry applying settings</button>
+                  </div>
+                </form>
+                <details id="dreamCandidatePanel" class="native" hidden>
+                  <summary>Review candidates</summary>
+                  <p class="shelf-note">Reviewing a proposal does not write it to memory.</p>
+                  <p id="dreamCandidatesNote" class="shelf-note" role="status" hidden></p>
+                  <ul id="dreamCandidateRows" class="rows"></ul>
+                  <button id="dreamCandidateMore" class="button" type="button" hidden>Load more</button>
+                  <section id="dreamCandidateView" class="plan dream-candidate" hidden aria-labelledby="dreamCandidateTitle">
+                    <h4 id="dreamCandidateTitle" tabindex="-1"></h4>
+                    <p id="dreamCandidateMeta" class="shelf-note"></p>
+                    <pre id="dreamCandidateText"></pre>
+                    <div id="dreamCandidateDecide" hidden>
+                      <label class="bootstrap-field">Review note<textarea class="field" id="dreamCandidateReason" rows="2" maxlength="240"></textarea></label>
+                      <div class="dream-manage-actions">
+                        <button id="dreamCandidateReviewed" class="button button-primary" type="button">Mark reviewed</button>
+                        <button id="dreamCandidateReject" class="button action-stop" type="button">Reject</button>
+                      </div>
+                    </div>
+                  </section>
+                </details>
+                <details id="dreamRotatePanel" class="native" hidden>
+                  <summary>Session rotation</summary>
+                  <p class="shelf-note">Start a fresh Resident session. The previous session is kept.</p>
+                  <button id="dreamRotate" class="button" type="button">Rotate session</button>
+                </details>
+              </div>
+            </details>
             <details id="dreamDetails" class="more" hidden>
               <summary><span class="more-label">Details</span></summary>
               <dl class="more-body facts"><div><dt>Diagnostic code</dt><dd id="dreamHealthCode"></dd></div></dl>

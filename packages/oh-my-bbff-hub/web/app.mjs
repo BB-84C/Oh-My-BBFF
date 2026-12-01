@@ -1358,9 +1358,216 @@ function paintLastRun(run){
   put(reason,recorded&&run.outcome==='failed'?` — ${run.reason||'No reason reported.'}`:'');
 }
 
+// Owner commands use only the versioned private Worker bridge.
+const dreamOwner={view:null,busy:false,epoch:0,catalogEpoch:0,viewEpoch:0,listEpoch:0,detailEpoch:0,candidate:null,cursor:null,timer:null,uncertain:false};
+const dreamOwnerAllowed=()=>v2&&viewer?.local===true&&dream?.can?.manage===true;
+const dreamArmed=()=>dream?.commissioning?.armed===true;
+const dreamOwnerError=(text='')=>{const el=$('dreamManageError');put(el,text);el.hidden=!text;};
+const dreamOwnerResult=(text='')=>{const el=$('dreamManageResult');put(el,text);el.hidden=!text;};
+const dreamOwnerMessage={
+  'stale-revision':'Dreaming changed since you opened this. Review the latest settings before trying again.',
+  'commissioning-required':'Finish commissioning before applying or reviewing candidates.',
+  'worker-busy':'Dreaming is busy. Wait for the current action to finish.',
+  'catalog-unavailable':'The model catalog is unavailable right now.',
+  'candidate-already-decided':'This proposal has already been decided.',
+  'candidate-not-found':'This proposal is no longer available.',
+  'model-route-unavailable':'This model route is not available. Read the catalog again.',
+  'invalid-manage-command':'The Worker rejected these settings. Check the values and try again.',
+  LOCAL_ONLY:'Dreaming management is only available on this computer.',
+  DREAMING_OUTCOME_UNKNOWN:'The Hub could not confirm the change. Read settings again before retrying.',
+};
+const dreamRouteText=route=>route?.provider&&route.model?[route.provider,route.model,route.reasoningEffort].filter(Boolean).join(' / '):'Not reported yet';
+async function dreamOwnerCall(command,fields={}){
+  if(!online||!dreamOwnerAllowed())throw Error('Dreaming management is not available from this browser.');
+  const result=await call('dreaming/manage',{version:1,command,...fields});
+  if(!result.ok||result.body?.ok!==true){
+    const code=result.body?.code;
+    throw Object.assign(Error(dreamOwnerMessage[code]??'The Worker could not complete this request.'),{code,status:result.status});
+  }
+  return result.body.result;
+}
+function paintDreamOwner(){
+  const box=$('dreamManage'), shown=dreamOwnerAllowed();
+  box.hidden=!shown;
+  if(!shown){
+    if(box.open||dreamOwner.view){box.open=false;resetDreamOwner();}
+    return;
+  }
+  if(!box.open)return;
+  const view=dreamOwner.view, armed=dreamArmed(), blocked=!online||dreamOwner.busy||dreamOwner.uncertain, pending=view?.pending??[];
+  $('dreamManageForm').hidden=!view;
+  $('dreamManageReload').hidden=!!view&&!dreamOwner.uncertain;$('dreamManageReload').disabled=!online||dreamOwner.busy;
+  const note=pending.length?(pending.includes('commissioning')?'Saved, not applied yet. Finish commissioning before settings can take effect.':'Saved, not applied yet.'):
+    !view?'Loading Dreaming settings…':'Changes only apply after you confirm.';
+  put($('dreamManageNote'),note);
+  if(view){
+    put($('dreamSavedRoute'),view.settings.modelRoute?dreamRouteText(view.settings.modelRoute):'Uses the Resident session’s selection');
+    put($('dreamSelectedRoute'),dreamRouteText(view.effective?.modelRoute));
+    put($('dreamLastRoute'),dreamRouteText(view.effective?.lastRequestRoute));
+    put($('dreamCurrentCadence'),Number.isFinite(view.effective?.wakeIntervalHours)?`Current schedule: every ${view.effective.wakeIntervalHours} hours.`:'Current schedule not reported yet.');
+  }
+  $('dreamCandidatePanel').hidden=!armed;
+  $('dreamRotatePanel').hidden=!armed||!view;
+  $('dreamRotate').disabled=blocked;
+  $('dreamRetryApply').hidden=!armed||!pending.some(item=>item==='model'||item==='cadence');
+  $('dreamRetryApply').disabled=blocked;
+  $('dreamManageSave').disabled=blocked||!view||!Object.keys(dreamOwnerPatch()).length;
+  $('dreamCadence').disabled=blocked;
+  $('dreamCandidateReviewed').disabled=$('dreamCandidateReject').disabled=blocked||!$('dreamCandidateReason').value.trim();
+  $('dreamCandidateMore').disabled=blocked;
+}
+function resetDreamOwner(){
+  clearTimeout(dreamOwner.timer);dreamOwner.epoch++;dreamOwner.catalogEpoch++;dreamOwner.listEpoch++;dreamOwner.detailEpoch++;
+  Object.assign(dreamOwner,{view:null,uncertain:false,candidate:null,cursor:null,effortReady:false});
+  for(const id of ['dreamRouteEdit','dreamCandidatePanel','dreamRotatePanel'])$(id).open=false;
+  $('dreamCandidateRows').replaceChildren();$('dreamCandidateView').hidden=true;put($('dreamCandidateText'),'');
+  $('dreamCandidateReason').value='';$('dreamEffortWrap').hidden=true;
+  dreamOwnerError();dreamOwnerResult();
+}
+const dreamSelect=(id,items,placeholder)=>{const el=$(id);el.replaceChildren(new Option(placeholder,''),...(items??[]).filter(x=>typeof x.id==='string').map(item=>new Option(item.name||item.id,item.id)));el.disabled=!items?.length;};
+function dreamOwnerPatch(){
+  const view=dreamOwner.view;if(!view)return {};
+  const input=$('dreamCadence'), interval=Number(input.value), provider=$('dreamProvider').value, model=$('dreamModel').value, effort=$('dreamEffort').value, patch={};
+  if(input.value&&input.validity.valid&&Number.isFinite(interval)&&interval!==view.settings.wakeIntervalHours)patch.wakeIntervalHours=interval;
+  if(provider&&model&&dreamOwner.effortReady){
+    const prior=view.settings.modelRoute;
+    if(provider!==prior?.provider||model!==prior?.model||effort!==(prior?.reasoningEffort??''))patch.modelRoute={provider,model,...(effort?{reasoningEffort:effort}:{})};
+  }
+  return patch;
+}
+function useDreamOwnerView(view,reset=true){
+  if(typeof view?.revision!=='string'||!view.settings)throw Error('The Worker did not return settings.');
+  dreamOwner.view=view;
+  if(reset){
+    $('dreamCadence').value=String(view.settings.wakeIntervalHours??'');
+    $('dreamRouteEdit').open=false;dreamOwner.catalogEpoch++;dreamOwner.effortReady=false;
+    dreamSelect('dreamProvider',[],'Choose a provider');dreamSelect('dreamModel',[],'Choose a model');dreamSelect('dreamEffort',[],'Use model default');$('dreamEffortWrap').hidden=true;
+  }
+  paintDreamOwner();
+}
+async function readDreamOwner(reset=true){
+  const epoch=dreamOwner.epoch, seq=++dreamOwner.viewEpoch;
+  try{
+    const data=await dreamOwnerCall('view');
+    if(epoch!==dreamOwner.epoch||seq!==dreamOwner.viewEpoch)return;
+    dreamOwner.uncertain=false;useDreamOwnerView(data,reset);
+  }catch(e){if(epoch===dreamOwner.epoch&&seq===dreamOwner.viewEpoch){dreamOwnerError(e.message);paintDreamOwner();}}
+}
+function waitForDreamReadback(){
+  clearTimeout(dreamOwner.timer);const epoch=dreamOwner.epoch;let remaining=5;
+  const next=()=>{
+    if(!dreamArmed()||!$('dreamManage').open||!dreamOwner.view?.pending?.length||remaining--<=0||epoch!==dreamOwner.epoch)return;
+    dreamOwner.timer=setTimeout(async()=>{if(!dreamOwner.busy)await readDreamOwner(false);next();},2500);
+  };next();
+}
+async function loadDreamCatalog(level){
+  const epoch=dreamOwner.epoch, seq=++dreamOwner.catalogEpoch, fields={}, provider=$('dreamProvider').value, model=$('dreamModel').value;
+  dreamOwner.effortReady=false;
+  if(level!=='provider')fields.provider=provider;
+  if(level==='effort')fields.model=model;
+  if(level!=='effort')dreamSelect('dreamModel',[],'Choose a model');
+  dreamSelect('dreamEffort',[],'Use model default');$('dreamEffortWrap').hidden=true;
+  if(level!=='provider'&&!provider||level==='effort'&&!model){paintDreamOwner();return;}
+  dreamOwnerError('');paintDreamOwner();
+  try{
+    const data=await dreamOwnerCall('models',fields);
+    if(epoch!==dreamOwner.epoch||seq!==dreamOwner.catalogEpoch||!$('dreamRouteEdit').open)return;
+    if(level==='provider')dreamSelect('dreamProvider',data.providers,'Choose a provider');
+    else if(level==='model')dreamSelect('dreamModel',data.models,'Choose a model');
+    else{
+      dreamSelect('dreamEffort',data.reasoningEfforts,data.defaultEffort?`Use model default (${data.defaultEffort})`:'Use model default');
+      $('dreamEffortWrap').hidden=!data.reasoningEfforts?.length;dreamOwner.effortReady=true;
+    }
+  }catch(e){if(epoch===dreamOwner.epoch&&seq===dreamOwner.catalogEpoch)dreamOwnerError(e.message);}
+  finally{paintDreamOwner();}
+}
+async function writeDreamOwner(command,fields,question){
+  if(!dreamOwnerAllowed()||!online||dreamOwner.busy||dreamOwner.uncertain||!confirm(question))return;
+  dreamOwner.busy=true;dreamOwner.viewEpoch++;dreamOwnerError();dreamOwnerResult();paintDreamOwner();
+  const epoch=dreamOwner.epoch;
+  try{
+    const data=await dreamOwnerCall(command,{...fields,confirm:true});
+    if(epoch!==dreamOwner.epoch)return;
+    if(command==='candidate-decision'){showDreamProposal(data);void listDreamProposals();}
+    else{
+      if(command==='rotate'&&(!data?.from||!data.to||data.from===data.to))throw Error('The Worker did not confirm a new Resident session.');
+      useDreamOwnerView(command==='rotate'?data.view:data);waitForDreamReadback();
+      if(command==='rotate')dreamOwnerResult('Resident session rotated. The previous session was kept.');
+    }
+  }catch(e){
+    if(epoch!==dreamOwner.epoch)return;
+    dreamOwnerError(e.message);
+    if(e.code==='stale-revision'||e.code==='candidate-already-decided'){
+      if(command==='candidate-decision'){$('dreamCandidateDecide').hidden=true;void readDreamProposal(fields.id);}
+      else{dreamOwner.uncertain=true;void readDreamOwner();}
+    }
+    else if(e.code==='DREAMING_OUTCOME_UNKNOWN'||!e.status){dreamOwner.uncertain=true;dreamOwnerError('The Hub could not confirm the change. Read settings again before retrying.');}
+  }finally{dreamOwner.busy=false;paintDreamOwner();}
+}
+async function listDreamProposals(cursor){
+  if(!dreamArmed()||!$('dreamCandidatePanel').open)return;
+  const epoch=dreamOwner.epoch, seq=++dreamOwner.listEpoch, list=$('dreamCandidateRows'), note=$('dreamCandidatesNote');
+  note.hidden=false;put(note,'Loading proposals…');$('dreamCandidateMore').hidden=true;
+  try{
+    const data=await dreamOwnerCall('candidates',cursor===undefined?{}:{cursor});
+    if(epoch!==dreamOwner.epoch||seq!==dreamOwner.listEpoch)return;
+    if(cursor===undefined)list.replaceChildren();
+    for(const item of data.items??[]){
+      const row=document.createElement('li'), button=document.createElement('button'), text=document.createElement('span');row.className='row';
+      text.className='row-id';text.textContent=`${item.file} · ${item.status}`;button.className='button button-small';button.type='button';button.textContent='Read';
+      button.setAttribute('aria-label',`Read ${item.file}`);button.onclick=()=>void readDreamProposal(item.id);row.append(text,button);list.append(row);
+    }
+    dreamOwner.cursor=data.nextCursor;$('dreamCandidateMore').hidden=!Number.isSafeInteger(data.nextCursor);
+    note.hidden=!!list.children.length;put(note,list.children.length?'':'No proposals to review.');
+  }catch(e){if(epoch===dreamOwner.epoch&&seq===dreamOwner.listEpoch)put(note,e.message);}
+}
+function showDreamProposal(detail){
+  if(detail?.trusted!==false||typeof detail.item?.revision!=='string'||typeof detail.content!=='string')throw Error('The Worker did not return a valid proposal.');
+  dreamOwner.candidate=detail.item;put($('dreamCandidateTitle'),detail.item.file);
+  put($('dreamCandidateMeta'),`Untrusted text · ${detail.item.status}${detail.truncated?` · Preview only (${detail.includedBytes} bytes)`:''}`);
+  put($('dreamCandidateText'),detail.content);$('dreamCandidateView').hidden=false;
+  $('dreamCandidateReason').value='';$('dreamCandidateDecide').hidden=detail.item.status!=='proposed';
+  $('dreamCandidateTitle').focus();paintDreamOwner();
+}
+async function readDreamProposal(id){
+  if(dreamOwner.busy)return;
+  const epoch=dreamOwner.epoch, seq=++dreamOwner.detailEpoch;
+  $('dreamCandidateDecide').hidden=true;
+  try{const detail=await dreamOwnerCall('candidate',{id});if(epoch===dreamOwner.epoch&&seq===dreamOwner.detailEpoch)showDreamProposal(detail);}
+  catch(e){if(epoch===dreamOwner.epoch&&seq===dreamOwner.detailEpoch)dreamOwnerError(e.message);}
+}
+function wireDreamOwner(){
+  const box=$('dreamManage');
+  box.addEventListener('toggle',()=>{
+    if(box.open&&dreamOwnerAllowed()){paintDreamOwner();void readDreamOwner();}
+    else resetDreamOwner();
+  });
+  $('dreamManageReload').onclick=()=>void readDreamOwner();
+  $('dreamRouteEdit').addEventListener('toggle',()=>{if($('dreamRouteEdit').open&&!$('dreamProvider').value)void loadDreamCatalog('provider');});
+  $('dreamProvider').onchange=()=>void loadDreamCatalog('model');$('dreamModel').onchange=()=>void loadDreamCatalog('effort');
+  $('dreamEffort').onchange=$('dreamCadence').oninput=$('dreamCandidateReason').oninput=paintDreamOwner;
+  $('dreamManageForm').onsubmit=e=>{
+    e.preventDefault();const settings=dreamOwnerPatch();if(!Object.keys(settings).length||!dreamOwner.view)return;
+    const parts=[settings.modelRoute?`Model: ${dreamRouteText(settings.modelRoute)}`:'',settings.wakeIntervalHours?`Review every ${settings.wakeIntervalHours} hours`:'' ].filter(Boolean);
+    const hold=dreamArmed()?'':' These settings will not apply until commissioning.';
+    void writeDreamOwner('configure',{settings,expectedRevision:dreamOwner.view.revision},`Save these Dreaming settings? ${parts.join('. ')}.${hold}`);
+  };
+  $('dreamRetryApply').onclick=()=>{if(dreamOwner.view&&dreamArmed())void writeDreamOwner('retry-apply',{expectedRevision:dreamOwner.view.revision},'Retry applying the saved Dreaming settings?');};
+  $('dreamRotate').onclick=()=>{if(dreamOwner.view&&dreamArmed())void writeDreamOwner('rotate',{expectedRevision:dreamOwner.view.revision},'Start a fresh Resident session? The current session will be kept.');};
+  $('dreamCandidatePanel').addEventListener('toggle',()=>{if($('dreamCandidatePanel').open)void listDreamProposals();});
+  $('dreamCandidateMore').onclick=()=>{if(Number.isSafeInteger(dreamOwner.cursor))void listDreamProposals(dreamOwner.cursor);};
+  function decide(status){
+    const item=dreamOwner.candidate, reason=$('dreamCandidateReason').value.trim();
+    if(item?.status!=='proposed'||!reason||!dreamArmed())return;
+    void writeDreamOwner('candidate-decision',{id:item.id,status,reason,expectedRevision:item.revision},`${status==='reviewed'?'Mark as reviewed':'Reject'} ${item.file}? This will not write it to memory.`);
+  }
+  $('dreamCandidateReviewed').onclick=()=>decide('reviewed');$('dreamCandidateReject').onclick=()=>decide('rejected');
+}
+
 function paintDream(){
   const view=app.dataset.view, shown=!!dream&&v2&&(view==='live'||view==='offline');
   $('dreaming').hidden=!shown;
+  paintDreamOwner();
   if(!shown)return;
   const [tone,word,title,line]=dreamAnswer(), card=$('dream'), health=dream.health;
   card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
@@ -1811,6 +2018,7 @@ function createFromSource(){
 wireProfileSetup();
 wireImpact();
 wireWorkspaceMove();
+wireDreamOwner();
 $('hubHost').textContent=location.host;
 void refresh();
 setInterval(refresh,2500);
