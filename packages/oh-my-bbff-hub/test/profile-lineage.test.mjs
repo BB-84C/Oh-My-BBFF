@@ -32,6 +32,18 @@ test('private worker edits require a stopped worker and do not inspect or mark w
   assert.equal((await m.inspect(worker)).bundles[0].version,'1.0.8');
   assert.equal(calls.filter(args=>args[0]==='plugin').length,1);
 });
+test('view-time drift compares the recorded effective composition, not today’s template',async()=>{
+  const meta={re:profiles.recordProfileLineage(base,re)};
+  const changedBase=row('base',[bundle('oh-my-bbff-team','1.0.8')]);
+  const inspect=async actual=>{
+    const m=profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:meta}),mutate:()=>assert.fail('read-only view')},
+      run:async args=>{assert.deepEqual(args,['profiles','list']);return JSON.stringify({names:['base','re'],profiles:[changedBase,actual]});},stopped:()=>true});
+    return (await m.inspect('re')).drift;
+  };
+  assert.deepEqual(await inspect(re),{state:'clean',added:[],removed:[],changed:[]});
+  const edited=row('re',[re.bundles[0],bundle('@local/rea-mcp','1.0.9'),bundle('new-external')]);
+  assert.deepEqual(await inspect(edited),{state:'changed',added:['new-external'],removed:['@local/bgs-modding-superpowers-dsh'],changed:['@local/rea-mcp']});
+});
 test('a staged derivative has a current baseline and retains personal bundles after a real base change',async()=>{
   const meta={re:profiles.recordProfileLineage(base,re),aip:profiles.recordProfileLineage(base,aip)};
   assert.deepEqual(meta.re.delta,{add:['@local/rea-mcp','@local/bgs-modding-superpowers-dsh'],remove:[],replace:[]});
