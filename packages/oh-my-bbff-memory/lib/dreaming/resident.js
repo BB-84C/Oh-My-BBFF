@@ -25,6 +25,7 @@ export const WAKE_CONTRACT = renderPrompt(PROMPT_DEFAULTS.wakeContract, defaultV
 export const RESIDENT_PERSONA = renderPrompt(PROMPT_DEFAULTS.residentPersona, defaultVariables)
 export const RESIDENT_CONTEXT = PROMPT_DEFAULTS.residentContext
 const DREAM_SET = new Set(DREAM_TOOL_NAMES)
+export const WAKE_BUDGET_EXCEEDED = 'wake-budget-exceeded'
 export const formatTime = value => Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : 'unknown'
 function foreignSources(names) {
   const grouped = new Map()
@@ -131,6 +132,21 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     const missing = DREAM_TOOL_NAMES.filter(name => !tools?.get?.(name, agent) || (owned && tools.get(name, agent) !== owned.get(name)))
     if (missing.length) throw new Error('Resident private definitions unavailable: ' + missing.join(', '))
   }
+  // Reserve durably before a main-loop step or genuine retry. Recovery can
+  // conservatively charge a cancelled reservation, but never replay it for free.
+  function admitWake(wake, reserve = true) {
+    const state = kernel.readState().state, budget = state.wakeBudget
+    if (state.stateUnavailable || budget?.messageId !== wake.messageId || budget?.runId !== wake.runId || !Number.isSafeInteger(budget.limit) || budget.limit < 1 || !Number.isSafeInteger(budget.used) || budget.used < 0) throw new Error('Resident wake budget state changed before admission.')
+    if (budget.exhaustedAt !== undefined) return false
+    if (budget.used >= budget.limit) {
+      const at = now(), error = { code: WAKE_BUDGET_EXCEEDED, scope: WAKE_BUDGET_EXCEEDED, at, message: 'Resident stopped at its per-wake model request limit. Uncommitted input and proposals were kept.' }
+      kernel.write({ ...state, wakeBudget: { ...budget, exhaustedAt: at }, execution: { ...state.execution, status: 'failed', phase: WAKE_BUDGET_EXCEEDED, lastError: error, retry: null, updatedAt: at } })
+      lastResult = { ran: false, reason: WAKE_BUDGET_EXCEEDED, at, runId: wake.runId, limit: budget.limit }
+      return false
+    }
+    if (reserve) kernel.write({ ...state, wakeBudget: { ...budget, used: budget.used + 1 } })
+    return true
+  }
   function install(agent) {
     if (disposed) throw new Error('Resident is disposed.')
     if (scopes.has(agent)) { selectRoute(agent);assertTools(agent);return }
@@ -144,9 +160,21 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       disposers.push(tools.restrict({ allow: [] }))
       disposers.push(tools.guard(exec => DREAM_SET.has(exec.name) ? undefined : 'Dreaming Resident may call only its seven dream_* tools; non-dream tool denied: ' + exec.name))
       selectRoute(agent)
+      let wakeTurn = null
+      const scopedWake = payload => wakeTurn && payload.agent?.id === agent.id && payload.turn === wakeTurn.turn && payload.signal === wakeTurn.signal
+      disposers.push(agentCtx.on('agent/request-error', async (payload, next) => {
+        const action = await next()
+        if (action?.kind !== 'retry' || payload.signal?.aborted || !scopedWake(payload)) return action
+        if (admitWake(wakeTurn)) return action
+        agent.cancel({ kind: 'hook', reason: WAKE_BUDGET_EXCEEDED })
+        return undefined
+      }, { prepend: true }))
       disposers.push(agentCtx.on('agent/pre-step', async (payload, next) => {
+        if (payload.signal?.aborted || payload.agent?.id !== agent.id) return next()
+        if (scopedWake(payload) && !admitWake(wakeTurn, false)) return { kind: 'reject' }
         const decision = await next()
         if (decision.kind === 'reject' || payload.signal?.aborted) return decision
+        if (scopedWake(payload)) return admitWake(wakeTurn) ? decision : { kind: 'reject' }
         const message = payload.messages.find(item => isResidentDelivery(item, kernel.readState().state.scheduleTaskId))
         if (!message) return decision
         try {
@@ -161,6 +189,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
             warn('A wake was deferred for rotation: ' + String(review.rotate.capacity?.headroomTokens ?? 'unknown') + ' tokens of headroom; rotation runs after this turn.')
             return { kind: 'reject' }
           }
+          wakeTurn = { turn: payload.turn, signal: payload.signal, runId: review.runId, messageId: message.id }
+          if (!admitWake(wakeTurn)) return { kind: 'reject' }
           return { ...decision, messages: [...decision.messages, createUserMessage({ content: [{ type: 'text', text: review.prompt }], source: { kind: SOURCE_KIND, form: 'notice', summary: 'Dreaming review ' + review.runId, runId: review.runId } })] }
         } catch (error) { observeError(agent, error);throw error }
       }, { prepend: true }))
@@ -393,6 +423,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (!allowed() || !current().dreamEnabled || inFlight) return null
     const value = current(), state = kernel.readState().state
     if (state.stateUnavailable) return null
+    const previousBudget = state.wakeBudget?.messageId === message.id ? state.wakeBudget : null
+    if (previousBudget && (previousBudget.exhaustedAt !== undefined || !state.activeRun)) return null
     // Bounded context: an oversized request must never reach the provider — with the route's
     // completion reserved, DSH's compaction threshold sits at the same line the request dies on.
     // Being over the rotation threshold is NOT the same as not fitting: rotate at the next idle
@@ -421,7 +453,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       if (disposed) return null
       kernel.bindRunDelta({ runId, deltaId: delta.deltaId })
       if (disposed) return null
-      kernel.write({ ...kernel.readState().state, scheduleLastMessageId: message.id })
+      const wakeBudget = duplicate && previousBudget?.runId === runId ? previousBudget : { runId, messageId: message.id, limit: value.maxWakeAdmissions, used: 0 }
+      kernel.write({ ...kernel.readState().state, scheduleLastMessageId: message.id, wakeBudget })
       const retirement = kernel.readState().state.rotation, pendingRotation = retirement?.handoff && !retirement.handoffDeliveredAt && retirement.to === String(residentId() || '') ? retirement : null
       const review = kernel.reviewInventory(delta), prompt = buildWakePrompt({ runId, kind: 'native-schedule', now: now(), decision: kernel.decide().decision, delta, inventory: review.files, budgetBytes: review.budget.budgetBytes, totalBytes: review.budget.totalBytes, previousState: state, settings: value, candidates: kernel.candidates(), variables: variables(), rotation: pendingRotation })
       if (disposed) return null

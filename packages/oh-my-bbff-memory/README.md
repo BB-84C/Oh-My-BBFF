@@ -75,6 +75,17 @@ settings and toggles. Interactive sessions can propose candidates, but the worke
 candidate decisions in split mode. The worker control endpoint is private loopback only and
 requires a launch credential supplied by the supervisor.
 
+### Resident request limit
+
+**Model request limit per Dreaming wake** defaults to **120**. It counts main-loop model
+request admissions, including retries. It does not cap tokens, spending, or separate
+compaction calls. A wake uses the limit in effect when it starts.
+
+If a wake reaches the limit and tries to make another request, Memory stops it and reports
+`wake-budget-exceeded`. It keeps the native delivery receipt, staged proposals, unread input,
+and the existing checkpoint. It does not retry the exhausted wake. The next normal scheduled
+occurrence receives a fresh budget. The limit does not change the Resident's model route.
+
 ## What you get
 
 - **Injection modes** — `full` injects every enabled memory file, bounded by the budget. `routed`

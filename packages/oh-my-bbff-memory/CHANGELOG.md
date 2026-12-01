@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.8 — bounded Dreaming wakes
+
+- Limit each Resident wake to 120 main-loop model request admissions by default, including retries. Adjust the limit in Memory settings. It is not a token or spending cap.
+- When the limit is reached, stop the wake, report `wake-budget-exceeded`, and keep the checkpoint, native delivery receipt, and staged proposals. The next normal wake starts with a fresh budget.
+
 ## 1.0.7 — hardened shared-home locks
 
 - Publish complete PID lock records atomically, release only the acquired lock identity, and keep crash recovery bounded. Cooperating writers must run the compatible package on a local filesystem that supports hard links.
