@@ -22,8 +22,12 @@
       name: 'oh-my-bbff-team'
       inject:
         - tools
-    - id: oh-my-bbff-memory
+    - id: bbff-memory-ui
       name: 'oh-my-bbff-memory'
+      config:
+        clientOnly: true
+    - id: oh-my-bbff-memory
+      name: 'oh-my-bbff-memory/legacy'
       inject:
         - workingDirectory
         - webServer

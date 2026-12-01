@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.9 — restore Memory in split-profile Web
+
+- Restore the Memory card and settings in Hub-managed work profiles without restarting the work process. If Client HMR is disabled, refresh the browser tab after the package reloads.
+- Read the background Resident’s saved schedule and latest review in the Dreaming card. Open Hub for live status and controls. Standalone profiles still run the combined Memory Host and Resident.
+
 ## 1.0.8 — bounded Dreaming wakes
 
 - Limit each Resident wake to 120 main-loop model request admissions by default, including retries. Adjust the limit in Memory settings. It is not a token or spending cap.

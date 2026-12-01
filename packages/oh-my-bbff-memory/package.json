@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-memory",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "oh-my-bbff": { "sharedHome": 1 },
   "engines": { "dsh": ">=0.2.2-rc.2" },
   "type": "module",
@@ -29,6 +29,7 @@
   "scripts": { "check-package": "node scripts/check-package.mjs", "prepack": "node scripts/generate-skill.mjs && node scripts/check-package.mjs" },
   "exports": {
     ".": "./index.js",
+    "./legacy": "./index.js",
     "./interactive": "./interactive.js",
     "./dreaming": "./dreaming.js",
     "./profile-persistence": "./lib/profile-persistence.js",

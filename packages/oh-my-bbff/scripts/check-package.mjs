@@ -59,19 +59,18 @@ for (const [name, range] of deps) {
   assert.equal(range, sibling.version, name + ' must be pinned exactly to that package own version, like the official dsh bundles pin their packages')
 }
 
-// 4. patch rows: one per family package, same id/name/inject as that package's own row
+// 4. Every bundle row must match its package-owned declaration in family order.
 const patchRows = rows(read('cordis.patch.yml'), 'cordis.patch.yml')
-assert.deepEqual(patchRows.map(row => row.id), FAMILY, 'patch must insert the five rows in family order')
-for (const row of patchRows) {
-  const own = rows(read(join('..', row.id, 'cordis.patch.yml')), row.id + '/cordis.patch.yml')
-  assert.equal(own.length, 1, row.id + ' must declare exactly one row in its own patch')
-  assert.equal(row.name, own[0].name, row.id + ': name must match the package own row')
-  assert.deepEqual(row.inject, own[0].inject, row.id + ': inject must match the package own row')
-  const sibling = JSON.parse(read(join('..', row.id, 'package.json')))
-  assert.equal(sibling.name, row.id)
-  assert.equal(sibling.version, manifest.dependencies[row.id], row.id + ' must be released at the version the bundle pins')
-  assert.equal(sibling.dsh?.bundle?.patch, './cordis.patch.yml', row.id + ' must itself be a bundle')
-}
+const ownRows = FAMILY.flatMap(id => {
+  const sibling = JSON.parse(read(join('..', id, 'package.json')))
+  assert.equal(sibling.name, id)
+  assert.equal(sibling.version, manifest.dependencies[id], id + ' must be released at the version the bundle pins')
+  assert.equal(sibling.dsh?.bundle?.patch, './cordis.patch.yml', id + ' must itself be a bundle')
+  const own = rows(read(join('..', id, 'cordis.patch.yml')), id + '/cordis.patch.yml')
+  assert.deepEqual(own.map(row => row.id), id === 'oh-my-bbff-memory' ? ['bbff-memory-ui', id] : [id])
+  return own
+})
+assert.deepEqual(patchRows, ownRows, 'meta bundle rows must match the package declarations')
 
 // 5. docs exist and carry this release
 assert(read('README.md').trim().length > 200, 'README.md must be a real page')
@@ -102,6 +101,14 @@ function rows(text, label) {
     if (name) {
       if (current.name !== undefined) throw new Error(label + ': duplicate name in ' + current.id)
       current.name = name[1]
+      continue
+    }
+    if (line === '      config:' && current.id === 'bbff-memory-ui' && current.clientOnly === undefined) {
+      current.clientOnly = false
+      continue
+    }
+    if (line === '        clientOnly: true' && current.id === 'bbff-memory-ui' && current.clientOnly === false) {
+      current.clientOnly = true
       continue
     }
     if (line === '      inject:') {

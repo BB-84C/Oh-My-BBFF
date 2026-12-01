@@ -26,8 +26,14 @@
 # reloads it — still gets one adopted Resident task. It must NOT be added here: a
 # required entry would make Memory inert in a profile without the schedule plugin.
 - insert:
-    - id: oh-my-bbff-memory
+    # DSH discovers dsh.client only from a package-root row. Keep that row
+    # separate from the combined Host id disabled by existing Hub overlays.
+    - id: bbff-memory-ui
       name: 'oh-my-bbff-memory'
+      config:
+        clientOnly: true
+    - id: oh-my-bbff-memory
+      name: 'oh-my-bbff-memory/legacy'
       inject:
         - workingDirectory
         - webServer
