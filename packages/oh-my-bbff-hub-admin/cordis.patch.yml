@@ -1,0 +1,17 @@
+# Hub setup provisions the private, dedicated DSH credential. No secret lives in this bundle.
+- insert:
+    - id: bbff-hub-admin-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      inject:
+        - tools
+      config:
+        transport: streamable-http
+        serverName: hub-admin
+        url: 'http://127.0.0.1:3079/mcp'
+        headers:
+          Authorization: 'Bearer ${credential:bbff-hub-admin-v1}'
+        expandTemplates: true
+        failOnStartupError: false
+        startupTimeoutMs: 1200
+        reconnect:
+          enabled: false
