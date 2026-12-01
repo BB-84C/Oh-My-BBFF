@@ -179,6 +179,12 @@ test('initial local confirmation restores prior policy with arm, later pause/res
     assert.deepEqual(args,{action:'configure',confirm:true,settings:{dreamAutoWake:false}});view.autoWake=false;view.schedule.status='paused';return Response.json({ok:true});
   }});
   const initial=await controller.status();assert.deepEqual(initial.can,{pause:false,resume:true});
+  assert.equal(Object.hasOwn(initial,'lastRun'),false,'an older worker is not a completed run');
+  view.lastRun=null;assert.equal((await controller.status()).lastRun,null);
+  const lastRun={startedAt:1710000000000,endedAt:1710000005000,outcome:'failed',wakeBudget:{used:2,limit:120},reasonCode:'turn-failed',reason:'The Resident turn failed.'};
+  view.lastRun={...lastRun,route:{token:'private-worker-credential'}};
+  assert.deepEqual((await controller.status()).lastRun,lastRun);
+  view.lastRun={...lastRun,endedAt:lastRun.startedAt-1};assert.equal(Object.hasOwn(await controller.status(),'lastRun'),false);
   await assert.rejects(controller.change({action:'resume',expectedRevision:initial.revision}),{code:'CONFIRMATION_REQUIRED'});assert.deepEqual(calls,[]);
   const done=await controller.change({action:'resume',expectedRevision:initial.revision,confirm:true});assert.equal(done.schedule.state,'active');assert.equal(done.commissioning.armed,true);assert.ok(!JSON.stringify(done).includes('owner-private'));
   await assert.rejects(controller.change({action:'pause',expectedRevision:initial.revision}),{code:'STALE_REVISION'});

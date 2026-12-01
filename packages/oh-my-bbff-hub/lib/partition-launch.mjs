@@ -278,6 +278,17 @@ async function boundedJson(response){
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw error('DREAMING_UNAVAILABLE');}
 }
 /** Hub must provide an identity-checked endpoint and authorize the local owner before change(). */
+function lastDreamingRun(raw){
+  if(raw===null)return null;
+  const natural=n=>Number.isSafeInteger(n)&&n>=0;
+  if(!raw||!natural(raw.startedAt)||!natural(raw.endedAt)||raw.endedAt<raw.startedAt||raw.endedAt>8.64e15||!['ok','failed'].includes(raw.outcome))return undefined;
+  const {used,limit}=raw.wakeBudget??{};
+  if(!natural(used)||!natural(limit)||used>limit)return undefined;
+  const {startedAt,endedAt,outcome}=raw;
+  const reasonCode=typeof raw.reasonCode==='string'&&/^[a-z][a-z0-9-]{0,63}$/.test(raw.reasonCode)?raw.reasonCode:undefined;
+  const reason=typeof raw.reason==='string'&&raw.reason.length<=160&&!/[\x00-\x1f\x7f]/.test(raw.reason)?raw.reason:null;
+  return {startedAt,endedAt,outcome,wakeBudget:{used,limit},...(outcome==='failed'&&reasonCode?{reasonCode}:{}),...(outcome==='failed'&&reason?{reason}:{})};
+}
 export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fetch}){
   const serial=partitionStartup();
   async function request(body){
@@ -306,7 +317,8 @@ export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fet
     const recovery=proof.commissioningRecovery===true&&health?.code==='commissioning-recovery-required'&&!commissioning.armed;
     const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)||recovery&&['paused','active'].includes(state)};
     const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled]);
-    return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps},autoWake:data.autoWake};
+    const lastRun=lastDreamingRun(data.lastRun);
+    return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps,...(lastRun===undefined?{}:{lastRun})},autoWake:data.autoWake};
   }
   return {
     status:async()=>(await current()).view,
