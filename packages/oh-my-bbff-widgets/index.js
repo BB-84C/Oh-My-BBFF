@@ -14,9 +14,10 @@
  * @module oh-my-bbff-widgets
  */
 import ROOT_PACKAGE from './package.json' with {type:'json'}
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
+import { createForeignSessions, parseRouting } from './lib/foreign-sessions.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage } from './lib/storage.js'
+import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage, resolveForeignPolicyStorage } from './lib/storage.js'
 import { transactShared } from './lib/storage-ownership.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -41,11 +42,23 @@ const ROOT_TOOLS = Object.freeze(['read_user_notes'])
 
 export const name = ROOT_PACKAGE.name
 
-export function apply(ctx) {
+export function apply(ctx,config={}) {
   const get = service => { try { return ctx.get(service) } catch { return undefined } }
   const profileContext=ctx.get('profileContext')
   const storage=resolveWidgetsStorage(profileContext)
   const home=()=>storage.notes.root
+  const foreignPolicy=parseRouting(config?.foreignSessionRouting,profileContext.name)
+  let foreignSessions
+  if(foreignPolicy){
+    const stateFile=resolveForeignPolicyStorage(profileContext).path
+    const activate=scope=>{
+      const active=createForeignSessions(scope,{profile:profileContext.name,policy:foreignPolicy,root:join(home(),'sessions'),stateFile})
+      foreignSessions=active;active.start()
+      scope.effect?.(()=>()=>{if(foreignSessions===active)foreignSessions=undefined;return active.dispose()})
+    }
+    if(typeof ctx.inject==='function')ctx.inject(['workspaceRegistry','sessionPersistence'],activate)
+    else activate(ctx)
+  }else if(config?.foreignSessionRouting!==undefined){try{ctx.logger?.warn?.('Widgets foreign-session policy is not valid for this work profile; no archives changed.')}catch{}}
   const settingsStore=createRootSettingsStore({storage:storage.settings,root:{id:ROOT_PACKAGE.bbff.id,packageName:ROOT_PACKAGE.name,version:ROOT_PACKAGE.version,title:ROOT_PACKAGE.bbff.title,apiBase:ROUTE}})
   ctx.effect?.(()=>()=>settingsStore.flush())
   let family
@@ -335,7 +348,11 @@ export function apply(ctx) {
             }
             // 0.14.0 — family diagnostics (registered modules, no session needed).
             if (action === 'family') {
-              sendJson(res, familyPayload(family))
+              sendJson(res, {...familyPayload(family),foreignSessionsEnabled:!!foreignPolicy})
+              return
+            }
+            if (action === 'foreign-sessions') {
+              sendJson(res,foreignSessions?.snapshot()??{ok:true,enabled:!!foreignPolicy,ready:false,owners:{}})
               return
             }
             if (action === 'settings') {

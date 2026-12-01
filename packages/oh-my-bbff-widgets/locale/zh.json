@@ -5,6 +5,7 @@
   },
   "ui": {
     "notesTitle": "笔记",
+    "foreignSession.belongs": "属于 {profile}",
     "notesSub": "全局备忘 · 不进会话、不进模型请求",
     "settingsTitle": "BBFF 设置",
     "settingsSub": "全局设置 · 已注册模块与诊断",

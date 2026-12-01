@@ -933,6 +933,7 @@ window.__ModuleLoader__.load({
         const value = await post({ action: 'family' })
         if (!value || value.ok === false || !Array.isArray(value.modules)) return
         UI_REGISTRY.root = value.root || null
+        UI_REGISTRY.foreignSessionsEnabled = value.foreignSessionsEnabled === true
         UI_REGISTRY.diagnostics = value.diagnostics || []
         UI_REGISTRY.familyModules = value.modules.filter((module) => module && typeof module.id === 'string')
         syncModuleNamespaces({ root: value.root, modules: UI_REGISTRY.familyModules })
@@ -3525,6 +3526,22 @@ window.__ModuleLoader__.load({
         style: { maxWidth: '100%', minWidth: 0, whiteSpace: 'nowrap', boxSizing: 'border-box' } }, rootT('headerChip'))
     }
 
+    let foreignLabels = {}, foreignLabelStamp = '', foreignLabelTimer = null
+    async function refreshForeignLabels() {
+      try {
+        const value = await post({ action: 'foreign-sessions' })
+        if (ROOT_DISPOSED || value?.ok !== true || !value.owners) return
+        const stamp = JSON.stringify(value.owners)
+        if (stamp === foreignLabelStamp) return
+        foreignLabelStamp = stamp; foreignLabels = value.owners; uiNotify()
+      } catch {}
+    }
+    function ForeignSessionLabel({ sessionId }) {
+      useUiVersion()
+      if (!Object.hasOwn(foreignLabels, sessionId)) return null
+      return h('span', { 'data-bbff-foreign-session': 'true' }, rootT('foreignSession.belongs', { profile: foreignLabels[sessionId] }))
+    }
+
     function GoalTabTitle(props) {
       const t = rootT
       return h('span', null, t('statusTab'))
@@ -3547,6 +3564,8 @@ window.__ModuleLoader__.load({
         }
         if (ctx && typeof ctx.effect === 'function') ctx.effect(() => () => {
           if (ROOT_TIMER !== null) clearInterval(ROOT_TIMER)
+          if (foreignLabelTimer !== null) clearInterval(foreignLabelTimer)
+          foreignLabelTimer = null; foreignLabels = {}; foreignLabelStamp = ''
           ROOT_DISPOSED = true; ROOT_SETTINGS_USERS = 0
           ROOT_TIMER = null; ROOT_TIMER_MS = null; SESSION_STATES.clear()
           for (const dispose of LOCALE_DISPOSERS.splice(0)) { try { dispose() } catch {} }
@@ -3567,6 +3586,14 @@ window.__ModuleLoader__.load({
           recordServiceFailure('client-call-threw', { service: 'locale', method: 'register', phase: 'registration', error: errorMessage(error) })
           return
         }
+
+        if (UI_REGISTRY.foreignSessionsEnabled) safe('foreign session row label', () => {
+          ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+            name: 'sidebar.session.row.trailing', id: 'bbff-foreign-session', order: 25,
+          }, ForeignSessionLabel))
+          void refreshForeignLabels()
+          foreignLabelTimer = setInterval(refreshForeignLabels, 15_000)
+        })
 
         // Global notes live in the left sidebar's global panel seat.
         safe('notes', () => {
