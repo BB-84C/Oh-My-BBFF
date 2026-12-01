@@ -4,6 +4,26 @@ import {join,resolve} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import test from 'node:test';
 import {createCutover,cutoverJournal,executeCutover,ownedDescendants,validateCutoverInput} from '../lib/cutover.mjs';
+import {fingerprint} from '../lib/migrate-storages.mjs';
+
+test('only verified terminal Undo offers ordinary Switch again',async()=>{
+  for(const intact of [false,true]){
+    const home=await makeHome(), exact={direction:'rollback',custody:'fixture'}, plan={direction:'rollback',exact:true,id:fingerprint(exact)};
+    await cutoverJournal(home).save({phase:'rolled-back',direction:'rollback',accepted:'yes',mutated:true,plan,exact});
+    let archived=false;
+    const c=await createCutover({home,config:{},topology:()=> 'legacy',inspect:async()=>({stamp:'restored',prior:{},blockers:[],stop:[]}),draft:async()=>({}),
+      terminalUndo:async()=>{if(!intact)throw Error('Undo receipt mismatch');},quiesce:async()=>{},recycle:async()=>{},
+      exact:async(_direction,record)=>{assert.equal(record.previous.plan.id,plan.id);archived=true;return {binding:{round:2},public:{}};}});
+    const view=await eventually(async()=>{const [,v]=await api(c);return !v.checking&&v;});
+    assert.equal(view.can.preview,intact);
+    if(!intact){assert.equal(view.phase,'held');assert.equal(view.repair.canStart,false);assert.equal((await api(c,'preview',{direction:'apply'}))[0],409);assert.equal(archived,false);continue;}
+    const [status,draft]=await api(c,'preview',{direction:'apply'});assert.equal(status,200);assert.equal(draft.can.prepare,true);
+    assert.equal((await api(c,'prepare',{direction:'apply',planId:draft.plan.id,confirm:true}))[0],202);
+    const prepared=await eventually(async()=>{const [,v]=await api(c);return v.can.apply&&v;});assert.equal(archived,true);
+    assert.equal((await api(c,'apply',{planId:prepared.plan.id,confirm:true}))[0],202);
+    assert.equal((await executeCutover({home,apply:async(_r,_step,mark)=>mark()})).phase,'applied');
+  }
+});
 
 const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/unit');
 const makeHome=async()=>{await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'cutover-'));await mkdir(join(home,'hub'));return home;};

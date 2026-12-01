@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {join,isAbsolute,resolve} from 'node:path';
 import {lstat,readFile} from 'node:fs/promises';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
-import {fingerprint,loadPartitionRecord,partitionPaths,vetPartitionPath} from './migrate-storages.mjs';
+import {fingerprint,loadPartitionRecord,partitionPaths,vetPartitionPath,partitionArchivePending} from './migrate-storages.mjs';
 import {isPort,isV2} from './state.mjs';
 import {pathKey,ownershipSpec} from './storage-domains.mjs';
 
@@ -87,28 +87,38 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,checks,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, busy=false, cached=null, sampling=null;
   const save=async next=>{await j.save(next);current=next;};
-  const direction=()=>current?.phase==='rolled-back'?null:topology()==='legacy'?'apply':topology()==='partitioned'?'rollback':null;
+  const direction=()=>topology()==='legacy'&&config&&(current?.phase!=='rolled-back'||terminalUndo)?'apply':topology()==='partitioned'?'rollback':null;
   const available=()=>!!config||!!current;
   const frozen=()=>busy||cutoverFrozen(current);
   const publicBlockers=x=>x.blockers.map(({pid,profile,label})=>({pid,profile:profile??null,label,manual:true}));
   const observe=()=>{
-    if(!sampling&&(!cached||now()-cached.at>=5000))sampling=Promise.resolve().then(inspect).catch(e=>({blockers:[{pid:null,label:e.message}]})).then(result=>{cached={result,at:now()};}).finally(()=>{sampling=null;});
+    if(!sampling&&(!cached||now()-cached.at>=5000)){
+      const record=current;
+      sampling=Promise.resolve().then(inspect).then(async result=>{
+        if(record?.phase==='rolled-back'&&terminalUndo)try{await terminalUndo(record);return {...result,undoId:record.plan.id};}
+        catch(e){return {...result,undoId:record.plan.id,undoError:e.message};}
+        return result;
+      }).catch(e=>({blockers:[{pid:null,label:e.message}]})).then(result=>{cached={result,at:now()};}).finally(()=>{sampling=null;});
+    }
     return cached?.result??{blockers:[]};
   };
   function view(observed){
-    const phase=cutoverFrozen(current)||!preview?current?.phase??'idle':'preview', t=topology();
+    let phase=cutoverFrozen(current)||!preview?current?.phase??'idle':'preview';const t=topology();
     const live=observed??(available()&&typeof inspect==='function'&&!busy?observe():{blockers:[]});
+    const replan=current?.phase==='rolled-back', undoObserved=!replan||live.undoId===current.plan.id;
+    const undoError=replan&&undoObserved&&live.undoError;
+    if(undoError)phase='held';
     const readyToAct=!!(observed??cached?.result)&&!busy;
     const plan=cutoverFrozen(current)?current.plan:preview?.plan??current?.plan??null;
     const confirm=readyToAct&&phase==='ready'&&!live.blockers.length;
     const summary=config?.workspaceRules?{workspaceRules:config.workspaceRules,defaultProfile:config.defaultProfile,stockWeb:true,separateDreaming:true}:null;
-    const repairView=phase==='held'?{needed:true,manualUrl:'/api/v1/cutover/manual',status:'STOPPED',error:null,...repair?.view()}:null;
+    const repairView=phase==='held'?{needed:true,manualUrl:'/api/v1/cutover/manual',status:undoError?'FAILED':'STOPPED',error:undoError||null,...(undoError?{canStart:false}:repair?.view())}:null;
     return {available:available(),phase,topology:t,summary,plan,blockers:publicBlockers(live),checking:!!sampling,progress:current?.progress??progress('quiesce','pending',plan?.direction),operation:current?.operation??null,repair:repairView,
-      can:{preview:readyToAct&&available()&&!!direction()&&!frozen(),prepare:readyToAct&&!!preview&&!frozen()&&!live.blockers.length,
+      can:{preview:readyToAct&&available()&&!!direction()&&!frozen()&&undoObserved&&!undoError,prepare:readyToAct&&!!preview&&!frozen()&&!live.blockers.length&&undoObserved&&!undoError,
         apply:confirm&&current.direction==='apply',rollback:confirm&&current.direction==='rollback',cancel:readyToAct&&frozen()&&!current?.accepted&&['ready','failed','preparing'].includes(phase)}};
   }
   const validateConfirm=x=>keys(x,['planId','confirm'])&&typeof x.planId==='string'&&HEX.test(x.planId)&&x.confirm===true;
@@ -119,6 +129,11 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
   };
   const abort=async(next,e)=>{
     onError(e);
+    if(next.previous?.phase==='rolled-back'&&await partitionArchivePending(partitionPaths(home)).catch(()=>true)){
+      await save(interruptedCutover(next.previous,fault('UNDO_ARCHIVE_INCOMPLETE','Terminal Undo archive was interrupted. The legacy root was not moved.')));
+      setImmediate(()=>void recycle().catch(onError));
+      return;
+    }
     await save({...next,phase:'failed',progress:progress('preview','failed',next.direction,!!next.plan.recovery),operation:{...next.operation,state:'failed',error:{code:e.code??'CUTOVER_PREPARE_FAILED',message:e.message}}});
   };
   let checkingTarget;
@@ -148,7 +163,9 @@ export async function createCutover({home,topology,config,inspect,draft,exact,qu
       if(route==='preview'){
         if(!keys(input,['direction']))throw fault('BAD_REQUEST','Choose apply or rollback.',400);
         if(input.direction!==direction()||cutoverFrozen(current))throw fault('CUTOVER_PHASE');
-        const observed=await inspect(), d=await draft(input.direction,observed,current), plan={...d,direction:input.direction,exact:false,stop:observed.stop.map(x=>({...x,state:'will-stop'}))};
+        const observed=await inspect();
+        if(current?.phase==='rolled-back')try{await terminalUndo(current);observed.undoId=current.plan.id;}catch(e){cached={result:{...observed,undoId:current.plan.id,undoError:e.message},at:now()};throw fault('UNDO_CUSTODY_UNVERIFIED',e.message);}
+        const d=await draft(input.direction,observed,current), plan={...d,direction:input.direction,exact:false,stop:observed.stop.map(x=>({...x,state:'will-stop'}))};
         plan.id=fingerprint(plan);preview={sessionHash:fingerprint(session),observed,plan};cached={result:observed,at:now()};return [200,view(observed)];
       }
       if(route==='prepare'){

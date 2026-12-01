@@ -554,7 +554,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const inspect=()=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter,hubIdentity:id});
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
         cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,draft:native.planDraft,repair:rescue,
-          checks:()=>native.checkTarget({hubIdentity:id}),exact:(direction,record)=>native.planExact(direction,record,async()=>{
+          checks:()=>native.checkTarget({hubIdentity:id}),terminalUndo:native.terminalUndo,exact:(direction,record)=>native.planExact(direction,record,async()=>{
             const c=await inspect();return [...c.blockers,...c.stop];
           }),
 

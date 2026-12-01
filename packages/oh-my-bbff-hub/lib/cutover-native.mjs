@@ -13,7 +13,7 @@ import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {createLaunchOps,redactLog} from './launch.mjs';
 import {nativeProfileRunner} from './profiles.mjs';
 import {readStorages,pathKey,containsPath,ownershipSpec,splitStorages,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
-import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending} from './migrate-storages.mjs';
+import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending,archiveRolledBackPartition,inspectTerminalUndoStorage} from './migrate-storages.mjs';
 import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
 import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
 import {repairHome,verifyRepairGeneration} from './repair.mjs';
@@ -191,7 +191,17 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     }
     return facts;
   }
+  async function terminalUndo(record){
+    const b=record?.exact;
+    if(record?.phase!=='rolled-back'||!record.accepted||!record.mutated||b?.direction!=='rollback'||record.plan.id!==fingerprint(b))throw fail('UNDO_CUSTODY_UNVERIFIED','No fully approved terminal Undo receipt.');
+    const state=validateState(await loadPartitionRecord(paths,hubPaths(home).state,{required:true}));
+    if(isV2(state)||state.homeId!==b.restore.homeId||state.profile!==b.restore.profile||state.hubPort!==port)throw fail('UNDO_CUSTODY_UNVERIFIED','The legacy topology no longer matches Undo.');
+    const archive=await inspectTerminalUndoStorage({home,activationId:b.activationId,migrationId:b.migrationId,custodyId:b.custodyId});
+    await inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:b.input.defaultProfile},{id:b.custodyId,rollbackId:b.custodyRollbackId,exact:false,journalPath:archive.profileState});
+    return archive;
+  }
   async function planDraft(direction,observed,record){
+    if(direction==='apply'&&record?.phase==='rolled-back')await terminalUndo(record);
     const input=direction==='apply'?await readCutoverInput(home,port):record?.exact?.input;
     if(!input)throw Error('No cutover input is available for this direction.');
     if(config.profile!=='web'||!!config.tailscale!==(input.hubHttpsPort!==null))throw Error('Cutover requires the registered legacy Web and matching Tailscale policy.');
@@ -256,6 +266,12 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
   async function planExact(direction,record,inspectOffline){
     await requireOffline(inspectOffline,home);
     const view=await planDraft(direction,{prior:record.prior},record.previous), {input,overlays}=view;
+    if(direction==='apply'&&record.previous?.phase==='rolled-back'){
+      const {archiveRoot}=await archiveRolledBackPartition({home,activationId:record.previous.exact.activationId,inspectOffline});
+      const receipt=join(archiveRoot,'hub-cutover.json'), prior=await loadPartitionRecord(paths,receipt);
+      if(prior&&!same(prior,record.previous))throw fail('UNDO_CUSTODY_UNVERIFIED','Archived Hub Undo record differs from the exact terminal receipt.');
+      if(!prior){await requireOffline(inspectOffline,home);await vetPartitionPath(home,receipt,{file:true});await writeFile(receipt,JSON.stringify(record.previous)+'\n',{flag:'wx',mode:0o600});}
+    }
     const installed=direction==='apply'?await profileFacts(input):null;
     const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline};
     const custody=direction==='apply'?await planProfileState(relocation):await loadPartitionRecord(paths,paths.profileState,{required:true}).then(x=>x.approval);
@@ -346,7 +362,9 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const names=[...b.own.workProfiles,DREAMING_PROFILE], roots=Object.fromEntries(names.map(p=>[p,join(home,'profiles',p,'storages')]));
     const {readSettings}=await import('./hub.mjs');
     const state=await readSettings(home).catch(()=>null);
-    const journal=await loadPartitionRecord(paths,paths.journal).catch(()=>null);
+    const liveJournal=await loadPartitionRecord(paths,paths.journal).catch(()=>null);
+    const archived=!forward&&!liveJournal?await inspectTerminalUndoStorage({home,activationId:b.activationId,migrationId:b.migrationId,custodyId:b.custodyId}).catch(()=>null):null;
+    const journal=liveJournal??archived?.journal;
     let activated,rolledBack;
     try{
       const a=checkedApproval(journal?.approval);
@@ -367,15 +385,16 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       need(activated,'No exact approved root map in the native activation receipt.');
       await vetPartitionPath(home,paths.legacy,{required:!forward});
       for(const [p,dir] of Object.entries(roots)){
-        await vetPartitionPath(home,dir,{required:true});
+        const canonical=archived?join(archived.archiveRoot,`partition-${p}`):dir;
+        await vetPartitionPath(home,canonical,{required:true});
         must(!await maybe(join(home,'profiles',p,`.storages.bbff-stage-${b.activationId}`)),`${p} has an unresolved native staging directory.`);
       }
       await vetPartitionPath(home,repairHome(home));
     });
     await check('frozen-legacy','The frozen native workspace and Schedule match the original approval.',async()=>{
       const a=need(activated,'No frozen legacy preimage approval.');
-      must(matchesStorageApproval(await snapshotStorages(paths,paths.frozen),a.legacyHashes),'Frozen legacy workspace or Schedule bytes differ from their approval.');
-      if(!forward&&rolledBack?.escapeHashes)must(matchesStorageApproval(await snapshotStorages(paths,paths.escapeBackup),rolledBack.escapeHashes),'The prior stock root is missing or disagrees with the Undo escrow.');
+      must(matchesStorageApproval(await snapshotStorages(paths,archived?.frozen??paths.frozen),a.legacyHashes),'Frozen legacy workspace or Schedule bytes differ from their approval.');
+      if(!forward&&rolledBack?.escapeHashes)must(matchesStorageApproval(await snapshotStorages(paths,archived?join(archived.archiveRoot,'escape'):paths.escapeBackup),rolledBack.escapeHashes),'The prior stock root is missing or disagrees with the Undo escrow.');
     });
     const target=forward?roots:{web:paths.legacy};
     const reports=await Promise.all(Object.entries(target).map(async ([name,dir])=>{
@@ -427,7 +446,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       if(forward)await runner(['profiles','stock','web']);
       else await fileHash(join(home,'profiles','web','package.json'));
     });
-    await check('profile-custody','Original Web, raw inbox files and the allowlisted UI rows are in verified custody.',()=>inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:input.defaultProfile},{id:b.custodyId,rollbackId:forward?null:b.custodyRollbackId,exact}));
+    await check('profile-custody','Original Web, raw inbox files and the allowlisted UI rows are in verified custody.',()=>inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:input.defaultProfile},{id:b.custodyId,rollbackId:forward?null:b.custodyRollbackId,exact,journalPath:archived?.profileState}));
     await check('resident',forward?'Only the private worker owns the Resident and its commissioning state.':'The restored native Schedule owns the Resident and its latest receipt.',async()=>{
       const rows=allRows().find(r=>r.name===(forward?DREAMING_PROFILE:'web')).doc.ts, id=b.own.residentTaskId, row=rows[id];
       must(row&&(row.target?.sessionId??row.sessionId)===b.own.residentSessionId,'The Resident task is missing or points to another Session.');
@@ -479,7 +498,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     });
     return finish();
   }
-  return {planDraft,planExact,boot,checkTarget};
+  return {planDraft,planExact,boot,checkTarget,terminalUndo};
 }
 
 /** Spawned only by the scheduler-owned Hub bootstrap; no request payload or

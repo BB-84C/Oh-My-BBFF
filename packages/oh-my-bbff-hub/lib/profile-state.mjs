@@ -471,8 +471,8 @@ export async function planProfileStateRollback(config,activationId){
   return {id:proof.id,activationId:proof.activationId,kind:proof.kind};
 }
 /** Read only. Reuse the custody rules, but never take a write lock or resume a move. */
-export async function inspectProfileCustody(config,{id,rollbackId,exact}){
-  const c=await setup(config,{readOnly:true}), saved=await loadPartitionRecord(c,c.stateFile,{required:true});
+export async function inspectProfileCustody(config,{id,rollbackId,exact,journalPath}){
+  const c=await setup(config,{readOnly:true}), saved=await loadPartitionRecord(c,journalPath??c.stateFile,{required:true});
   const a=approval(c,saved,id), p=locations(c,saved);
   if(rollbackId){
     if(saved.phase!=='rolled-back'||checkRollback(saved.rollbackProof,id).id!==rollbackId||await missing(p.backup)||!await missing(p.stockStash))throw Error('Profile Undo custody is not committed');

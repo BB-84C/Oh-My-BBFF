@@ -329,6 +329,7 @@ function archiveCandidates(paths,journal,activation){
   if(journal.rollbackStage!==stageRoot(paths.legacy,rollback.id))throw Error('Unverified rollback scratch');
   pathsByKey.set('rollback-stage',journal.rollbackStage);pathsByKey.set('frozen',paths.frozen);pathsByKey.set('escape',paths.escapeBackup);
   pathsByKey.set('profile-state.json',paths.profileState);pathsByKey.set('arming.json',paths.arming);
+  pathsByKey.set('worker-commissioning.json',join(paths.home,'memory','.dreaming','worker-commissioning.json'));
   pathsByKey.set('activation.json',paths.journal); // Last; the pending receipt fences the rename boundary.
   return {pathsByKey,approved,rollback};
 }
@@ -337,6 +338,27 @@ async function archiveIdentity(paths,path,file){
   const identity=await lstat(path,{bigint:true});
   if(file&&identity.size>16777216n)throw Error('Archive journal exceeds its bound');
   return {device:String(identity.dev),inode:String(identity.ino),...(file?{sha256:digest(await readFile(path))}:{})};
+}
+/** Read-only admission for an ordinary re-plan after completed Undo. The
+ * active legacy root can receive new native writes after restoration. */
+export async function inspectTerminalUndoStorage({home,activationId,migrationId,custodyId}){
+  const p=partitionPaths(home), progress=await readArchiveProgress(p);
+  if(progress?.phase==='archiving')throw Error('Terminal Undo custody archive is incomplete');
+  const live=await loadPartitionRecord(p,p.journal);let saved=live, profileState=p.profileState, frozen=p.frozen;
+  if(!live){
+    if(progress?.phase!=='archived'||progress.activationId!==activationId)throw Error('Terminal Undo receipt is missing');
+    const archive=progress.archiveRoot;
+    if(!same(progress,await loadPartitionRecord(p,join(archive,'receipt.json'),{required:true})))throw Error('Terminal Undo archive receipt changed');
+    for(const {key,...identity} of progress.entries){
+      if(!/^[a-z0-9][a-z0-9.-]*$/.test(key)||!same(await archiveIdentity(p,join(archive,key),key.endsWith('.json')),identity))throw Error('Terminal Undo archive custody changed');
+    }
+    saved=await loadPartitionRecord(p,join(archive,'activation.json'),{required:true});profileState=join(archive,'profile-state.json');frozen=join(archive,'frozen');
+  }
+  const {approved,rollback}=archiveCandidates(p,saved,activationId);
+  if(rollback.direction!=='merge'||rollback.id!==migrationId||approved.profileStateId!==custodyId)throw Error('Terminal Undo approval does not match Hub custody');
+  await vetPartitionPath(p.home,p.legacy,{required:true});
+  if(!matchesStorageApproval(await snapshotStorages(p,frozen),approved.legacyHashes))throw Error('The frozen legacy preimage changed after Undo');
+  return {profileState,frozen,journal:saved,archiveRoot:live?null:progress.archiveRoot,archived:!live};
 }
 /** Terminal Undo custody only. The configured legacy storage root is never moved or copied. */
 export async function archiveRolledBackPartition({home,activationId,inspectOffline,beforeMutation,renamePath=rename}){
@@ -358,6 +380,8 @@ export async function archiveRolledBackPartition({home,activationId,inspectOffli
     if(progress?.phase!=='archiving'){
       const custody=await loadPartitionRecord(p,p.profileState);
       if(custody?custody.version!==1||custody.phase!=='rolled-back'||custody.approval?.id!==approved.profileStateId:approved.profileStateId&&rollback.direction!=='restore')throw Error('Profile custody is not finalized');
+      const commissioning=await loadPartitionRecord(p,pathsByKey.get('worker-commissioning.json'));
+      if(commissioning&&(commissioning.version!==1||commissioning.id!==activationId||commissioning.phase!=='armed'||commissioning.taskId!==approved.ownership.residentTaskId||commissioning.residentSessionId!==approved.ownership.residentSessionId))throw Error('Worker commissioning custody is not finalized');
       const entries=[];
       for(const [key,path] of pathsByKey)if(await stat(path)){
         const file=key.endsWith('.json');entries.push({key,...await archiveIdentity(p,path,file)});
