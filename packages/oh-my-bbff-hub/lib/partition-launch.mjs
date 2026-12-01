@@ -316,8 +316,8 @@ export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fet
     const health=codes.includes(data.health?.code)?{code:data.health.code}:null;
     const recovery=proof.commissioningRecovery===true&&health?.code==='commissioning-recovery-required'&&!commissioning.armed;
     const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)||recovery&&['paused','active'].includes(state)};
-    const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled]);
     const lastRun=lastDreamingRun(data.lastRun);
+    const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled,lastRun===undefined?'unavailable':lastRun]);
     return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps,...(lastRun===undefined?{}:{lastRun})},autoWake:data.autoWake};
   }
   return {

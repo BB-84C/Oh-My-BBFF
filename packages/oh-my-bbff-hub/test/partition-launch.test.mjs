@@ -183,7 +183,8 @@ test('initial local confirmation restores prior policy with arm, later pause/res
   view.lastRun=null;assert.equal((await controller.status()).lastRun,null);
   const lastRun={startedAt:1710000000000,endedAt:1710000005000,outcome:'failed',wakeBudget:{used:2,limit:120},reasonCode:'turn-failed',reason:'The Resident turn failed.'};
   view.lastRun={...lastRun,route:{token:'private-worker-credential'}};
-  assert.deepEqual((await controller.status()).lastRun,lastRun);
+  const completed=await controller.status();assert.deepEqual(completed.lastRun,lastRun);
+  assert.notEqual(completed.revision,initial.revision,'a finished run changes the card revision even if schedule and commissioning did not change');
   view.lastRun={...lastRun,endedAt:lastRun.startedAt-1};assert.equal(Object.hasOwn(await controller.status(),'lastRun'),false);
   await assert.rejects(controller.change({action:'resume',expectedRevision:initial.revision}),{code:'CONFIRMATION_REQUIRED'});assert.deepEqual(calls,[]);
   const done=await controller.change({action:'resume',expectedRevision:initial.revision,confirm:true});assert.equal(done.schedule.state,'active');assert.equal(done.commissioning.armed,true);assert.ok(!JSON.stringify(done).includes('owner-private'));
