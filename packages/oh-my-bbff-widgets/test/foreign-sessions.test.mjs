@@ -18,11 +18,21 @@ test('policy matching uses exact Hub path primitives and longest prefix, no suff
  assert.equal(ownProfile(policy,path.join(root,'child')),profile)
  assert.equal(ownProfile(policy,root+'2'),'base');assert.equal(ownProfile(policy,deep),'base');assert.equal(ownProfile(policy,null),null)
  assert.equal(parseRouting({schemaVersion:1,revision:'r1',workProfiles:[profile],defaultProfile:profile,workspaceRules:[]},profile),null)
- const matcher=await readFile(new URL('../lib/workspace-routing.js',import.meta.url),'utf8'),hub=await readFile(new URL('../../oh-my-bbff-hub/lib/storage-domains.mjs',import.meta.url),'utf8')
- const helpers=s=>s.match(/export function pathKey[\s\S]+?export function containsPath[\s\S]+?\n}/)?.[0].replaceAll('\r\n','\n')
- assert.ok(helpers(hub));assert.equal(helpers(matcher),helpers(hub))
- const expr='p.workspaceRules.find(row=>containsPath(row.path,key))?.profile??p.defaultProfile'
- assert.ok(hub.includes(expr));assert.ok(matcher.includes(expr))
+ const matcher=await readFile(new URL('../lib/workspace-routing.js',import.meta.url))
+ const sdk=await readFile(new URL('../../oh-my-bbff-sdk/workspace-routing.js',import.meta.url)).catch(error=>{if(error.code==='ENOENT')return null;throw error})
+ if(sdk){
+  assert.ok(matcher.equals(sdk),'Widgets matcher must be byte-identical to the SDK')
+  const hub=await readFile(new URL('../../oh-my-bbff-hub/lib/workspace-routing.js',import.meta.url))
+  assert.ok(hub.equals(sdk),'Hub matcher must be byte-identical to the SDK')
+ }else{
+  // This feature branch predates the SDK extraction. Keep its original check
+  // against the inline Hub matcher runnable before integrating the producer.
+  const hub=await readFile(new URL('../../oh-my-bbff-hub/lib/storage-domains.mjs',import.meta.url),'utf8')
+  const helpers=s=>s.match(/export function pathKey[\s\S]+?export function containsPath[\s\S]+?\n}/)?.[0].replaceAll('\r\n','\n')
+  assert.ok(helpers(hub));assert.equal(helpers(matcher.toString()),helpers(hub))
+  const expr='p.workspaceRules.find(row=>containsPath(row.path,key))?.profile??p.defaultProfile'
+  assert.ok(hub.includes(expr));assert.ok(matcher.includes(expr))
+ }
 })
 
 test('old policy persists across restart; only changed-to-own archives restore; native busy rows defer',async t=>{
