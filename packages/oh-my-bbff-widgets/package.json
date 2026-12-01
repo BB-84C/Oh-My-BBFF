@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-widgets",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "oh-my-bbff": { "sharedHome": 1 },
   "engines": {
     "dsh": ">=0.2.2-rc.2"

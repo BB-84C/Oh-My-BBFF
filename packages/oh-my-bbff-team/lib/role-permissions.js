@@ -48,13 +48,22 @@ export function roleToolDenied(role,toolName,{family,agent,settings={},onDiagnos
   if(delegationControls(role).includes(name))return `role "${role.id}" may not use ${name} (delegation policy: ${role.delegation?.mode || 'none'})`
   const filter=role.tools || {}
   if(Array.isArray(filter.deny)&&filter.deny.includes(name))return `role "${role.id}" denies ${name}`
-  const capability=capabilityFacts(name,{family}),blacklist=roleCapabilityDenies(role)
+  const strict=role.readOnly&&normalizeTeamSettings(settings).unknownToolEffect==='deny'
+  // An explicit strict policy uses the caller's installed registration layer,
+  // never a picker snapshot taken from a different composition. Older roots
+  // retain their existing snapshot/native trait fallbacks.
+  let snapshot
+  if(strict&&agent&&typeof family?.catalog?.nativeToolOwner==='function'){
+    const owner=family.catalog.nativeToolOwner(name,{agent})
+    snapshot={entries:owner?[{kind:'tool',name,owner}]:[]}
+  }
+  const capability=capabilityFacts(name,{family,snapshot}),blacklist=roleCapabilityDenies(role)
   const deniedCapabilities=capability.managed?capability.capabilities.filter(effect=>blacklist.includes(effect)):[]
   if(deniedCapabilities.length)return `role "${role.id}" ${role.readOnly?'is read-only; ':''}denies native capabilities ${deniedCapabilities.join('/')} for ${name}`
   if(role.readOnly && capability.managed) {
-    const facts=effectFacts(name,family)
+    const facts=effectFacts(name,family,{snapshot})
     for(const diagnostic of facts.diagnostics)onDiagnostic({...diagnostic,tool:name})
-    if(!facts.effects.length && normalizeTeamSettings(settings).unknownToolEffect==='deny')return `role "${role.id}" rejects unknown native tool effect for ${name} (settings.unknownToolEffect)`
+    if(!facts.effects.length && strict)return `role "${role.id}" rejects unknown native tool effect for ${name} (settings.unknownToolEffect)`
   }
   // Legacy explicit user allow-lists remain authoritative. New defaults and UI
   // use blacklists only; no absent third-party name is denied automatically.

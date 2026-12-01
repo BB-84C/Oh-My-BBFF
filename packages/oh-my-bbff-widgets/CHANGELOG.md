@@ -1,6 +1,11 @@
 # Changelog — Oh-My-BBFF Widgets
 
-## 1.0.12 — stable current-view capability discovery
+## 1.0.13 — recover incomplete skills and preserve strict permissions
+
+- After a transient failure or partial skills result, the next explicit read retries only the selected skill view. A successful idle view remains event-cached.
+- The protected scope can prove native tool ownership without opening the picker. Pair with Team 1.0.10, installing Team first and reversing the order on rollback.
+
+## 1.0.12 — fixture-only candidate, superseded
 
 - Directly mounted MCP servers are attributed in the calling Agent's exact native composition before Team computes permissions. This does not depend on a UI read.
 - An idle panel reuses the same view until a native change. An incomplete skill read retains same-composition and same-workspace last-known rows as stale; an authoritative empty list removes them. The Team picker can await its first actual capability snapshot.

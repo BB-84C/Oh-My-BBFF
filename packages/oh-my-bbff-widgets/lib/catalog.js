@@ -22,14 +22,27 @@ export function createMcpAttributor(servers=[]){
 /** Rebuild only on relevant events or a different target. Same-view polling stays in memory. */
 export function createCatalogProvider({getModules=()=>[],readDiscovery,now=Date.now}={}){
   const lifetime=new AbortController(),identity=randomUUID(),coldViews=new Map(),flights=new Set(),liveViews=new WeakMap(),liveAttribution=new WeakMap()
-  const defaultEntry={}
+  const defaultEntry={},ownership=new WeakMap()
   let revision=0,serial=0,fallback,hostAttribute,disposed=false
   const makeSnapshot=(entries,complete,diagnostics)=>Object.freeze({contract:1,revision:identity+':'+(++serial),generatedAt:new Date(now()).toISOString(),origin:'live',complete,diagnostics:Object.freeze(diagnostics),entries})
   function track(promise){flights.add(promise);promise.then(()=>flights.delete(promise),()=>flights.delete(promise));return promise}
   function invalidate(){revision++;fallback=undefined;hostAttribute=undefined}
-  async function materialize(target,entry){
-    let raw
-    try{raw=await readDiscovery({...target,signal:lifetime.signal})}catch{raw={facts:[],visibleNames:[],globalNames:[],mode:'error',complete:false,mcpComplete:false,diagnostics:[refreshError()]}}
+  async function collect(target,previous){
+    const input={...target,signal:lifetime.signal}
+    try{
+      if(previous?.generation!==undefined&&readDiscovery.readSkills){
+        const skills=await readDiscovery.readSkills(input)
+        if(skills.generation===previous.generation)return {...previous,skillsComplete:skills.complete,complete:previous.coreComplete&&skills.complete,
+          facts:[...previous.facts.filter(row=>row.kind!=='skill'),...skills.facts],
+          diagnostics:[...previous.diagnostics.filter(row=>!row.code.startsWith('project-skills-')),...skills.diagnostics]}
+        // A preset rebind may make the old Tool/MCP data obsolete too.
+      }
+      return await readDiscovery(input)
+    }catch{return {facts:[],visibleNames:[],globalNames:[],mode:'error',skillsComplete:false,complete:false,mcpComplete:false,diagnostics:[refreshError()]}}
+  }
+  async function materialize(target,entry,previous){
+    const raw=await collect(target,previous)
+    entry.raw=raw
     const same=raw.generation!==undefined&&entry.generation===raw.generation
     const freshSkills=raw.facts.filter(row=>row.kind==='skill')
     const priorSkills=same?entry.completeSkills||[]:[]
@@ -47,9 +60,11 @@ export function createCatalogProvider({getModules=()=>[],readDiscovery,now=Date.
   }
   function readEntry(target,entry){
     if(entry.flight)return entry.flight
-    if(entry.revision===revision&&(!target.agent||entry.generation===readDiscovery.liveGeneration?.(target.agent)))return Promise.resolve(entry.value)
+    const liveGeneration=target.agent?readDiscovery.liveGeneration?.(target.agent):undefined
+    const current=entry.revision===revision&&entry.liveGeneration===liveGeneration
+    if(current&&entry.raw.skillsComplete!==false)return Promise.resolve(entry.value)
     const generation=revision
-    entry.flight=track(materialize(target,entry).then(value=>{entry.revision=generation;entry.value=value;return value}).finally(()=>{entry.flight=null}))
+    entry.flight=track(materialize(target,entry,current?entry.raw:undefined).then(value=>{entry.revision=generation;entry.liveGeneration=liveGeneration;entry.value=value;return value}).finally(()=>{entry.flight=null}))
     return entry.flight
   }
   function sessionView({agent,presetId,cwd}={}){
@@ -79,6 +94,18 @@ export function createCatalogProvider({getModules=()=>[],readDiscovery,now=Date.
     return record.read(name,{serverHints})
   }
   async function dispose(){if(disposed)return;disposed=true;lifetime.abort();await Promise.allSettled(flights);coldViews.clear()}
-  const catalog=Object.freeze({snapshot,readDefault,attributeTool})
+  function nativeToolOwner(name,{agent}={}){
+    if(!agent||name.startsWith('mcp__')||!readDiscovery.readToolOwnership)return undefined
+    const generation=readDiscovery.liveGeneration?.(agent)
+    try{
+      let record=ownership.get(agent)
+      if(!record||record.revision!==revision||record.generation!==generation){
+        record={revision,generation,read:readDiscovery.readToolOwnership(agent)}
+        ownership.set(agent,record)
+      }
+      return record.read(name)
+    }catch{return undefined}
+  }
+  const catalog=Object.freeze({snapshot,readDefault,attributeTool,nativeToolOwner})
   return {catalog,sessionView,invalidate,declarationsChanged:invalidate,dispose,attributeTool:(agent,name,options)=>attributeTool(name,{...options,agent}),peek:()=>defaultEntry.value?.snapshot}
 }

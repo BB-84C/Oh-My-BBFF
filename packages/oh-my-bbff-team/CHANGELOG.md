@@ -1,6 +1,10 @@
 # Changelog — Oh-My-BBFF Team
 
-## 1.0.9 — current capability view compatibility
+## 1.0.10 — strict capability check without the picker
+
+- A strict read-only role denies a verified native tool with no effect classification even before any settings page opens. An unverified third-party tool is not assumed to be native.
+
+## 1.0.9 — fixture-only candidate, superseded
 
 - Ability to run an MCP tool is checked against the calling Agent's retained native composition, including directly mounted servers. The settings picker waits for the first real capability view without triggering work from tool guards. Older Widgets roots remain supported.
 
