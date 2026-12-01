@@ -77,6 +77,7 @@ export function initialState(now) {
     // Consecutive identical rotation failures; escalates to an operator-visible diagnostic after N.
     rotationFailures: null,
     activeRun: null,
+    lastRun: null,
     execution: { status: 'idle', phase: null, lastError: null, retry: null, updatedAt: now },
     checkpoint: { at: now, sessions: {} },
     errors: [],
@@ -174,6 +175,42 @@ export function wakeDecision({ state, now, intervalMs }) {
   }
 }
 
+export const WAKE_BUDGET_EXCEEDED = 'wake-budget-exceeded'
+const WAKE_FAILURE_MESSAGES = Object.freeze({
+  [WAKE_BUDGET_EXCEEDED]: 'The review reached its model request limit.',
+  uncommitted: 'The review ended without a commit.',
+  'turn-aborted': 'The review was cancelled.',
+  'turn-blocked': 'The review was blocked before it could finish.',
+  'turn-error': 'The review ended with an error.',
+  'turn-max-tokens': 'The review reached the model output limit.',
+  interrupted: 'The worker stopped before the review finished.',
+})
+const validTimestamp = at => Number.isSafeInteger(at) && at > 0
+const validBudget = budget => Number.isSafeInteger(budget?.limit) && budget.limit > 0 && Number.isSafeInteger(budget.used) && budget.used >= 0 && budget.used <= budget.limit
+
+/** Project only recorded facts and fixed messages; never relay a native error or arbitrary stored fields. */
+export function lastRunView(run) {
+  if (!validTimestamp(run?.startedAt) || !validTimestamp(run.endedAt) || !validBudget(run.wakeBudget)) return null
+  const { startedAt, endedAt, outcome, reasonCode, wakeBudget: { used, limit } } = run
+  const facts = { startedAt, endedAt, outcome, wakeBudget: { used, limit } }
+  if (outcome === 'ok') return facts
+  if (outcome === 'failed' && typeof reasonCode === 'string' && Object.hasOwn(WAKE_FAILURE_MESSAGES, reasonCode)) return { ...facts, reasonCode, reason: WAKE_FAILURE_MESSAGES[reasonCode] }
+  return null
+}
+
+/** Close the reporting marker, not the active evidence window: failures retain unread input/stage. */
+export function finishRun(state, { runId, endedAt, kind }) {
+  const budget = state.wakeBudget
+  if (state.stateUnavailable || budget?.runId !== runId || !validTimestamp(budget.startedAt)) return state
+  const { startedAt, committed, ...wakeBudget } = budget
+  const reasonCode = budget.exhaustedAt !== undefined ? WAKE_BUDGET_EXCEEDED
+    : kind === 'completed' ? (committed ? null : 'uncommitted')
+      : kind === 'interrupted' ? 'interrupted'
+        : ['aborted', 'blocked', 'max-tokens'].includes(kind) ? 'turn-' + kind : 'turn-error'
+  const lastRun = lastRunView({ startedAt, endedAt, outcome: reasonCode ? 'failed' : 'ok', reasonCode, wakeBudget })
+  return lastRun ? { ...state, wakeBudget, lastRun } : state
+}
+
 /** Record that a wake was dispatched (the review happened even if it wrote nothing). */
 export function markWake(state, { now, kind, runId, deltaId }) {
   return {
@@ -193,6 +230,7 @@ export function markCommit(state, { now, checkpoint }) {
     lastCommitAt: now,
     checkpoint: checkpoint !== undefined ? checkpoint : state.checkpoint,
     activeRun: null,
+    ...(state.wakeBudget?.startedAt && state.wakeBudget.runId === state.activeRun?.runId ? { wakeBudget: { ...state.wakeBudget, committed: true } } : {}),
     execution: { status: 'idle', phase: 'committed', lastError: null, retry: null, updatedAt: now },
   }
 }

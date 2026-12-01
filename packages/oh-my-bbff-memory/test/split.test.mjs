@@ -251,7 +251,14 @@ if (process.argv[2] === 'writer') {
     const services={agents,schedule,agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}}}
     const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
     const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
-    const dispose=entry.apply(ctx,{...workerConfig,dreamAutoWake:false,rotationEnabled:false,maxWakeAdmissions:3})
+    const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false,maxWakeAdmissions:3}
+    let dispose=entry.apply(ctx,config)
+    const lastRun=async()=>(await get(http.value,'',local)).data.lastRun
+    const turnEnd=(turn,reason)=>{
+      const endedAt=Date.now()
+      events['session/event'](agent.session,{type:'turn/end',time:endedAt,data:{turn,reason}})
+      return endedAt
+    }
     const message=(receipt)=>({id:receipt,source:{kind:'schedule'},content:[{type:'text',text:`[SCHEDULE REMINDER]\nschedule_id_json: ${JSON.stringify(taskId)}`}]})
     let calls=0
     const step=async(turn,step,receipt,owner=agent)=>{const messages=receipt?[message(receipt)]:[];const result=await hooks['agent/pre-step']({agent:owner,turn,step,signal:controller.signal,messages},async()=>({kind:'enter',messages}));if(owner===agent&&result.kind==='enter')calls++;return result}
@@ -260,7 +267,10 @@ if (process.argv[2] === 'writer') {
       await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
       assert.equal(typeof hooks['agent/request-error'],'function','wake must guard the native retry admission path')
       assert.equal(hooks['agent/request'],undefined,'do not add a deprecated hook')
+      assert.equal(await lastRun(),null,'legacy state has no recorded review; never infer from scheduler data')
+      const startedAfter=Date.now()
       assert.equal((await step(1,1,'receipt-loop')).kind,'enter')
+      assert.equal(await lastRun(),null,'an in-flight review is not a result')
       const runId=JSON.parse(readFileSync(paths.statePath,'utf8')).activeRun.runId
       const staged=await definitions.get('dream_stage').execute({file:'fixture-draft.md',content:'# Candidate',reason:'fixture',evidence:'fixture'})
       assert.equal(staged.staged.changed,1)
@@ -272,8 +282,12 @@ if (process.argv[2] === 'writer') {
       assert.equal(await definitions.get('dream_status').execute({}).then(s=>s.staging.changed),1)
       const health=(await get(http.value,'',local)).data.health
       assert.deepEqual(health,{code:'wake-budget-exceeded',at:blocked.wakeBudget.exhaustedAt})
+      const loopEnd=turnEnd(1,{kind:'blocked'}), loop=await lastRun()
+      assert.deepEqual(loop,{startedAt:blocked.activeRun.startedAt,endedAt:loopEnd,outcome:'failed',reasonCode:'wake-budget-exceeded',reason:'The review reached its model request limit.',wakeBudget:{used:3,limit:3}})
+      assert.ok(loop.startedAt>=startedAfter && loop.startedAt<=loop.endedAt)
       assert.equal((await step(2,1,'receipt-loop')).kind,'reject','duplicate native occurrence must not get a fresh budget')
       assert.equal((await step(3,1,'receipt-retry')).kind,'enter')
+      assert.deepEqual(await lastRun(),loop,'a second run does not erase the previous terminal result')
       for(let i=0;i<2;i++)assert.equal((await retry(3,1)).kind,'retry')
       const foreign={id:'ordinary',cancel:()=>assert.fail('must not cancel another process-local agent')}
       assert.equal((await retry(3,1,foreign)).kind,'retry');assert.equal(cancellations.length,0)
@@ -293,6 +307,37 @@ if (process.argv[2] === 'writer') {
       assert.equal((await step(4,3)).kind,'enter')
       assert.equal((await step(4,4)).kind,'reject','a model cannot spin after commit in the same wake turn')
       assert.equal(JSON.parse(readFileSync(paths.statePath,'utf8')).lastCommitAt,normal.lastCommitAt)
+      // A commit does not prove the turn finished normally, especially after budget exhaustion.
+      turnEnd(4,{kind:'blocked'})
+      assert.equal((await lastRun()).reasonCode,'wake-budget-exceeded')
+      assert.equal((await step(5,1,'receipt-ok')).kind,'enter')
+      await definitions.get('dream_delta').execute({})
+      await definitions.get('dream_commit').execute({note:'Second no-change review'})
+      assert.equal((await step(5,2)).kind,'enter')
+      const end=turnEnd(5,{kind:'completed'}), good=await lastRun()
+      assert.deepEqual(good,{startedAt:JSON.parse(readFileSync(paths.statePath,'utf8')).lastWakeAt,endedAt:end,outcome:'ok',wakeBudget:{used:2,limit:3}})
+      assert.deepEqual(JSON.parse(readFileSync(paths.statePath,'utf8')).lastRun,good)
+      await dispose();process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,config)
+      assert.deepEqual(await lastRun(),good,'a restarted worker reads facts from disk')
+      await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
+      assert.equal((await step(6,1,'receipt-error')).kind,'enter')
+      turnEnd(99,{kind:'completed'})
+      assert.deepEqual(await lastRun(),good,'an unrelated turn cannot close a review')
+      turnEnd(6,{kind:'error',error:{code:'fixture-provider-error',message:'PRIVATE_FIXTURE_ERROR'}})
+      const failed=await lastRun()
+      assert.equal(failed.outcome,'failed');assert.equal(failed.reasonCode,'turn-error')
+      assert.equal(JSON.stringify(failed).includes('PRIVATE_FIXTURE_ERROR'),false)
+      assert.deepEqual(failed.wakeBudget,{used:1,limit:3})
+      assert.equal((await step(7,1,'receipt-without-commit')).kind,'enter')
+      turnEnd(7,{kind:'completed'})
+      const uncommitted=await lastRun()
+      assert.equal(uncommitted.reasonCode,'uncommitted')
+      assert.equal((await step(8,1,'receipt-interrupted')).kind,'enter')
+      assert.deepEqual(await lastRun(),uncommitted)
+      await dispose();process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,config)
+      const interrupted=await lastRun()
+      assert.deepEqual(interrupted.wakeBudget,{used:1,limit:3})
+      assert.equal(interrupted.reasonCode,'interrupted');assert.equal(interrupted.outcome,'failed')
     } finally { await dispose() }
   })
   test('cold Resident writer conflict is a sanitized wake refusal and health outcome without replacement', async t => {

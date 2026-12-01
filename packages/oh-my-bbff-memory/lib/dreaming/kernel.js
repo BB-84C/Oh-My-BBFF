@@ -154,8 +154,10 @@ export function createDreamingKernel({ paths, config = {}, getSettings, now = ()
     history(options = {}) { const value = settings();return historyPage({ paths, settings: value, workspaceDirs: value.workspaceMemoryDirs, cursor: options.cursor, limit: Number.isSafeInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, value.changelogPageSize) : value.changelogPageSize }) },
     previewRevert({ id }) { return previewRevert({ paths, id, settings: settings(), workspaceDirs: settings().workspaceMemoryDirs }) },
     revert({ id, expectedCurrentSha, expectedRestoreSha, verifyLease }) { return applyRevert({ paths, id, expectedCurrentSha, expectedRestoreSha, settings: settings(), workspaceDirs: settings().workspaceMemoryDirs, now: now(), verifyLease }) },
-    recordWake({ kind = 'interval', runId, deltaId }) {
-      const state = readState().state, next = markWake(state, { now: now(), kind, runId, deltaId });write(next)
+    recordWake({ kind = 'interval', runId, deltaId, wakeBudget, trackRun = false }) {
+      const state = readState().state, next = markWake(state, { now: now(), kind, runId, deltaId })
+      if (wakeBudget) Object.assign(next, { scheduleLastMessageId: wakeBudget.messageId, wakeBudget: { ...wakeBudget, ...(trackRun ? { startedAt: next.activeRun.startedAt } : {}) } })
+      write(next)
       const delta = cachedDelta();if (delta?.deltaId === deltaId) { delta.runId = runId;writeJsonAtomic(paths.deltaPath, delta) }
       return next
     },

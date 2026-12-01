@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.12 — record the last Dreaming review
+
+- The private worker records the start, end, outcome and request admissions of each review, and provides the most recent result to Hub across worker restarts. A no-change commit is a valid successful review. Previous versions' timestamps are not treated as results.
+
 ## 1.0.11 — scope Memory web routes to their owner
 
 - Remove the unused worker-readback endpoint from the browser bundle carrier. Its old registration can no longer block an update.

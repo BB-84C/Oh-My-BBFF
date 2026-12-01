@@ -8,13 +8,13 @@ import { createResidentSchedule, isResidentDelivery } from './schedule.js'
 import { CommissioningError } from './commissioning.js'
 import { rotationBudget, rotationCapacity, rotationDecision, rotationHandoff, retiredResidentTitle } from './rotation.js'
 import { createDreamToolDefinitions, registerDreamTools, DREAM_TOOL_NAMES } from '../dream-tools.js'
-import { RESIDENT_TITLE } from './state.js'
+import { finishRun, RESIDENT_TITLE, WAKE_BUDGET_EXCEEDED } from './state.js'
 import { createLeaseHandle } from './lease.js'
 import { DEFAULT_DATA, PROMPT_DEFAULTS, renderPrompt, shippedSettings } from '../defaults.js'
 import { normalizeSettings, legacySettings } from '../settings.js'
 import { byteLength, truncateUtf8 } from '../text.js'
 import { readAgentService, traceAgentService } from '../scoped-services.js'
-import { contextPressureFacts, nativeToolSource, projectionKey, promptSectionConvention, sessionEventFacts, sessionHeaderFacts } from '../dsh-adapter.js'
+import { activityEventFacts, contextPressureFacts, nativeToolSource, projectionKey, promptSectionConvention, sessionEventFacts, sessionHeaderFacts } from '../dsh-adapter.js'
 export const RESIDENT_PRESET = 'oh-my-bbff-memory-dreaming'
 export class ResidentWriterHeldError extends Error {
   constructor(cause) { super('Resident session writer is already held.', { cause });this.name = 'ResidentWriterHeldError' }
@@ -25,7 +25,7 @@ export const WAKE_CONTRACT = renderPrompt(PROMPT_DEFAULTS.wakeContract, defaultV
 export const RESIDENT_PERSONA = renderPrompt(PROMPT_DEFAULTS.residentPersona, defaultVariables)
 export const RESIDENT_CONTEXT = PROMPT_DEFAULTS.residentContext
 const DREAM_SET = new Set(DREAM_TOOL_NAMES)
-export const WAKE_BUDGET_EXCEEDED = 'wake-budget-exceeded'
+export { WAKE_BUDGET_EXCEEDED } from './state.js'
 export const formatTime = value => Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : 'unknown'
 function foreignSources(names) {
   const grouped = new Map()
@@ -73,6 +73,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   let pendingRedelivery = null
   /** A rotation was decided while a turn was running; it runs at the next idle boundary, never inside it. */
   let rotationRequested = null, maintenancePromise = null
+  let trackedWake = null
   const alive = () => { if (disposed) throw new Error('Resident was disposed during this operation.') }
   const warn = message => { try { logger?.warn?.('Memory Resident: ' + message) } catch {} }
   const service = name => { try { return ctx.get(name) } catch { return undefined } }
@@ -132,6 +133,11 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     const missing = DREAM_TOOL_NAMES.filter(name => !tools?.get?.(name, agent) || (owned && tools.get(name, agent) !== owned.get(name)))
     if (missing.length) throw new Error('Resident private definitions unavailable: ' + missing.join(', '))
   }
+  function closeTrackedRun(runId, kind, endedAt) {
+    if (!lease.isHolder()) return
+    const state = kernel.readState().state, next = finishRun(state, { runId, kind, endedAt })
+    if (next !== state) kernel.write(next)
+  }
   // Reserve durably before a main-loop step or genuine retry. Recovery can
   // conservatively charge a cancelled reservation, but never replay it for free.
   function admitWake(wake, reserve = true) {
@@ -178,7 +184,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
         const message = payload.messages.find(item => isResidentDelivery(item, kernel.readState().state.scheduleTaskId))
         if (!message) return decision
         try {
-          const review = await prepareReview(message)
+          const review = await prepareReview(message, payload.turn)
           if (!review) return { kind: 'reject' }
           if (review.rotate) {
             // The next request would exceed the route window: never send it, and never rotate from
@@ -239,6 +245,13 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     lifecycle.push(ctx.on('agent/error', ({ agent, error }) => observeError(agent, error)))
     lifecycle.push(ctx.on('session/event', (session, event) => {
       if (!allowed() || String(session.id) !== residentId()) return
+      if (worker && event.type === 'turn/end' && trackedWake) {
+        const { value: end } = activityEventFacts(event)
+        if (end?.turn !== trackedWake.turn || String(session.id) !== trackedWake.sessionId) return
+        try { closeTrackedRun(trackedWake.runId, end.reason.kind, end.time);trackedWake = null }
+        catch { warn('Review outcome could not be persisted; the unfinished marker was preserved.') }
+        return
+      }
       const decoded = sessionEventFacts(event)
       if (!decoded.complete || !decoded.value) return
       const facts = decoded.value
@@ -419,7 +432,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (disposed) return { ran: false, reason: 'disposed' }
     return { ran: !result.code, reason: result.code || 'native-schedule-run', schedule: result }
   }
-  async function prepareReview(message) {
+  async function prepareReview(message, turn) {
     if (!allowed() || !current().dreamEnabled || inFlight) return null
     const value = current(), state = kernel.readState().state
     if (state.stateUnavailable) return null
@@ -444,17 +457,25 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     const acquired = lease.acquire();if (!acquired.acquired) { lastResult = { ran: false, reason: 'lease:' + acquired.reason, at: now() };return null }
     inFlight = true
     try {
-      // At-least-once native delivery keeps the message id; a restored inbox reuses
-      // the same bound review instead of incrementing the clock/count a second time.
-      const duplicate = state.scheduleLastMessageId === message.id && !!state.activeRun
-      const runId = duplicate ? state.activeRun.runId : 'dream-' + new Date(now()).toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 8)
-      if (!duplicate) kernel.recordWake({ kind: 'native-schedule', runId, deltaId: null })
-      const delta = await kernel.prepareWakeDelta({ retry: duplicate && !!state.activeRun?.deltaId })
+      // At-least-once native delivery keeps the message id and its spent budget. The
+      // new run's start and budget must land before preparation can fail or be interrupted.
+      const live = kernel.readState().state
+      if (live.stateUnavailable) return null
+      const prior = live.wakeBudget
+      const duplicate = live.scheduleLastMessageId === message.id && !!live.activeRun
+      const runId = duplicate ? live.activeRun.runId : 'dream-' + new Date(now()).toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 8)
+      if (worker && prior?.startedAt) closeTrackedRun(prior.runId, 'interrupted', now())
+      const latest = kernel.readState().state
+      const wakeBudget = duplicate && latest.wakeBudget?.runId === runId ? latest.wakeBudget : { runId, messageId: message.id, limit: value.maxWakeAdmissions, used: 0 }
+      // Re-check the actual owned state after awaiting rotation facts and taking the lease.
+      if (wakeBudget.exhaustedAt !== undefined || (!duplicate && latest.wakeBudget?.messageId === message.id)) return null
+      if (!duplicate) kernel.recordWake({ kind: 'native-schedule', runId, deltaId: null, wakeBudget, trackRun: worker })
+      else kernel.write({ ...latest, scheduleLastMessageId: message.id, wakeBudget: { ...wakeBudget, ...(worker ? { startedAt: now() } : {}) } })
+      if (worker) trackedWake = { runId, turn, sessionId: String(live.residentSessionId) }
+      const delta = await kernel.prepareWakeDelta({ retry: duplicate && !!live.activeRun?.deltaId })
       if (disposed) return null
       kernel.bindRunDelta({ runId, deltaId: delta.deltaId })
       if (disposed) return null
-      const wakeBudget = duplicate && previousBudget?.runId === runId ? previousBudget : { runId, messageId: message.id, limit: value.maxWakeAdmissions, used: 0 }
-      kernel.write({ ...kernel.readState().state, scheduleLastMessageId: message.id, wakeBudget })
       const retirement = kernel.readState().state.rotation, pendingRotation = retirement?.handoff && !retirement.handoffDeliveredAt && retirement.to === String(residentId() || '') ? retirement : null
       const review = kernel.reviewInventory(delta), prompt = buildWakePrompt({ runId, kind: 'native-schedule', now: now(), decision: kernel.decide().decision, delta, inventory: review.files, budgetBytes: review.budget.budgetBytes, totalBytes: review.budget.totalBytes, previousState: state, settings: value, candidates: kernel.candidates(), variables: variables(), rotation: pendingRotation })
       if (disposed) return null
@@ -728,6 +749,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       try { settled = closing?.dispose() } catch { warn('Resident handle disposal failed.') }
       for (const release of [...scopes.values()]) release()
       try { await settled } catch { warn('Resident teardown failed.') }
+      if (trackedWake) {
+        try { closeTrackedRun(trackedWake.runId, 'interrupted', now()) }
+        catch { warn('Interrupted review could not be recorded; the unfinished marker was preserved.') }
+      }
       lease.release()
       await presetPromise?.catch(() => {})
       await unregisterPreset?.()

@@ -9,9 +9,9 @@ import { updateSharedSettings } from './lib/shared-settings.js'
 import { createRootResolver } from './lib/root-session.js'
 import { createMemorySessionBudget } from './lib/session-budget.js'
 import { createSessionReadCache } from './lib/session-reads.js'
-import { dreamingPaths } from './lib/dreaming/state.js'
+import { dreamingPaths, lastRunView, WAKE_BUDGET_EXCEEDED } from './lib/dreaming/state.js'
 import { createResidentRuntime } from './lib/resident-runtime.js'
-import { ResidentWriterHeldError, WAKE_BUDGET_EXCEEDED } from './lib/dreaming/resident.js'
+import { ResidentWriterHeldError } from './lib/dreaming/resident.js'
 import { CommissioningError, createWorkerCommissioning } from './lib/dreaming/commissioning.js'
 import { registerOwnedRoute } from './lib/owned-route.js'
 
@@ -48,7 +48,7 @@ export function apply(ctx, config = {}) {
         const schedule = await resident.scheduleView(), state = resident.kernel.readState().state, value = settings()
         const heldAt = resident.writerHeldAt(), commission = commissioning.view(), exhaustedAt = state.wakeBudget?.exhaustedAt
         const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : commission.recoveryRequired ? { code:'commissioning-recovery-required' } : !commission.armed ? { code:'commissioning-required' } : Number.isFinite(exhaustedAt) ? { code:WAKE_BUDGET_EXCEEDED, at:exhaustedAt } : { code:schedule.error ? 'schedule-unavailable' : null }
-        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, commissioning:commission, health })
+        return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, ...(state.stateUnavailable ? {} : { lastRun:lastRunView(state.lastRun) }), commissioning:commission, health })
       }
       if (req.method !== 'POST') return respond(405, { ok:false, code:'method-not-allowed' })
       const chunks=[];let total=0
