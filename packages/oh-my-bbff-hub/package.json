@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-hub",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "bootstrapBbffVersion": null,
   "description": "Windows per-user supervisor and command bundle for DeepSeek Harness",
   "license": "MIT",

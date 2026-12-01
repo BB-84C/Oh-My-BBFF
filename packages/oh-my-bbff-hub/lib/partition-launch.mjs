@@ -174,8 +174,12 @@ export async function openPartitionV2({home,activationId,recovery=false}){
 export const memoryRoleFailure=message=>Object.assign(error('MEMORY_ROLE_INCOMPATIBLE',message),{status:409});
 /** Read the declaration, not an installed JavaScript module. Native --dump-config
  * subsequently verifies that this profile resolves the expected effective role. */
+export function memoryRoleEntries(role){
+  const id=role==='dreaming'?'bbff-memory-worker':'bbff-memory-interactive';
+  return [id,`${id}-persistence`];
+}
 export function verifyMemoryRole(profile,installed){
-  const {role,name}=profile, worker=role==='dreaming', id=worker?'bbff-memory-worker':'bbff-memory-interactive';
+  const {role,name}=profile, worker=role==='dreaming', [id,persistenceId]=memoryRoleEntries(role);
   const refuse=reason=>{throw memoryRoleFailure(`Cannot start ${name}: ${reason}`);};
   if(!installed?.sharedHome)refuse('install a shared-home compatible Oh-My-BBFF Memory package.');
   if(installed.abi!==undefined&&installed.abi!==1)refuse('the installed Memory role contract is not supported.');
@@ -183,7 +187,7 @@ export function verifyMemoryRole(profile,installed){
   const disabled=['oh-my-bbff-memory','session-persistence-jsonl',...(worker?['session-controller']:[])];
   const inject=[...(worker?[]:['workingDirectory']),'webServer','tools','sessionPersistence'];
   const root="dshHomePath('sessions')", persistence='oh-my-bbff-memory/profile-persistence';
-  const insert=[{id,name:`oh-my-bbff-memory/${role}`,inject},{id:`${id}-persistence`,name:persistence,config:{role,root}}];
+  const insert=[{id,name:`oh-my-bbff-memory/${role}`,inject},{id:persistenceId,name:persistence,config:{role,root}}];
   try{
     const doc=parseDocument(installed.patch,{strict:true,uniqueKeys:true,customTags:tags=>tags});
     const rows=doc.toJS({maxAliasCount:0});
@@ -192,7 +196,7 @@ export function verifyMemoryRole(profile,installed){
     if(fingerprint(block)!==fingerprint({insert})||!disabled.every(key=>rows.some(row=>fingerprint(row)===fingerprint({id:key,disabled:true}))))throw Error('role patch rows');
   }catch{refuse(`the installed Memory ${role} patch is incompatible.`);}
   // Normalize the verified shape before overlayFor adds the commissioning fields.
-  return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${id}-persistence\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};
+  return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${persistenceId}\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
 export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting}={}){

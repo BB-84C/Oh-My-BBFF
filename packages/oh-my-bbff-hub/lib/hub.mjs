@@ -30,6 +30,7 @@ import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.
 import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
+import {nativePluginManager,installLiveBundle,verifyLiveBundle} from './live-plugin-manager.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -301,18 +302,20 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     if(receipts.size>=256)throw failure('ACTION_PENDING');
     const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:viewer.local?'local':viewer.deviceId};
     pending.set(resource,className);receipts.set(operationId,value);
-    value.work=Promise.resolve().then(fn).then(()=>{value.state='succeeded';},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();pending.delete(resource);});
+    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();pending.delete(resource);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
     const r=receipts.get(id), who=viewer.local?'local':viewer.deviceId;
     if(!r||r.viewer!==who)return [404,{code:'NOT_FOUND'}];
-    const {operationId,kind,target,state,error}=r;
-    return [200,{operationId,kind,target,state,error}];
+    const {operationId,kind,target,state,error,bundleResult:b}=r;
+    return [200,{operationId,kind,target,state,error,...(b?{bundle:{application:b.application,name:b.bundle,version:b.version}}:{})}];
   }
   const tick=async key=>{
     const ctl=supervisors.get(key);if(!ctl||pending.has(key)&&pending.get(key)!=='lifecycle')return;
     await ctl.tick();await routes.get(key)?.verify();gates.get(key)?.dropOld(row(key).launch?.generation??null);
+    const marker=snapshot().profiles[key]?.pendingActivation, generation=row(key)?.launch?.generation;
+    if(marker&&generation&&generation!==marker.generation)await profiles.clearActivation(key,marker.generation);
   };
   const inventoryOffline=async key=>{
     try{
@@ -327,7 +330,22 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       return true;
     }catch{return false;}
   };
+  function liveGeneration(key){
+    const r=exactReady(key), ctl=supervisors.get(key), ops=opsByName.get(key);
+    try{return !closed&&r?.launch&&ctl?.view().status==='READY'&&!ctl.isActionPending()&&ops?.handle(r)?.active()?r.launch.generation:null;}catch{return null;}
+  }
+  async function liveManager(key,generation){
+    const r=exactReady(key), ops=opsByName.get(key), current=()=>liveGeneration(key)===generation&&exactReady(key)?.backendPort===r?.backendPort;
+    if(!current())throw failure('NATIVE_PROFILE_CHANGED');
+    const auth=await ops.handshake(r);
+    if(auth.state!=='verified'||!current())throw failure('NATIVE_PLUGIN_UNAVAILABLE');
+    return nativePluginManager({port:r.backendPort,cookie:auth.cookie,current});
+  }
   const profiles=profileManager({store,run:profileRunner,stopped,verifyOffline:inventoryOffline,attach,exclusive,workerStatus:()=>workerSupervisor?.view()??null,
+    liveGeneration,editLive:async(key,{spec,onSaved},generation)=>{
+      await authorized(key);await assertConcurrency(key);
+      return installLiveBundle(await liveManager(key,generation),spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'?key:null});
+    },
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
   async function workspaces(){
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
@@ -467,19 +485,32 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         return [200,{instance:view(key,true)}];
       }
       if(action!=='actions')return null;
-      if(!keys(input,'action')||!['start','stop','restart'].includes(input.action))throw failure('INVALID_ACTION',400);
+      const pluginRestart=input?.action==='restart'&&keys(input,'action','expectedRevision','confirm')&&typeof input.expectedRevision==='string'&&input.confirm===true;
+      if(!pluginRestart&&(!keys(input,'action')||!['start','stop','restart'].includes(input.action)))throw failure('INVALID_ACTION',400);
       const requested=input.action, before=ctl.view();
+      if(pluginRestart&&!viewer.local)throw failure('LOCAL_ONLY',403);
       if(requested==='stop'&&stopped(key))return [200,{status:'STOPPED'}];
       if(requested==='start'&&await exactReady(key))return [200,{status:'READY'}];
       return queue(requested,key,viewer,async()=>{
         if(requested!=='stop'&&!hasGate(key))throw failure('PORT_CONFLICT');
         if(requested!=='stop'){await launchBinding(key);await assertConcurrency(key);}
+        let restart;
+        if(pluginRestart){
+          const profile=await profiles.inspect(key);restart=profile.pendingRestart;
+          if(!restart||liveGeneration(key)!==restart.generation||profile.revision!==input.expectedRevision)throw failure('STALE_REVISION');
+        }
         if(await ctl.action(requested)===false)throw failure('LIFECYCLE_UNVERIFIED');
         if(requested==='stop'){if(!stopped(key))throw failure('LIFECYCLE_UNVERIFIED');return;}
         const end=Date.now()+60_000;
         while(!closed&&Date.now()<end){
           await tick(key);const v=ctl.view();
-          if(await exactReady(key)){if(requested!=='restart'||v.pid!==before.pid)return;throw failure('LIFECYCLE_UNVERIFIED');}
+          const ready=await exactReady(key);
+          if(ready){
+            if(requested==='restart'&&v.pid===before.pid)throw failure('LIFECYCLE_UNVERIFIED');
+            if(restart)await verifyLiveBundle(await liveManager(key,ready.launch.generation),{name:restart.bundle,version:restart.version},
+              {memoryRole:partitionRow(key)?.role==='interactive'?key:null});
+            return;
+          }
           if(['CONFLICT','FAILED','UNHEALTHY','BACKOFF'].includes(v.status))throw failure('LIFECYCLE_UNVERIFIED');
           await delay(500);
         }

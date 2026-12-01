@@ -179,7 +179,19 @@ const REFUSALS={
   STALE_PLAN:'That preview is out of date. Review the change again.',
   ACTION_PENDING:'Another change is still being applied here. Wait for it to finish.',
   CUTOVER_IN_PROGRESS:'Profile setup is in progress. Finish it or cancel preparation before making other changes.',
-  PROFILE_MUST_STOP:'Stop this profile first. Its plugins cannot change while it runs.',
+  PROFILE_MUST_STOP:'This change is only available when the profile is stopped.',
+  NATIVE_PROFILE_CHANGED:'The running instance changed. Reload its profile before trying again.',
+  NATIVE_PLUGIN_UNAVAILABLE:'The running instance’s Plugin Manager is not available.',
+  NATIVE_PLUGIN_OUTCOME_UNKNOWN:'The instance did not confirm the result. Check its Plugin Manager before trying again.',
+  NATIVE_PLUGIN_REFUSED:'DeepSeek Harness refused the plugin change.',
+  NATIVE_PLUGIN_SAVED_NOT_APPLIED:'DeepSeek Harness changed the saved package but could not apply it. Check the instance’s Plugin Manager before trying again.',
+  NATIVE_PLUGIN_RESTART_PENDING:'Apply the saved change with Restart to apply before adding or updating another plugin.',
+  NATIVE_PLUGIN_CANCELLED:'DeepSeek Harness cancelled the plugin change.',
+  NATIVE_PLUGIN_OVERRIDDEN:'This plugin is controlled by the instance’s configuration and was not applied live.',
+  NATIVE_PLUGIN_BUILD_APPROVAL:'This plugin requires build script approval. Review it in the instance’s Plugin Manager.',
+  NATIVE_EXACT_VERSION_REQUIRED:'Enter the exact newer version, for example package@1.2.3.',
+  NATIVE_ARCHIVE_UNVERIFIED:'The Hub could not verify the local plugin archive.',
+  NATIVE_BBFF_ARCHIVE_REQUIRED:'Use a compatible local BBFF package archive for this running profile.',
   PROFILE_EXISTS:'A profile with that name already exists. Nothing was created.',
   BASE_UNAVAILABLE:'The base profile is not available, so nothing was created.',
   REMOTE_CONFLICT:'Another Tailscale rule uses that address. Nothing was changed.',
@@ -209,7 +221,7 @@ async function settle(operationId){
   return {state:'unknown'};
 }
 // Sends one change and waits for the Hub's verdict. `say` receives the sentence to show when it did not go through.
-async function submit(path,body,say){
+async function submit(path,body,say,onSuccess){
   try{
     const sent=await call(path,body);
     if(!sent.ok){say(refusal(sent.body,'The Hub did not accept the change.'));return false;}
@@ -217,6 +229,7 @@ async function submit(path,body,say){
       const done=await settle(sent.body.operationId);
       if(done.state==='failed'){say(refusal(done.error,'The change did not go through.'));return false;}
       if(done.state!=='succeeded'){say(UNCONFIRMED);return false;}
+      onSuccess?.(done);
     }
     return true;
   }catch{say(UNREACHED);return false;}
@@ -936,8 +949,16 @@ function paintShelf(row){
   const working=row.busy===true||busyProfiles.has(`profile:${row.profile}`);
   put(ref.sync,working?'Working…':SYNC[row.sync]??'');
   ref.sync.dataset.sync=working?'busy':String(row.sync);
-  // Plugins change only while the profile is stopped. The Hub enforces it; the page says so before you try.
   const instance=rows.find(item=>item.profile===row.profile), stopped=worker?row.status==='STOPPED':!instance||instance.status==='STOPPED', frozen=!online||working;
+  if(!shelf.restartButton){
+    const button=document.createElement('button');button.type='button';button.className='button';button.textContent='Restart to apply';ref.flash.after(button);shelf.restartButton=button;
+    button.addEventListener('click',()=>{
+      const current=inventories.get(row.profile);
+      if(!current?.pendingRestart||!confirm(`Restart ${row.profile} to apply the installed plugin? This disconnects sessions in this instance briefly.`))return;
+      void changeProfile(row.profile,`instances/${encodeURIComponent(row.profile)}/actions`,{action:'restart',expectedRevision:current.revision,confirm:true});
+    });
+  }
+  shelf.restartButton.hidden=!detail?.pendingRestart||instance?.status!=='READY';shelf.restartButton.disabled=frozen;
   if(worker){
     if(!shelf.workerAction){
       shelf.workerAction=document.createElement('button');shelf.workerAction.type='button';ref.line.after(shelf.workerAction);
@@ -950,14 +971,15 @@ function paintShelf(row){
   const delta=detail?.delta, count=(list,word)=>list?.length?`${list.length} ${word}`:'';
   const changes=delta?[count(delta.add,'added'),count(delta.remove,'removed'),count(delta.replace,'replaced')].filter(Boolean).join(', '):'';
   put(ref.line,worker?(row.lastError??'Stop the private worker to update Memory. Starting it does not change its schedule.'):row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
-  // A running work profile keeps its controls in view, switched off, with the reason beside them.
-  const lock=!!detail&&(row.role==='work'||worker)&&!stopped, editable=detail?.can?.editBundles===true||lock, own=row.profile===base||worker;
-  const key=JSON.stringify([detail?.revision,detail?.bundles,editable,stopped,frozen,own]);
+  const canAdd=detail?.can?.editBundles===true&&(stopped||instance?.status==='READY');
+  const lock=!!detail&&(row.role==='work'||worker)&&!stopped&&!canAdd, editable=canAdd||lock, own=row.profile===base||worker;
+  const canRemove=detail?.can?.removeBundles===true&&stopped;
+  const key=JSON.stringify([detail?.revision,detail?.bundles,canRemove,frozen,own]);
   if(key!==shelf.key){
     shelf.key=key;
     const items=Array.isArray(detail?.bundles)?detail.bundles:[], added=items.filter(item=>item.source!=='native'), native=items.filter(item=>item.source==='native');
     // Where a plugin came from only means something in a copy; in the base itself every plugin is its own.
-    ref.bundles.replaceChildren(...added.map(item=>bundleRow(row.profile,own?{...item,source:null}:item,editable,frozen||!stopped)));
+    ref.bundles.replaceChildren(...added.map(item=>bundleRow(row.profile,own?{...item,source:null}:item,canRemove,frozen)));
     ref.bundles.hidden=!added.length;
     ref.native.hidden=!native.length;
     put(ref.nativeLabel,`Part of DeepSeek Harness (${native.length})`);
@@ -966,8 +988,9 @@ function paintShelf(row){
     ref.note.hidden=!word;put(ref.note,word);
   }
   ref.addForm.hidden=!editable;
-  ref.spec.disabled=ref.add.disabled=frozen||!stopped;
-  ref.lock.hidden=!lock;put(ref.lock,lock?`Stop ${row.profile} to change its plugins.`:'');
+  ref.spec.disabled=ref.add.disabled=frozen||!canAdd;
+  put(ref.add,stopped?'Add':'Add or update');
+  ref.lock.hidden=!lock;put(ref.lock,lock?(worker?`Stop ${row.profile} to change its plugins.`:'Live changes are not available while this instance is unready.'):'');
   const plan=shelf.plan;
   ref.syncActions.hidden=!!plan||!(detail?.can?.previewSync===true&&row.sync==='available');
   ref.syncGo.disabled=frozen;
@@ -1005,7 +1028,12 @@ async function changeProfile(profile,path,body){
   const key=`profile:${profile}`;
   if(!online||busyProfiles.has(key))return false;
   busyProfiles.add(key);tell(profile,'');paint();
-  const done=await submit(path,body,message=>tell(profile,message));
+  const done=await submit(path,body,message=>tell(profile,message),r=>{
+    const shelf=shelves.get(profile), b=r.bundle;
+    if(!shelf||!b)return;
+    if(b.application==='restart-required')tell(profile,`${b.name} ${b.version} is saved. Restart this instance to apply it.`);
+    else tell(profile,b.application==='unchanged'?`${b.name} ${b.version} is already installed.`:`DeepSeek Harness reports ${b.name} ${b.version} applied without restarting. Refresh open tabs (F5). Browser assets were not verified.`);
+  });
   busyProfiles.delete(key);
   await loadInventory(profile);paint();
   return done;

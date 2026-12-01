@@ -245,7 +245,7 @@ export function recordProfileLineage(base,derived){
   return {derivedFrom:base.name,baseRevision:revision(base),baseBundles:base.bundles.map(b=>b.id),delta:deltaOf(derived.bundles,base.bundles)};
 }
 
-export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},workerStatus=()=>null,busy=()=>false,exclusive=fn=>fn()}){
+export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},workerStatus=()=>null,busy=()=>false,exclusive=fn=>fn(),liveGeneration=()=>null,editLive}){
   const plans=new Map(), snapshot=store.snapshot;
   const baseName=()=>snapshot().defaultWorkProfile;
   const inventory=async()=>{
@@ -290,6 +290,15 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     return p;
   }
   async function setMeta(key,fields){await store.mutate(s=>{s.profiles[key]={...s.profiles[key],...fields};});}
+  async function clearActivation(key,generation){
+    if(metaOf(key).pendingActivation?.generation!==generation)return;
+    await store.mutate(s=>{
+      const meta=s.profiles[key];if(meta?.pendingActivation?.generation!==generation)return;
+      delete meta.pendingActivation;
+      if(meta.pendingRestart?.generation===generation)delete meta.pendingRestart;
+    });
+  }
+  const shownMarker=(marker,key,p)=>marker?.generation===liveGeneration(key)&&p.bundles.some(b=>b.id===marker.bundle&&b.version===marker.version)?marker:null;
   async function install(key,row){const spec=specFor(row);if(!validatedSpec(spec))throw error('PROFILE_SPEC_UNAVAILABLE');await run(['plugin','--profile',key,'add',spec]);}
   function planChanges(inv,key,expected){
     const b=base(inv), {native:p,record:r}=check(inv,key,expected);
@@ -305,6 +314,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     return {changes:{fromBaseRevision:r.baseRevision,toBaseRevision:revision(b),add,remove,replace,conflicts,canApply:!conflicts.length&&stopped(key)},next};
   }
   return {
+    clearActivation,
     async list(){
       const list=registry(await inventory()), worker=workerStatus();
       if(worker)list.profiles.push({profile:DREAMING_PROFILE,role:'dreaming',status:worker.status,desired:worker.desired,busy:busy(DREAMING_PROFILE),lastError:worker.lastError});
@@ -312,7 +322,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     },
     async inspect(key){
       const privateWorker=key===DREAMING_PROFILE, inv=privateWorker?null:await inventory(), p=await selected(inv,key), r=publicRecord(p,inv?base(inv):null);
-      return {...r,bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{editBundles:r.role!=='escape'&&stopped(key)&&!r.busy,previewSync:r.sync==='available'&&!r.busy}};
+      return {...r,pendingActivation:shownMarker(metaOf(key).pendingActivation,key,p),pendingRestart:shownMarker(metaOf(key).pendingRestart,key,p),bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{editBundles:r.role!=='escape'&&!r.busy&&(stopped(key)||!privateWorker&&!!editLive&&!!liveGeneration(key)),removeBundles:r.role!=='escape'&&!r.busy&&stopped(key),previewSync:r.sync==='available'&&!r.busy}};
     },
     async prepareCreate({profile,fromBase,expectedRevision}){
       if(!isInstanceProfile(profile)||profile.toLowerCase()==='hub')throw error('INVALID_PROFILE',400);
@@ -339,24 +349,54 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
       if(!['add','remove'].includes(action))throw error('BAD_REQUEST',400);
       const worker=key===DREAMING_PROFILE;
       const inventoryForEdit=()=>worker?Promise.resolve({profiles:[]}):inventory();
-      const first=await inventoryForEdit();check(first,key,expectedRevision,await selected(first,key));await proveStopped(key);
-      return ()=>exclusive(async()=>{
-        const inv=await inventoryForEdit(), {native:p}=check(inv,key,expectedRevision,await selected(inv,key));await proveStopped(key);
-        if(action==='remove'&&!p.bundles.some(x=>x.id===bundleId))throw error('NOT_FOUND',404);
-        if(!worker)await setMeta(key,{unverified:true});
-        await run(['plugin','--profile',key,action,action==='add'?spec:bundleId]);
-        const changed=await composition(key), current=byId(changed.bundles), b=base(inv), old=byId(p.bundles);
-        const changedIds=[...new Set([...current.keys(),...old.keys()])].filter(id=>!same(current.get(id),old.get(id)));
-        const requestedId=action==='add'?registrySpec.exec(spec)?.[1]:bundleId;
+      const first=await inventoryForEdit();check(first,key,expectedRevision,await selected(first,key));
+      const generation=action==='add'&&!worker&&!stopped(key)&&editLive?liveGeneration(key):null;
+      if(!generation)await proveStopped(key);
+      const readback=async(inv,p,live)=>{
+        const changed=live?existing(await inventory(),key):await composition(key), current=byId(changed.bundles), b=base(inv), old=byId(p.bundles);
+        const changedIds=[...new Set([...current.keys(),...old.keys()])].filter(id=>!current.has(id)||!old.has(id)||!same(current.get(id),old.get(id)));
+        const requestedId=live?.bundle??(action==='add'?registrySpec.exec(spec)?.[1]:bundleId);
+        if(live&&(current.get(requestedId)?.version!==live.version||live.application==='unchanged'&&changedIds.length))throw error('PROFILE_READBACK_FAILED');
         if(action==='remove'&&(current.has(bundleId)||changedIds.some(id=>id!==bundleId))||action==='add'&&(requestedId?!current.has(requestedId)||changedIds.some(id=>id!==requestedId):changedIds.length!==1||!current.has(changedIds[0])))throw error('PROFILE_READBACK_FAILED');
-        // Derive changes against the prior effective profile, not against a
-        // newer unrelated version of base. A base edit is never absorbed into
-        // the descendant's personal delta by editing another bundle.
         const updated=deltaFor(metaOf(key)), added=new Set(updated.add), removed=new Set(updated.remove), replaced=new Set(updated.replace);
         const inherited=new Set(metaOf(key).baseBundles??b?.bundles.map(x=>x.id)??[]);
         for(const id of changedIds){if(!current.has(id)){added.delete(id);replaced.delete(id);if(inherited.has(id))removed.add(id);}else{removed.delete(id);(inherited.has(id)?replaced:added).add(id);}}
-        if(!worker)await setMeta(key,{unverified:false,...(metaOf(key).derivedFrom?{delta:{add:[...added],remove:[...removed],replace:[...replaced]}}:{})});
-      });
+        if(!worker&&live?.application!=='unchanged'){
+          const marker=live?{bundle:requestedId,version:live.version,generation}:null;
+          await setMeta(key,{unverified:false,...(metaOf(key).derivedFrom?{delta:{add:[...added],remove:[...removed],replace:[...replaced]}}:{}),
+            pendingActivation:marker,pendingRestart:live?.application==='restart-required'?marker:null});
+        }
+        return publicRecord(changed,b).revision;
+      };
+      return async()=>{
+        if(!generation)return exclusive(async()=>{
+          const inv=await inventoryForEdit(), {native:p}=check(inv,key,expectedRevision,await selected(inv,key));
+          await proveStopped(key);
+          if(action==='remove'&&!p.bundles.some(x=>x.id===bundleId))throw error('NOT_FOUND',404);
+          if(!worker)await setMeta(key,{unverified:true});
+          await run(['plugin','--profile',key,action,action==='add'?spec:bundleId]);
+          await readback(inv,p,null);
+        });
+        const {inv,p}=await exclusive(async()=>{
+          const inv=await inventoryForEdit(), {native:p}=check(inv,key,expectedRevision,await selected(inv,key));
+          if(generation!==liveGeneration(key))throw error('NATIVE_PROFILE_CHANGED');
+          if(metaOf(key).pendingRestart?.generation===generation)throw error('NATIVE_PLUGIN_RESTART_PENDING');
+          return {inv,p};
+        });
+        let revision;
+        const onSaved=live=>exclusive(async()=>{
+          if(generation!==liveGeneration(key))throw error('NATIVE_PROFILE_CHANGED');
+          revision=await readback(inv,p,live);
+        });
+        // The HTTP action queue owns this profile, not the entire fleet,
+        // while native package installation or fiber readback awaits I/O.
+        const live=await editLive(key,{spec,onSaved},generation);
+        if(revision===undefined)await onSaved(live);
+        if(generation!==liveGeneration(key))throw error('NATIVE_PROFILE_CHANGED');
+        if(live.application==='applied')await clearActivation(key,generation);
+        if(live.application==='restart-required')return {...live,generation,revision};
+        return live;
+      };
     },
     async previewSync(key,expected){
       const inv=await inventory(), {changes}=planChanges(inv,key,expected), planId=randomUUID(), expiresAt=Date.now()+120_000;
