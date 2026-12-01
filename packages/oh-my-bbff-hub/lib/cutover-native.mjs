@@ -20,7 +20,7 @@ import {repairHome,verifyRepairGeneration} from './repair.mjs';
 import {readServiceReceipt} from './service.mjs';
 import {compositionDigest,compositionEnvironment} from './composition-seal.mjs';
 import {writeFileAtomic,withFileLock} from './atomic.mjs';
-import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
+import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCutoverInput,timeCutover} from './cutover.mjs';
 const exec=promisify(execFile);
 const fail=(code,message=code)=>Object.assign(Error(message),{code,status:409});
 const same=(a,b)=>fingerprint(a)===fingerprint(b);
@@ -219,7 +219,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       const before=policy(config,prior), after=direction==='apply'?nextPolicy(port,input):record?.exact?.remote?.before;
       if(!after)throw Error('No approved legacy Tailscale policy to restore.');
       const host=config.tailscale.hostname;
-      remote=descriptor(host,await nativeRoutes(tailscaleRunner,host),before,after);
+      remote=descriptor(host,await timeCutover(`draft.${direction}.serve-read`,()=>nativeRoutes(tailscaleRunner,host)),before,after);
     }
     const applying=direction==='apply', instances=applying?Object.entries(input.instances).map(([profile,r])=>({profile,...r})):Object.entries(record?.exact?.restore?.instances??{}).map(([profile,r])=>({profile,autoStart:r.desired==='running',publicPort:r.publicPort,httpsPort:remote?.after.find(x=>x.profile===profile)?.httpsPort??null,publish:!!remote?.after.some(x=>x.profile===profile)}));
     return {input,overlays,teams:{scope:'shared-home',defaultProfile:applying?input.defaultProfile:'web'},workspaces:applying?input.workspaceRules:input.workspaceRules.map(r=>({...r,profile:'web'})),schedule:[],resident,
@@ -275,14 +275,14 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const installed=direction==='apply'?await profileFacts(input):null;
     const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline};
     const custody=direction==='apply'?await planProfileState(relocation):await loadPartitionRecord(paths,paths.profileState,{required:true}).then(x=>x.approval);
-    const custodyRollback=direction==='rollback'?await planProfileStateRollback(relocation,custody.id):null;
+    const custodyRollback=direction==='rollback'?await timeCutover('exact.rollback.profile-state',()=>planProfileStateRollback(relocation,custody.id)):null;
     const roots=direction==='apply'?{legacy:paths.legacy}:Object.fromEntries([...input.workProfiles,DREAMING_PROFILE].map(p=>[p,join(home,'profiles',p,'storages')]));
     const stores=Object.fromEntries(await Promise.all(Object.entries(roots).map(async ([name,path])=>[name,await snapshotStorages(paths,path)])));
     const docs=Object.values(stores).map(readStorages), own=await ownership(home,input,docs);
     const activationId=direction==='apply'?undefined:record.prior.topology.activationId;
-    const migration=await planMigration({home,ownership:own,memory:input.memory,profileStateId:custody.id,inspectOffline,direction:direction==='apply'?'split':'merge',activationId});
+    const migration=await timeCutover(`exact.${direction}.storage`,()=>planMigration({home,ownership:own,memory:input.memory,profileStateId:custody.id,inspectOffline,direction:direction==='apply'?'split':'merge',activationId}));
     const custodySeal=direction==='apply'?{targetBefore:custody.targetBefore,targetAfter:custody.targetAfter,uiRows:custody.uiRows}:null;
-    const compositions=direction==='apply'?await dryRun(input,migration.id,migration.residentPreviousStatus,inspectOffline,custodySeal):null;
+    const compositions=direction==='apply'?await timeCutover('exact.apply.composition',()=>dryRun(input,migration.id,migration.residentPreviousStatus,inspectOffline,custodySeal)):null;
     const native=direction==='apply'?splitStorages(stores.legacy,own).partitions:stores;
     const workspaces=[], schedule=[];
     for(const [name,files] of Object.entries(native)){

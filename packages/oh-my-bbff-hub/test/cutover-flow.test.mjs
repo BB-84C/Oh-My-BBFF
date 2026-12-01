@@ -19,7 +19,9 @@ test('only verified terminal Undo offers ordinary Switch again',async()=>{
     if(!intact){
       assert.equal(view.phase,'held');assert.equal(view.repair.canStart,false);assert.match(view.repair.error,/Stop DSH started in a terminal \(PID 27\), then try again/);
       assert.equal((await api(c,'preview',{direction:'apply'}))[0],409);assert.equal(archived,false);
-      assert.equal((await api(c,'repair/start',{confirm:true}))[0],409);assert.equal(stopCalls,0);
+      const [accepted,blocked]=await api(c,'repair/start',{confirm:true});assert.equal(accepted,202);
+      const refusal=await eventually(async()=>{const [,v]=await api(c);return v.operation?.id===blocked.operationId&&v.operation.state==='failed'&&v.operation;});
+      assert.equal(refusal.error.code,'DSH_ALREADY_RUNNING');assert.equal(stopCalls,0);
       foreign=false;assert.equal((await api(c,'repair/start',{confirm:true}))[0],202);
       await eventually(()=>recycled===1);assert.equal(stopCalls,1);assert.equal((await cutoverJournal(home).read()).phase,'held');
       assert.equal(await consumeRepairRequest(home),true);assert.equal(await consumeRepairRequest(home),false);continue;
@@ -34,8 +36,32 @@ test('only verified terminal Undo offers ordinary Switch again',async()=>{
 
 const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/unit');
 const makeHome=async()=>{await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'cutover-'));await mkdir(join(home,'hub'));return home;};
-const api=(c,op='',input,session='owner')=>c.call({method:op?'POST':'GET',path:'/api/v1/cutover'+(op?'/'+op:''),session,body:async()=>input});
+const callApi=(c,op='',input,session='owner')=>c.call({method:op?'POST':'GET',path:'/api/v1/cutover'+(op?'/'+op:''),session,body:async()=>input});
+const api=async(c,op='',input,session='owner')=>{
+  const response=await callApi(c,op,input,session);
+  if(op!=='preview'||response[0]!==202)return response;
+  const v=await eventually(async()=>{const [,view]=await callApi(c);return view.operation?.id===response[1].operationId&&view.operation.state!=='pending'&&view;});
+  return v.operation.state==='succeeded'?[200,v]:[409,v.operation.error];
+};
 const eventually=async fn=>{for(let i=0;i<100;i++){const hit=await fn();if(hit)return hit;await wait(10);}throw Error('Timed out');};
+
+test('slow Undo draft queues immediately and polling returns that operation fingerprint',async()=>{
+  const home=await makeHome(), planner=Promise.withResolvers(), entered=Promise.withResolvers();
+  const c=await createCutover({home,config:{},topology:()=> 'partitioned',inspect:async()=>({stamp:'fixture',prior:{},blockers:[],stop:[]}),draft:async()=>{entered.resolve();return planner.promise;}});
+  const call=callApi(c,'preview',{direction:'rollback'});
+  try{
+    const queued=await Promise.race([call,wait(300).then(()=>null)]);
+    assert.equal(queued?.[0],202,'Undo preview must respond without waiting for native work');
+    await entered.promise;
+    const [,pending]=await api(c);
+    assert.equal(pending.checking,true);assert.equal(pending.operation.id,queued[1].operationId);assert.equal(pending.operation.state,'pending');
+    assert.equal((await api(c,'preview',{direction:'rollback'}))[0],409);
+    planner.resolve({example:'reviewed'});
+    const ready=await eventually(async()=>{const [,v]=await api(c);return v.operation?.state==='succeeded'&&v;});
+    assert.equal(ready.operation.id,queued[1].operationId);assert.equal(ready.phase,'preview');
+    assert.equal(ready.plan.id,fingerprint({example:'reviewed',direction:'rollback',exact:false,stop:[]}));
+  }finally{planner.resolve({example:'reviewed'});await call;}
+});
 
 test('blocker prevents all stops; exact confirmed digest survives fresh service and enters only approved journal phase',async()=>{
   const home=await makeHome(), pid=31;
