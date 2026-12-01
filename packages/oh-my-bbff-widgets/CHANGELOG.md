@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.8 — profile-owned session views
+
+- A profile refreshes sidebar history only for its own workspace sessions and currently loaded agents. Opening a shared session from another profile may read one budgeted view in memory without a checkpoint or recurring reads.
+- Opening a sidebar view no longer permanently bypasses the size-and-age read budget. Local cold views continue to fold only the newly appended events when their source changes.
+
 ## 1.0.7 — safe shared-store recovery
 
 - An unreadable notes or exposure store is reported as unavailable, not empty. An explicit reset makes a backup of malformed bytes before replacement. A running agent retains the last valid exposure policy, and a new process without a readable policy denies non-reserved tool calls until recovery.

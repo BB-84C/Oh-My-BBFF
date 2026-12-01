@@ -49,7 +49,7 @@ function fakePersistence() {
   }
 }
 
-const contextOf = (persistence) => ({ get: (name) => (name === 'sessionPersistence' ? persistence : undefined), on: () => undefined })
+const contextOf = (persistence) => ({ get: (name) => name === 'sessionPersistence' ? persistence : name === 'workspaceRegistry' ? {list:()=>[{sessionIds:['big-old','big-fresh','small-old','small-fresh']}]} : undefined, on: () => undefined })
 
 test('cold views never open a large, long-untouched log and report the skip', async () => {
   const fixture = await fixtureRoot()
@@ -74,12 +74,12 @@ test('cold views never open a large, long-untouched log and report the skip', as
       for (const id of ['big-fresh', 'small-old', 'small-fresh']) await views.refresh(id, { wait: true })
       assert.deepEqual(persistence.opened.sort(), ['big-fresh', 'small-fresh', 'small-old'], 'a fresh or small log is still read')
 
-      // An explicit user request is never skipped by the rule.
+      // A client opening a cold view does not disable the read budget.
       persistence.opened.length = 0
       views.request('big-old', { pin: true })
       await views.refresh('big-old', { wait: true })
-      assert.deepEqual(persistence.opened, ['big-old'], 'the session the user opened is read')
-      assert.equal(views.snapshot('big-old').diagnostics.entries.some((entry) => entry.code === 'session-read-skipped'), false)
+      assert.deepEqual(persistence.opened, [], 'the cold user view does not bypass the budget')
+      assert.equal(views.snapshot('big-old').diagnostics.entries.some((entry) => entry.code === 'session-read-skipped'), true)
     } finally { await views.dispose() }
   } finally { await fixture.cleanup(); await fs.rm(dir, { recursive: true, force: true }) }
 })
