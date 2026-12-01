@@ -77,7 +77,7 @@ export function fleetAdvisoryScan({ownedRows,hasHandle,inventory},options){
     if(!sample)return null;
     const observed=new Map(sample.processes.map(p=>[p.pid,p]));
     const held=[...before,...after].filter(([,r])=>!observed.has(r.process.pid)||sameIdentity(r.process,observed.get(r.process.pid)));
-    return fleetWriters(sample,held,()=>true);
+    return {writers:fleetWriters(sample,held,()=>true),processes:sample.processes};
   },options);
 }
 async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
@@ -581,7 +581,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }
     await options.door?.sync(snapshot());
     await workerSupervisor?.tick();await routes.get(DREAMING_PROFILE)?.verify();
-    unmanaged=await scans.read();
+    unmanaged=(await scans.read())?.writers??null;
   };
   let refreshing;
   const kick=()=>{

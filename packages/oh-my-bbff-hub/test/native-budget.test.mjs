@@ -109,12 +109,12 @@ test('advisory census does not relabel a retired held birth as a competing write
   const scan=fleetAdvisoryScan({ownedRows:()=>current,hasHandle:()=>current.length>0,inventory:async()=>{
     count++;const sampled=processes;await Promise.resolve();current=[];return {ownerId:'owner',sessionId:2,processes:sampled};
   }},{now:()=>now});
-  assert.deepEqual(await scan.read(),{rows:[],pids:[]});
+  assert.deepEqual((await scan.read()).writers,{rows:[],pids:[]});
   // The trusted handle was retired during the first census, and still no
   // stale warning while multiple reads share the capture's classification.
-  assert.deepEqual(await scan.read(),{rows:[],pids:[]});assert.equal(count,1);
+  assert.deepEqual((await scan.read()).writers,{rows:[],pids:[]});assert.equal(count,1);
   now+=300001;const reused={...actor,creationKey:'639000000000000010'};processes=[reused];
-  assert.deepEqual(await scan.read(),{rows:[reused],pids:[]});assert.equal(count,2);
+  assert.deepEqual((await scan.read()).writers,{rows:[reused],pids:[]});assert.equal(count,2);
 });
 test('preflight distinguishes a manually requested launch from an automatic retry',async()=>{
   const labels=[];

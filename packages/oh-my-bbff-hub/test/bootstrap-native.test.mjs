@@ -43,7 +43,7 @@ async function fixture(t){
   let hub, reloaded=false, closing;
   const cli=(args,patch={})=>exec(process.execPath,[native,...args],{cwd:home,env:{...env,...patch},windowsHide:true,timeout:85000,maxBuffer:4*1024*1024});
   const run=nativeProfileRunner({home,entry:native,env});
-  const restart=async()=>{await closing;reloaded=false;hub=await serveHub({home,port:hubPort,publicPort:escapePort,entry:native,adapter,env,launchOps:actors.launchOps,bootstrapReload:()=>{const previous=hub;closing=previous.close().then(()=>{reloaded=true;});}});};
+  const restart=async()=>{await closing;reloaded=false;hub=await serveHub({home,port:hubPort,publicPort:escapePort,entry:native,adapter,env,launchOps:actors.launchOps,onError:e=>t.diagnostic(`Hub fixture: ${e.code??e.name}: ${e.stack}`),bootstrapReload:()=>{const previous=hub;closing=previous.close().then(()=>{reloaded=true;});}});};
   t.after(async()=>{
     try{await hub?.close();}finally{await actors.dispose();}
     assert.equal((await adapter.inventory()).processes.length,0,'bootstrap fixture left a DSH process alive');
@@ -107,7 +107,8 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
   const target=`/api/v1/instances/${configured.escapeProfile}/actions`;
   assert.equal((await f.req(target,{action:'start'})).status,202);
   await f.wait('independent clean recovery READY',async()=>{
-    const x=(await f.req('/api/v1/instances')).value.instances.find(r=>r.profile===configured.escapeProfile);
+    const reply=await f.req('/api/v1/instances');assert.equal(reply.status,200,JSON.stringify(reply.value));
+    const x=reply.value.instances.find(r=>r.profile===configured.escapeProfile);
     if(['FAILED','CONFLICT','BLOCKED'].includes(x.status))throw Error(x.lastError??x.status);
     return x.status==='READY'&&x.can.open;
   },45_000);
