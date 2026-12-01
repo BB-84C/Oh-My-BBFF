@@ -13,8 +13,6 @@ const declarations=Object.freeze({
  settings:shared(pkg.name,'settings.json'),
  notes:shared(pkg.name,'human-todos.json'),
  exposure:shared(pkg.name,'exposure.json'),
- // Catalog owns the separate JSON-token lock. These handles never go through transactShared.
- catalog:profile('catalog.json'),
  snapshots:profile('exposure-snapshots.json'),
  views:profile('session-views'),
  localeTemplate:shared(...USER_LOCALE_DIR.split('/'),LOCALE_TEMPLATE_FILE),

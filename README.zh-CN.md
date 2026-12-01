@@ -44,11 +44,6 @@ Lead 维护核心岗位（负责长期职责，如游戏团队中的架构、引
 
 ![Dreaming Resident 卡片](docs/media/dreaming-card.png)
 
-### 工作区范围（Scope）
-按工作区进行可用性控制：一个 DSH profile 对应多个工作区，每个工作区仅包含它所需的资源。它会显示每个工具的真实来源。它是可用性控制，不是安全沙箱。
-
-![Scope：某个工具在此工作区不可用](docs/media/scope-hint.png)
-
 ### Superpowers
 基于方法论的技能库：brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion, independent-review, bbff-team-leading, bbff-team-member。
 
@@ -67,13 +62,12 @@ BBFF 面板提供了一个清晰的团队状态与进度视图。卡片包括已
 | `oh-my-bbff-widgets` | 家族根插件，BBFF 面板、设置页与笔记功能。 |
 | `oh-my-bbff-team` | 团队管理、角色体系与 Lead 工具。 |
 | `oh-my-bbff-memory` | 记忆路由与Dreaming Resident。 |
-| `oh-my-bbff-scope` | 按工作区控制工具、MCP 服务与技能的可用性。 |
 | `oh-my-bbff-superpowers` | 团队方法论技能库。 |
 | `oh-my-bbff-sdk` | 第三方插件集成的契约接口。 |
 
-`oh-my-bbff` 是整套插件的总包，安装它就会一次装好 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory`、`oh-my-bbff-scope` 和 `oh-my-bbff-superpowers`。`oh-my-bbff-sdk` 只供第三方插件开发使用。
+`oh-my-bbff` 是整套插件的总包，安装它就会一次装好 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory` 和 `oh-my-bbff-superpowers`。`oh-my-bbff-sdk` 只供第三方插件开发使用。
 
-![Oh-My-BBFF 家族：Widgets 是家族根插件，Team、Memory、Scope 与 Superpowers 通过 SDK 契约接入](docs/media/family-diagram.svg)
+![Oh-My-BBFF 家族：Widgets 是家族根插件，Team、Memory 与 Superpowers 通过 SDK 契约接入](docs/media/family-diagram.svg)
 
 ## 安装
 需要 DeepSeek Harness >= 0.2.2 和 pnpm。DSH 用 pnpm 安装插件，所以 DSH 运行时必须能在 PATH 中找到 pnpm。如果终端里 `pnpm -v` 报错，先运行 `npm install -g pnpm`，再重启 DSH。
@@ -105,7 +99,7 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
 ```
 请保留 `file:` 前缀。Windows 上写成 `file:D:\path\to\Oh-My-BBFF` 这样的形式。直接填写目录路径会以开发链接模式安装，需要先在克隆目录里运行 `pnpm install`。
 
-**单独安装某个插件。** 每个插件也可以单独安装：用包名（`oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory`、`oh-my-bbff-scope`、`oh-my-bbff-superpowers`），用带路径的 GitHub 地址（`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`），或用本地克隆（`file:<克隆目录>/packages/oh-my-bbff-widgets`）。请先装 `oh-my-bbff-widgets`，它是家族根插件。总包和单独安装二选一，不要混用。
+**单独安装某个插件。** 每个插件也可以单独安装：用包名（`oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory`、`oh-my-bbff-superpowers`），用带路径的 GitHub 地址（`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`），或用本地克隆（`file:<克隆目录>/packages/oh-my-bbff-widgets`）。请先装 `oh-my-bbff-widgets`，它是家族根插件。总包和单独安装二选一，不要混用。
 
 **首次使用：**
 1. 选择一个工作区目录（全新安装的 DSH 默认未选择工作区）。

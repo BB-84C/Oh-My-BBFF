@@ -1,6 +1,6 @@
 import { wmsg as msg } from './locale-keys.js'
 /** Root exposure controls. Catalog discovery lives ONLY in catalog-discovery.js. */
-import {EXPOSURE_KINDS,createExposureStore,disabledFor} from './exposure-store.js'
+import {EXPOSURE_KINDS,createExposureStore,disabledFor,storeKeyOf} from './exposure-store.js'
 import {isMalformed} from './storage.js'
 import {createRootResolver} from './root-session.js'
 import {createExposureSnapshots} from './exposure-snapshots.js'
@@ -34,11 +34,12 @@ export function createExposureEngine(ctx,options={}){
  let disposed=false,installed=false,timer,policyPoll,running,again=false,writes=Promise.resolve(),policy,policyIssue
  const warn=reason=>{try{options.logger?.warn?.('Widgets exposure: '+reason)}catch{}}
  const family=()=>get('bbffFamily')
- const attribute=(name,hints=[])=>provider?.catalog?.attributeTool(name,{serverHints:hints})||(()=>{const decoded=decodeMcp(name,[],hints);return decoded.value||{basis:'none',candidates:[],diagnostics:decoded.diagnostics}})()
- const denied=(name,disabled)=>{
+ const attribute=(name,hints=[],agent)=>(provider?.attributeTool?.(agent,name,{serverHints:hints})||provider?.catalog?.attributeTool(name,{serverHints:hints}))||(()=>{const decoded=decodeMcp(name,[],hints);return decoded.value||{basis:'none',candidates:[],diagnostics:decoded.diagnostics}})()
+ const denied=(name,disabled,agent,read=attribute)=>{
   if(reservedTool(name))return false
   if(disabled.tools.has(name))return true
-  const value=attribute(name,[...disabled.mcp]),candidates=value.candidates?.length?value.candidates.map(row=>row.server):value.server?[value.server]:[]
+  if(!disabled.mcp.size)return false
+   const value=read(name,[...disabled.mcp],agent),candidates=value.candidates?.length?value.candidates.map(row=>row.server):value.server?[value.server]:[]
   return candidates.some(server=>disabled.mcp.has(server))
  }
  function cacheFor(id){if(!caches.has(id))caches.set(id,{skills:new Map(),tools:new Map(),mcp:new Map()});return caches.get(id)}
@@ -72,7 +73,7 @@ export function createExposureEngine(ctx,options={}){
   if(policyIssue)app.diagnostics.push(issue('exposure-unreadable',msg('error.exposure-unreadable')))
   let tools,skills
   try{tools=traced(agent,'tools');skills=traced(agent,'skills')}catch{app.diagnostics.push(issue('unsupported-agent-trace','Agent-owned mutation tracing is unavailable; no raw registry mutation was attempted.'));return {applied:false,rootSessionId:app.rootSessionId,diagnostics:app.diagnostics}}
-  const isDenied=name=>app.policyUnknown?!reservedTool(name):denied(name,app.disabled)
+  const isDenied=name=>app.policyUnknown?!reservedTool(name):denied(name,app.disabled,agent)
   const needsTools=app.policyUnknown||app.disabled.tools.size||app.disabled.mcp.size||app.disabled.skills.size
   if(needsTools&&tools){
    if(!app.guard&&typeof tools.guard==='function')app.guard=tools.guard(exec=>isDenied(exec.name)||app.disabled.mcp.has(resourceServerArgument(exec.name,exec.arguments))||app.disabled.skills.has(skillNameArgument(exec.name,exec.arguments))?'Disabled by the root session exposure setting':undefined)
@@ -90,7 +91,7 @@ export function createExposureEngine(ctx,options={}){
    })}
   })
   let inherited=[]
-  try{if(tools?.schemas)inherited=tools.schemas(parentKey(agent)).map(row=>row.name)}catch{app.diagnostics.push(issue('enforcement-view-error','Inherited tool definitions could not be read; previous restrictions are retained.'))}
+  try{if((app.policyUnknown||app.disabled.tools.size||app.disabled.mcp.size)&&tools?.schemas)inherited=tools.schemas(parentKey(agent)).map(row=>row.name)}catch{app.diagnostics.push(issue('enforcement-view-error','Inherited tool definitions could not be read; previous restrictions are retained.'))}
   const names=sorted(inherited.filter(isDenied))
   if(!same(app.denied,names)||(names.length&&!app.restriction)){
    app.restriction?.();app.restriction=undefined;app.denied=[]
@@ -109,13 +110,13 @@ export function createExposureEngine(ctx,options={}){
     app.skillControl?.invalidate?.()
    }else app.diagnostics.push(issue('skill-mask-unavailable','The operational skill registry cannot install this Agent-owned mask.'))
   }
-  provider?.recordMasks?.(agent,ownMaskName(),app.skillDispose?app.skillNames:[])
+
   return {applied:!app.diagnostics.length,rootSessionId:app.rootSessionId,deny:app.denied.slice(),skills:app.skillNames.slice(),diagnostics:app.diagnostics}
  }
  function allAgents(){try{return get('agents')?.list?.()||[]}catch{return []}}
  async function refreshAll(){if(disposed)return[];const result=[];for(const agent of allAgents()){if(disposed)break;try{result.push(await applyAgent(agent))}catch{warn('Agent enforcement refresh failed')}}return result}
  async function reapplyRoot(id){const result=[];for(const agent of allAgents()){const resolved=await rootResolver.resolve(agent.id,{header:agent.session?.header});if(resolved.rootSessionId===id)result.push(await applyAgent(agent))}return result}
- function disposeAgent(agent){const app=apps.get(agent);if(!app)return;for(const key of ['restriction','guard','skillDispose','sectionFilter'])try{app[key]?.()}catch{};apps.delete(agent);provider?.recordMasks?.(agent,undefined,[])}
+ function disposeAgent(agent){const app=apps.get(agent);if(!app)return;for(const key of ['restriction','guard','skillDispose','sectionFilter'])try{app[key]?.()}catch{};apps.delete(agent)}
  function schedule(){if(disposed||timer)return;timer=setTimeout(()=>{timer=undefined;if(running){again=true;return}running=refreshAll().finally(()=>{running=undefined;if(again){again=false;schedule()}})},0);timer.unref?.()}
  const sourceOf=row=>row.owner.kind==='bbff'?{source:'bbff',module:row.owner.module.id,moduleTitle:row.owner.module.title}:row.owner.kind==='mcp'?{source:'mcp',mcpServer:row.owner.server}:{source:row.owner.kind}
  async function inventory(sessionId,{cold=false}={}){
@@ -130,19 +131,22 @@ export function createExposureEngine(ctx,options={}){
   if(options.readSessionMeta){const meta=options.readSessionMeta(sessionId);if(meta?.ready){presetId=meta.presetId||presetId;cwd=meta.cwd||cwd}if(agent)try{const presets=agent.ctx?.get?agent.ctx.get('agentPresets'):get('agentPresets');presetId=presets?.composedPreset?.(agent.ctx)||presetId}catch{}}else try{const meta=await coldSessionMeta(sessionId);if(meta){presetId=meta.presetId||presetId;cwd=meta.cwd||cwd}}catch{}
   const currentPolicy=loadStore()
   if(policyIssue)return {ok:false,status:503,code:'exposure-unreadable',canReset:isMalformed(policyIssue),error:msg('error.exposure-unreadable')}
-  const view=provider.sessionView({agent,presetId,cwd}),snapshot=view.snapshot,cache=cacheFor(sessionId),disabled=disabledFor(currentPolicy,rootSessionId),localKeys=new Set(view.entries.map(row=>row.kind+'\0'+row.name)),rows=new Map(snapshot.entries.map(row=>[row.kind+'\0'+row.name,row]))
-  for(const row of view.entries)if(!rows.has(row.kind+'\0'+row.name))rows.set(row.kind+'\0'+row.name,row)
+  const view=await provider.sessionView({agent,presetId,cwd}),snapshot=view.snapshot,cache=cacheFor(sessionId),disabled=disabledFor(currentPolicy,rootSessionId),localKeys=new Set(view.entries.map(row=>row.kind+'\0'+row.name)),rows=new Map(snapshot.entries.map(row=>[row.kind+'\0'+row.name,row]))
+     const readAttribute=(name,hints=[])=>view.attributeTool?.(name,{serverHints:hints})||attribute(name,hints,agent)
+   // A saved exclusion still has a row if its target is currently absent.
+   for(const kind of EXPOSURE_KINDS)for(const name of disabled[storeKeyOf(kind)]){const key=kind+'\0'+name;if(!rows.has(key))rows.set(key,{kind,name,present:false,description:'',owner:{kind:'unknown'},sources:[]})}
+   for(const row of view.entries)if(!rows.has(row.kind+'\0'+row.name))rows.set(row.kind+'\0'+row.name,row)
   const visible=new Set(view.visibleNames),globalNames=new Set(view.globalNames),diagnostics=[...snapshot.diagnostics,...view.diagnostics,...snapshots.diagnostics(),...(apps.get(agent)?.diagnostics||[])]
   const tools=[],skills=[],mcp=[]
   // Attribute each visible tool once and group by server: the MCP row loop used to re-attribute
   // every tool for every row (rows x tools).
   const toolsByServer=new Map()
-  for(const tool of view.tools){const server=attribute(tool.name).server;if(!server)continue;const list=toolsByServer.get(server);if(list)list.push(tool.name);else toolsByServer.set(server,[tool.name])}
+  for(const tool of view.tools){const server=readAttribute(tool.name).server;if(!server)continue;const list=toolsByServer.get(server);if(list)list.push(tool.name);else toolsByServer.set(server,[tool.name])}
   for(const row of rows.values()){
    const current=localKeys.has(row.kind+'\0'+row.name),base={name:row.name,description:row.description,owner:row.owner,ownerBasis:row.ownerBasis,present:row.present,stale:row.stale,seenThisRun:row.seenThisRun,sources:row.sources,...sourceOf(row)}
    if(row.kind==='tool'&&!row.reserved){
-    if(!current&&!denied(row.name,disabled))continue
-    const rootOff=denied(row.name,disabled),entry={...base,enabled:current&&!rootOff,inventoryOrigin:row.sessionLocal?'agent':globalNames.has(row.name)?'global':'preset',...(row.mcpServer?{mcpServer:row.mcpServer}:{})}
+    if(!current&&!denied(row.name,disabled,agent,readAttribute))continue
+    const rootOff=denied(row.name,disabled,agent,readAttribute),entry={...base,enabled:current&&!rootOff,inventoryOrigin:row.sessionLocal?'agent':globalNames.has(row.name)?'global':'preset',...(row.mcpServer?{mcpServer:row.mcpServer}:{})}
     if(!current||(agent&&!visible.has(row.name)&&!rootOff)){entry.available=false;entry.enabled=false;entry.reason=msg('exposure.not-exposed')}
     if(row.exclusive){entry.exclusive=row.exclusive;entry.toggleable=false;entry.reason=row.exclusive.reason;entry.reasonLocales=row.exclusive.reasonLocales}
     tools.push(entry);cache.tools.set(row.name,{description:row.description})
@@ -164,9 +168,9 @@ export function createExposureEngine(ctx,options={}){
       snapshotAt=previous.at;mode='snapshot'
       for(const row of previous.tools){
         if(reservedTool(row.name))continue
-        const current=localKeys.has('tool\0'+row.name),rootOff=denied(row.name,disabled)
+        const current=localKeys.has('tool\0'+row.name),rootOff=denied(row.name,disabled,agent,readAttribute)
         if(row.origin!=='agent'&&(current||!rootOff))continue
-        const index=tools.findIndex(tool=>tool.name===row.name),prior=index>=0?tools[index]:{},meta=snapshot.entries.find(entry=>entry.kind==='tool'&&entry.name===row.name)
+        const index=tools.findIndex(tool=>tool.name===row.name),prior=index>=0?tools[index]:{},meta=rows.get('tool\0'+row.name)
         const entry={...prior,name:row.name,description:row.description,enabled:!rootOff,available:true,inventoryOrigin:'snapshot',lastLiveAt:previous.at,snapshotOnly:true,owner:meta?.owner||prior.owner||{kind:'unknown'},ownerBasis:meta?.ownerBasis||prior.ownerBasis||{kind:'adapter',source:'Private last-live snapshot; current ownership is unknown.',inference:'registration-provenance',packageName:''},...(meta?sourceOf(meta):{source:prior.source||'unknown'})}
         if(!entry.exclusive){delete entry.reason;delete entry.reasonLocales;delete entry.by}
         if(index>=0)tools[index]=entry;else tools.push(entry)
@@ -185,7 +189,7 @@ export function createExposureEngine(ctx,options={}){
   if(f?.collectExposureAnnotations){const value=await f.collectExposureAnnotations({...input,items});annotations=value.items;diagnostics.push(...value.diagnostics.map(row=>({...row,inference:'family-callback',severity:'warning'})))}
   else if(f?.annotateExposure)try{annotations=await f.annotateExposure({...input,items})}catch{diagnostics.push(issue('annotator-error',msg('exposure.annotator-error')))}
   const denyEntry=(entry,value)=>Object.assign(entry,{available:false,enabled:false,reason:value.reason,reasonLocales:value.reasonLocales,by:value.by})
-  for(const annotation of annotations){const list=annotation.kind==='tool'?tools:annotation.kind==='skill'?skills:mcp;for(const entry of list)if((entry.server||entry.name)===annotation.name)denyEntry(entry,annotation);if(annotation.kind==='mcp')for(const entry of tools)if(attribute(entry.name,[annotation.name]).candidates?.some(candidate=>candidate.server===annotation.name)||entry.mcpServer===annotation.name)denyEntry(entry,annotation)}
+  for(const annotation of annotations){const list=annotation.kind==='tool'?tools:annotation.kind==='skill'?skills:mcp;for(const entry of list)if((entry.server||entry.name)===annotation.name)denyEntry(entry,annotation);if(annotation.kind==='mcp')for(const entry of tools)if(readAttribute(entry.name,[annotation.name]).candidates?.some(candidate=>candidate.server===annotation.name)||entry.mcpServer===annotation.name)denyEntry(entry,annotation)}
   if(exclusive){const allowed=new Set((exclusive.tools||[]).map(row=>row.name));for(const entry of tools)if(!allowed.has(entry.name))Object.assign(entry,{available:false,enabled:false,toggleable:false,reason:exclusive.reason||msg('exposure.exclusive-reason'),reasonLocales:exclusive.reasonLocales,by:exclusive.module});for(const entry of [...skills,...mcp])Object.assign(entry,{available:false,enabled:false,toggleable:false,reason:exclusive.reason||msg('exposure.exclusive-reason'),reasonLocales:exclusive.reasonLocales,by:exclusive.module})}
   for(const row of snapshots.diagnostics())if(!diagnostics.some(value=>value.code===row.code&&value.reason===row.reason))diagnostics.push(row)
   tools.sort(byName);skills.sort(byName);mcp.sort((a,b)=>a.server.localeCompare(b.server))
@@ -212,7 +216,7 @@ export function createExposureEngine(ctx,options={}){
   loadStore();await refreshAll()
   return {...await inventory(sessionId),backup}
  }
- function install(){if(installed)return;installed=true;for(const [event,callback]of [['agent/created',async({agent})=>{try{await applyAgent(agent)}catch{warn('Initial Agent enforcement failed')}}],['agent/disposed',({agent})=>disposeAgent(agent)],['tools/change',schedule]]){const dispose=ctx.on?.(event,callback);if(typeof dispose==='function')subscriptions.push(dispose)}if(provider?.catalog?.subscribe)subscriptions.push(provider.catalog.subscribe(schedule));if(family()?.subscribe)subscriptions.push(family().subscribe(schedule));ctx.effect?.(()=>()=>disposeAll());schedule()
+ function install(){if(installed)return;installed=true;for(const [event,callback]of [['agent/created',async({agent})=>{try{await applyAgent(agent)}catch{warn('Initial Agent enforcement failed')}}],['agent/disposed',({agent})=>disposeAgent(agent)],['tools/change',schedule]]){const dispose=ctx.on?.(event,callback);if(typeof dispose==='function')subscriptions.push(dispose)}if(family()?.subscribe)subscriptions.push(family().subscribe(schedule));ctx.effect?.(()=>()=>disposeAll());schedule()
   // Catch another profile's edits even when none of this process's agents is recreated.
   policyPoll=setInterval(()=>{if(apps.size)loadStore()},1000);policyPoll.unref?.()
  }

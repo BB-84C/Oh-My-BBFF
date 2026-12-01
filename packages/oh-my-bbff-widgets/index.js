@@ -14,7 +14,7 @@
  * @module oh-my-bbff-widgets
  */
 import ROOT_PACKAGE from './package.json' with {type:'json'}
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { createForeignSessions, parseRouting } from './lib/foreign-sessions.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage, resolveForeignPolicyStorage } from './lib/storage.js'
@@ -63,14 +63,8 @@ export function apply(ctx,config={}) {
   ctx.effect?.(()=>()=>settingsStore.flush())
   let family
   const rootResolver = createRootResolver({getSessionQuery:()=>get('sessionQuery'),getPersistence:()=>get('sessionPersistence'),getAgents:()=>get('agents')})
-  const discovery = createNativeCatalogDiscovery(ctx, {
-    scopeAPI:{createScope,scopeOf,scopeParentOf},getModules:()=>family?.list()||[],
-    readContributions:async agent=>{
-      const root=await rootResolver.resolveRoot(agent.id)
-      return family.collectExposureContributions({sessionId:agent.id,rootSessionId:root.rootSessionId,...(root.cwd?{cwd:root.cwd}:{})})
-    },
-  })
-  const catalogProvider=createCatalogProvider({dir:dirname(storage.catalog.path),getModules:()=>family?.list()||[],readDiscovery:discovery})
+  const discovery = createNativeCatalogDiscovery(ctx, {scopeAPI:{createScope,scopeOf,scopeParentOf},getModules:()=>family?.list()||[]})
+  const catalogProvider=createCatalogProvider({getModules:()=>family?.list()||[],readDiscovery:discovery})
   // v1.5 family root: static declarations and field warnings land in this registry, which is
   // also provided as the bffFamily Cordis service. The root never scans or
   // names modules itself; amily.list() is the only truth.
@@ -88,15 +82,9 @@ export function apply(ctx,config={}) {
 
   const locales = createLocaleSource({ home, templateStorage:storage.localeTemplate, getModules: () => family?.list() || [], logger: ctx.logger })
   const readHuman = committedJson(storage.notes.path,decodeHuman)
-  for(const [event,reason] of [['tools/change','tools'],['mcp-manager/status','mcp'],['loader/volatile-update','mcp'],['agent-preset/selected','presets'],['app-boot/config-reload','presets'],['plugin-manager/changed','presets'],['hmr/reload','presets'],['skills/change','skills'],['system-prompt/change','presets'],['loader/config-update','presets'],['loader/entry-init','presets'],['loader/partial-dispose','presets'],['domain/changed','projects']]){
-    ctx.on?.(event,()=>{catalogProvider.invalidate(reason)})
-  }
-  // Agent lifecycle cannot change tools, presets or workspace skills: the live view is read per
-  // session on demand, so notify listeners without scheduling a full discovery rescan. DSH loads
-  // and unloads an agent about once per turn, which made a rescan here continuous.
-  for(const event of ['agent/created','agent/disposed'])ctx.on?.(event,()=>{catalogProvider.touch('agents')})
+  // Invalidate only cached current views. Opening a card or the Team picker drives reads.
+  for(const event of ['tools/change','mcp-manager/status','skills/change','system-prompt/change','loader/config-update','app-boot/config-reload','plugin-manager/changed'])ctx.on?.(event,()=>{catalogProvider.invalidate()})
   ctx.effect?.(()=>()=>catalogProvider.dispose())
-  catalogProvider.start()
 
   let humanWriteQueue=Promise.resolve()
   ctx.effect?.(()=>()=>humanWriteQueue)
@@ -345,14 +333,6 @@ export function apply(ctx,config={}) {
               const result=action==='settings-reset'?await settingsStore.reset(body.revision):await settingsStore.update(body.patch,body.revision)
               const {status,...payload}=result
               sendJsonStatus(res,status||200,payload)
-              return
-            }
-            if (action === 'catalog') {
-              sendJson(res,{ok:true,catalog:catalogProvider.catalog.snapshot(body.cwd?{cwd:body.cwd}:{})})
-              return
-            }
-            if (action === 'catalog-forget') {
-              sendJson(res,await catalogProvider.catalog.forget(body.kind,body.name))
               return
             }
             if (action === 'resource-address') {

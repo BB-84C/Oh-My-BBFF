@@ -31,12 +31,8 @@
   <text x="768" y="278" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#5A6B85">routed memory and the Dreaming Resident</text>
 
   <rect x="744" y="318" width="408" height="86" rx="14" fill="#FFFFFF" stroke="#C9D6EA" stroke-width="1.5"/>
-  <text x="768" y="352" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#17233A">oh-my-bbff-scope</text>
-  <text x="768" y="378" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#5A6B85">per-workspace availability rules</text>
-
-  <rect x="744" y="418" width="408" height="86" rx="14" fill="#FFFFFF" stroke="#C9D6EA" stroke-width="1.5"/>
-  <text x="768" y="452" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#17233A">oh-my-bbff-superpowers</text>
-  <text x="768" y="478" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#5A6B85">eight method skills for the whole team</text>
+  <text x="768" y="352" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#17233A">oh-my-bbff-superpowers</text>
+  <text x="768" y="378" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#5A6B85">eight method skills for the whole team</text>
 
   <rect x="48" y="438" width="288" height="120" rx="16" fill="#FFFFFF" stroke="#1B4B8F" stroke-width="2" stroke-dasharray="6 5"/>
   <text x="192" y="476" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#1B4B8F">oh-my-bbff-sdk</text>
@@ -46,7 +42,6 @@
   <line x1="336" y1="470" x2="742" y2="161" stroke="#C9D6EA" stroke-width="1.5" stroke-dasharray="5 5"/>
   <line x1="336" y1="486" x2="742" y2="261" stroke="#C9D6EA" stroke-width="1.5" stroke-dasharray="5 5"/>
   <line x1="336" y1="504" x2="742" y2="361" stroke="#C9D6EA" stroke-width="1.5" stroke-dasharray="5 5"/>
-  <line x1="336" y1="522" x2="742" y2="461" stroke="#C9D6EA" stroke-width="1.5" stroke-dasharray="5 5"/>
 
   <text x="48" y="596" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#5A6B85">Each module is also installable on its own. Widgets is required for the cards and settings page.</text>
 </svg>

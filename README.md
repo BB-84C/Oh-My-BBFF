@@ -44,11 +44,6 @@ Two modes (resident vs. routed): resident keeps all memory in context, while rou
 
 ![Dreaming Resident card](docs/media/dreaming-card.png)
 
-### Scope
-Per-workspace availability control: one DSH profile, many workspaces, each with only what it needs. It shows the real source of every tool. This is availability control, not a security sandbox.
-
-![Scope: a tool unavailable in this workspace](docs/media/scope-hint.png)
-
 ### Superpowers
 Method-based skills: brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion, independent-review, bbff-team-leading, bbff-team-member.
 
@@ -67,13 +62,12 @@ Everything comes back to the human. The BBFF panel gives you a clear view of the
 | `oh-my-bbff-widgets` | Family root, dockable cards, BBFF settings, and Notes. |
 | `oh-my-bbff-team` | Team management, roles, and Lead tools. |
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
-| `oh-my-bbff-scope` | Per-workspace availability controls. |
 | `oh-my-bbff-superpowers` | Method-based skills for teams. |
 | `oh-my-bbff-sdk` | Plugin contract for third-party extensions. |
 
-`oh-my-bbff` is the family bundle. Installing it installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, `oh-my-bbff-scope` and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is only for third-party plugin developers.
+`oh-my-bbff` is the family bundle. Installing it installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory` and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is only for third-party plugin developers.
 
-![Oh-My-BBFF family: Widgets as the family root, Team, Memory, Scope and Superpowers, with the SDK contract used by the modules](docs/media/family-diagram.svg)
+![Oh-My-BBFF family: Widgets as the family root, Team, Memory and Superpowers, with the SDK contract used by the modules](docs/media/family-diagram.svg)
 
 ## Install
 Requires DeepSeek Harness >= 0.2.2 and pnpm. DSH installs plugins with pnpm, so pnpm must be on the PATH that DSH runs with. If `pnpm -v` fails in your terminal, run `npm install -g pnpm`, then restart DSH.
@@ -105,7 +99,7 @@ dsh plugin --profile web add "file:/absolute/path/to/Oh-My-BBFF"
 ```
 Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BBFF`. A plain directory path installs in development link mode, which needs `pnpm install` inside the clone first.
 
-**Single plugins.** Every plugin can also be installed on its own: by package name (`oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, `oh-my-bbff-scope`, `oh-my-bbff-superpowers`), from GitHub with a path (`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`), or from a local clone (`file:<clone>/packages/oh-my-bbff-widgets`). Install `oh-my-bbff-widgets` first, since it is the family root. Use either the bundle or single plugins, not both.
+**Single plugins.** Every plugin can also be installed on its own: by package name (`oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, `oh-my-bbff-superpowers`), from GitHub with a path (`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`), or from a local clone (`file:<clone>/packages/oh-my-bbff-widgets`). Install `oh-my-bbff-widgets` first, since it is the family root. Use either the bundle or single plugins, not both.
 
 **First run:**
 1. Choose a workspace folder (a fresh DSH install has none selected).

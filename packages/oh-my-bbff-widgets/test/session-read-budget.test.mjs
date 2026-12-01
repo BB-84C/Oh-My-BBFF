@@ -17,7 +17,7 @@ import { widgetRoot } from './support/client-harness.mjs'
 
 const MIB = 1024 * 1024
 const DAY = 24 * 60 * 60 * 1000
-const scratch = path.join(widgetRoot, '.test-artifacts')
+const scratch = path.resolve(widgetRoot,'../../..','.dsh/artifacts/next-gen-hub/widgets-scope-retirement/session-budget')
 
 async function sparseLog(file, sizeBytes) {
   await fs.mkdir(path.dirname(file), { recursive: true })

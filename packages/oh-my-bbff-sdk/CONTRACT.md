@@ -402,6 +402,8 @@ v1.5 remain the installed baseline; this freeze is specification-only, not proof
 of runtime exports, vendor sync, implementation or installation. `contract:1`
 is retained; implementation proceeds in its separately assigned tasks.
 
+**Widgets ≥1.0.11:** the scope-wide catalog below describes the historical provider. Widgets now exposes `bbffFamily.catalog.snapshot()` for the current profile's default picker and `attributeTool(name, {serverHints})` for native MCP attribution. The picker is cache-only, may be incomplete while its on-demand read settles, and includes no cross-preset/session history. Per-session exposure uses an exact private view. `snapshot({cwd})` projection, catalog subscriptions, observation import/forget and adapter diagnostic reporting are not provided by this version. The old Scope module stays in source history for its prior runtime; it is not part of the current default family.
+
 #### 2.5.1 One provider, feature detection and boundaries
 
 Only the Widgets family root provides optional `bbffFamily.catalog`. A consumer

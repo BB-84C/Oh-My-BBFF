@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.11 — current-view capability discovery
+
+- Retire the cross-preset Scope inventory, its historical observation ledger and its catalog mutation routes. Existing data files are left intact.
+- The sidebar inspects only the selected session and workspace. Team permission pickers use the current profile's default view. Native MCP namespace attribution, per-session exposure controls, saved views, Notes and Hub session routing remain available.
+
 ## 1.0.10 — safe registration on reload
 
 - The Widgets route is registered and released by its owning DSH fiber through the public API. A route owned by another plugin is never replaced. Duplicate routes and Notes tool registrations fail activation with a diagnostic.

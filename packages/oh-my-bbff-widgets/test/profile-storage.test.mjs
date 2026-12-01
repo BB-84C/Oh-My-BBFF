@@ -111,15 +111,14 @@ for(const store of ['settings','notes','exposure','derived','locale','recovery',
   for(const proc of [a,b]){
    const own=proc===a?'base':'re',other=own==='base'?'re':'base'
    await proc.call({event:'tools/change'})
-   const value=await until(async()=> (await proc.route({action:'catalog'})).value.catalog,view=>view.entries.some(row=>row.name===own+'_tool'))
-   assert.ok(!value.entries.some(row=>row.name===other+'_tool'),'catalog must not include the other profile')
+    for(const action of ['catalog','catalog-forget'])assert.equal((await proc.route({action})).status,404)
    const rows=await proc.exposure();assert.ok(rows.some(row=>row.name===own+'_tool'));assert.ok(!rows.some(row=>row.name===other+'_tool'))
    await until(async()=> (await proc.route({action:'state',sessionId})).value,value=>value.display?.ready?.history===true)
   }
   await Promise.all([a.stop(),b.stop()])
   for(const [dir,own] of [[baseDir,'base'],[reDir,'re']]){
    const names=rows=>rows.map(row=>row.name).filter(name=>['base_tool','re_tool'].includes(name))
-   assert.deepEqual(names((await readJson(join(dir,'catalog.json'))).entries),[own+'_tool'])
+    await assert.rejects(stat(join(dir,'catalog.json')),{code:'ENOENT'})
    assert.deepEqual(names((await readJson(join(dir,'exposure-snapshots.json'))).sessions[sessionId].tools),[own+'_tool'])
    const [checkpoint]=await readdir(join(dir,'session-views'));const view=await readJson(join(dir,'session-views',checkpoint))
    assert.equal(view.sessionId,sessionId);assert.equal(view.offset,1)

@@ -22,18 +22,18 @@ Or in the DSH Web UI: **Plugins → Add plugin**, paste the package name (or a l
 tarball), then **Install** and **Enable now**. Changes apply without restarting DSH.
 
 To install the whole family in one step, use the meta bundle instead:
-`dsh plugin --profile <profile> add oh-my-bbff`. It installs this package and the other four
+`dsh plugin --profile <profile> add oh-my-bbff`. It installs this package and the other three
 together ([oh-my-bbff](../oh-my-bbff/README.md)).
 
 ## What you get
 
 - **Status panel** — a right-sidebar tab with one card per installed Oh-My-BBFF module (Team,
-  Memory, Scope, Goal, Todos, History, Skills/Tools/MCP exposure, and others). Cards can be shown
+  Memory, Goal, Todos, History, Skills/Tools/MCP exposure, and others). Cards can be shown
   or hidden, reordered, and docked like any other DSH tab.
 - **Notes** — a private checklist in the left sidebar. Notes are never injected into a prompt.
   The model can read them only when you explicitly ask, through the `read_user_notes` tool.
 - **BBFF settings** — one page for the whole family: Widgets' own options plus a section from
-  each enabled module (Team roles and models, Memory and Dreaming, Scope rules, diagnostics).
+  each enabled module (Team roles and models, Memory and Dreaming, diagnostics).
 - **Language files** — the UI follows DSH's language setting (Settings → General → Language).
   Chinese shows Chinese. Every other language shows English. Add another language by exporting
   the template here, translating the values, and reloading. No restart is needed.

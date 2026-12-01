@@ -1,7 +1,7 @@
 // check-package.mjs — the meta bundle's publish gate.
 //
 // A meta bundle has no runtime code, so the gate checks the three things that carry all of its
-// effect: the manifest is a bundle, the dependency set pins exactly the five family packages to
+// effect: the manifest is a bundle, the dependency set pins exactly the four family packages to
 // this release, and the patch inserts exactly their rows with the same id and inject list that
 // each package's own patch uses (a divergence would create a duplicate loader row instead of
 // converging in a mixed install).
@@ -17,7 +17,6 @@ const FAMILY = [
   'oh-my-bbff-widgets',
   'oh-my-bbff-team',
   'oh-my-bbff-memory',
-  'oh-my-bbff-scope',
   'oh-my-bbff-superpowers'
 ]
 
@@ -48,11 +47,11 @@ for (const script of ['prepack', 'check']) {
 const entry = read('index.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').trim()
 assert.equal(entry, 'export {};', 'index.js must be an empty module (no runtime side effects)')
 
-// 3. dependencies pin exactly the five family packages, each to that package's own version. The
-// bundle's version is the release marker, not a requirement that a patch release moves all five
+// 3. dependencies pin exactly the four family packages, each to that package's own version. The
+// bundle's version is the release marker, not a requirement that a patch release moves all four
 // packages: a release that ships one fix must still pin the untouched members exactly.
 const deps = Object.entries(manifest.dependencies ?? {})
-assert.deepEqual(deps.map(([name]) => name).sort(), [...FAMILY].sort(), 'dependencies must be exactly the five family packages')
+assert.deepEqual(deps.map(([name]) => name).sort(), [...FAMILY].sort(), 'dependencies must be exactly the four family packages')
 for (const [name, range] of deps) {
   const sibling = JSON.parse(read(join('..', name, 'package.json')))
   assert.equal(sibling.name, name)
@@ -76,7 +75,7 @@ assert.deepEqual(patchRows, ownRows, 'meta bundle rows must match the package de
 assert(read('README.md').trim().length > 200, 'README.md must be a real page')
 assert.match(read('CHANGELOG.md'), new RegExp('^## ' + manifest.version.replaceAll('.', '\\.') + ' ', 'm'), 'CHANGELOG.md must open with this release')
 
-console.log('PASS oh-my-bbff meta bundle gate: bundle manifest, five exact pins, five patch rows matching each package own row, docs present at ' + manifest.version)
+console.log('PASS oh-my-bbff meta bundle gate: bundle manifest, four exact pins, five patch rows matching each package own row, docs present at ' + manifest.version)
 
 // A deliberately strict line parser: the patch format here is fixed, and a strict parse fails on
 // any unexpected shape instead of silently accepting it.
