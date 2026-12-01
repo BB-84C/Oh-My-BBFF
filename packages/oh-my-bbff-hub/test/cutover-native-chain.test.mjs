@@ -15,7 +15,15 @@ import {partitionFence} from '../lib/partition-launch.mjs';
 import {applyMigration,partitionPaths,planMigration,applyStorageRollback,planStorageRollback,fingerprint,digest} from '../lib/migrate-storages.mjs';
 import {applyProfileState,planProfileState,planProfileStateRollback,rollbackProfileState} from '../lib/profile-state.mjs';
 import {cutoverJournal,interruptedCutover} from '../lib/cutover.mjs';
-import {cutoverNative} from '../lib/cutover-native.mjs';
+import {cutoverNative,cutoverParentPredatesWorker} from '../lib/cutover-native.mjs';
+
+test('cutover refuses a parent PID with a birth newer than the worker',()=>{
+  const worker={creationKey:'639000000000000010'};
+  assert.equal(cutoverParentPredatesWorker({creationKey:'639000000000000011'},worker),false);
+  assert.equal(cutoverParentPredatesWorker({creationKey:'639000000000000009'},worker),true);
+  assert.equal(cutoverParentPredatesWorker({creationKey:'639000000000000010'},worker),true);
+  assert.equal(cutoverParentPredatesWorker(null,worker),false);
+});
 import {serveHub} from '../lib/hub.mjs';
 import {windowsAdapter} from '../lib/windows.mjs';
 

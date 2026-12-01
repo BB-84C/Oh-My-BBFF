@@ -27,7 +27,8 @@ test('legacy adoption opens a handle first, proves a fresh native response, and 
 
 test('hung legacy generation can retain custody only with matching WMI birth',async()=>{
   const paths=await fixture(), wrong=actor('133841952001234600'), live=row(processIdentity);
-  assert.equal((await generationHandles({paths,handles:{open:()=>wrong}}).adopt(live)).state,'gone');assert.equal(wrong.closes(),1);
+  const ambiguous=generationHandles({paths,handles:{open:()=>wrong},prove:async()=>assert.fail('A handshake cannot substitute for a legacy birth')});
+  assert.equal((await ambiguous.adopt(live)).state,'unknown');assert.equal(ambiguous.held(live),null);assert.equal(wrong.closes(),1);
   const good=actor(), g=generationHandles({paths,handles:{open:()=>good}});
   assert.equal((await g.adopt(live)).state,'owned');assert.equal(g.held(live),good);g.close();
 });

@@ -3,9 +3,19 @@ import {isHubProfile} from './hub-paths.js';
 const argv=line=>[...(line??'').matchAll(/"([^"\r\n]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
 const directBin=p=>typeof p==='string'&&/[\\/]@deepseek-ai[\\/]dsh[\\/]lib[\\/]bin\.js$/i.test(p);
 
+// Only flags that cannot load code or redirect Node's entry are transparent.
+export function inertNodeFlags(flags){
+  for(let i=0;i<flags.length;i++){
+    const a=flags[i];
+    if(['--no-warnings','--trace-warnings','--enable-source-maps'].includes(a)||/^--max[-_]old[-_]space[-_]size=\d+$/.test(a))continue;
+    if(/^--max[-_]old[-_]space[-_]size$/.test(a)&&/^\d+$/.test(flags[i+1]??'')){i++;continue;}
+    return false;
+  }
+  return true;
+}
 export function commandInvocation(argv){
   const args=argv.slice();
-  const profile=args[0]==='--profile'?args.splice(0,2)[1]:args.shift();
+  const profile=args[0]==='--profile'?args.splice(0,2)[1]:args[0]?.startsWith('--profile=')?args.shift().slice(10):args.shift();
   if(profile!=='bbff-hub')return null;
   const command=args.shift();
   if(command==='setup'&&(args.length===0||args.length===2&&args[0]==='--profile'&&isHubProfile(args[1])))return command;
@@ -18,14 +28,16 @@ export function servingDsh(row){
   const entry=portable?0:args.findIndex(directBin);
   if(entry<0)return false;
   const cli=args.slice(entry+1);
-  if(entry<=1&&commandInvocation(cli))return false;
+  if((portable||inertNodeFlags(args.slice(1,entry)))&&commandInvocation(cli))return false;
   // Web is the default: `dsh re`, `dsh --profile re`, and no args
   // all serve. Admit only known non-serving forms, not an inferred port.
   let positional;
   for(let i=0;i<cli.length;i++){
     const a=cli[i];
-    if(['--dump-config','--version','--help','-V','-h'].includes(a))return false;
-    if(['--profile','--patch','--from-default-profile'].includes(a)){i++;continue;}
+    if(a==='--')break;
+    if(['--profile','--patch','--from-default-profile','--host','--port','--public-url','--tls-cert','--tls-key'].includes(a)){i++;continue;}
+    if(a==='--trusted-host'||a.startsWith('--trusted-host=')){while(cli[i+1]&&!cli[i+1].startsWith('-'))i++;continue;}
+    if(['--dump-config','--dump-default-config','--dump-config-schema','--version','--help','-V','-h'].includes(a))return false;
     if(!a.startsWith('-')&&positional===undefined)positional=a;
   }
   return positional!=='plugin';

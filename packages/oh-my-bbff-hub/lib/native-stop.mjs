@@ -60,10 +60,16 @@ export async function stopDshHandle({handles,row,filetime,requestGrace,wait=wait
     try{grace=await requestGrace();}catch{/* Malformed/unreadable endpoint: never send another request. */}
     if(grace?.ack===true&&await wait(h,graceMs))return {mode:'graceful'};
     if(!h.active())return {mode:grace?.ack===true?'graceful':'gone'};
-    if(sweep)children=descendants(handles,h,expected);
+    let warning;
+    if(sweep)try{children=descendants(handles,h,expected);}catch{warning='Descendant scan failed; a child process may still be running.';}
     h.terminate();if(!await wait(h,forceMs))throw Error('Verified DSH handle did not exit');
     // Give stdio children time to observe their owner's EOF before fallback.
-    await Promise.allSettled(children.map(async child=>{if(await wait(child,400))return;child.terminate();if(!await wait(child,forceMs))throw Error('Verified DSH descendant did not exit');})).then(results=>{const failed=results.find(r=>r.status==='rejected');if(failed)throw failed.reason;});
-    return {mode:grace?.legacy?'legacy-forced':'forced'};
-  }finally{for(const child of children)child.close();h.close();}
+    const results=await Promise.allSettled(children.map(async child=>{
+      try{if(await wait(child,400))return;child.terminate();if(!await wait(child,forceMs))throw Error('Descendant did not exit');}
+      finally{child.close();}
+    }));
+    children=[];
+    if(results.some(r=>r.status==='rejected'))warning='Could not verify cleanup of all descendants; a child process may still be running.';
+    return {mode:grace?.legacy?'legacy-forced':'forced',...(warning?{warning}:{})};
+  }finally{try{for(const child of children)child.close();}finally{h.close();}}
 }

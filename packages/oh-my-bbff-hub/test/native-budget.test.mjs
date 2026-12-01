@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {createLaunchOps} from '../lib/launch.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {fleetWriterStatus} from '../lib/hub.mjs';
+import {nativeRoute} from '../lib/native-route.mjs';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
@@ -14,7 +15,7 @@ import {join} from 'node:path';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 
 const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
-test('a transient native handshake retry retains prior health for that generation',async t=>{
+test('third transient handshake failure marks health down without revoking the admitted route',async t=>{
   let status=303;const key=randomBytes(32), token=randomBytes(32).toString('base64url');
   const server=createServer((req,res)=>{
     assert.equal(req.url,'/?token='+token);
@@ -28,11 +29,17 @@ test('a transient native handshake retry retains prior health for that generatio
   await mkdir(paths.logs,{recursive:true});
   await writeFile(paths.generation(generation).log,`dsh web: http://127.0.0.1:${port}/?token=${token}\n`);
   await writeFile(join(home,'.credentials.yaml'),JSON.stringify({version:1,records:{'client-connection/browser-session':{kind:'grant',payload:{version:1,secret:key.toString('base64url')}}}}));
-  const ops=createLaunchOps({paths,adapter:{handles:{}}}), row={launch:{generation},backendPort:port};
+  const ops=createLaunchOps({paths,adapter:{handles:{}}}), row={launch:{generation},process:{pid:3,creationKey:'1'},backendPort:port};
+  const route=nativeRoute({candidate:()=>row,active:()=>true,handshake:ops.handshake});
+  await route.verify();const admitted=route.target();assert.ok(admitted);
   const healthy=async()=> (await ops.probe(row,{})).healthy;
-  assert.equal((await ops.handshake(row)).state,'verified');assert.equal(await healthy(),true);
-  status=503;assert.equal((await ops.handshake(row)).state,'retry');assert.equal(await healthy(),true);
+  assert.equal(await healthy(),true);
+  status=503;
+  for(let i=0;i<2;i++){await route.verify({poll:true});assert.equal(await healthy(),true);}
+  await route.verify({poll:true});assert.deepEqual(await ops.probe(row,{}),{rss:null,healthy:false,outageConfirmed:true});
+  assert.deepEqual(route.target(),admitted);
   assert.equal((await ops.probe({...row,launch:{generation:randomUUID()}},{})).healthy,false);
+  status=303;assert.equal((await ops.handshake(row)).state,'verified');assert.equal(await healthy(),true);
   status=401;assert.equal((await ops.handshake(row)).state,'contradiction');assert.equal(await healthy(),false);
   status=503;await ops.handshake(row);assert.equal(await healthy(),false);
 });
@@ -58,6 +65,12 @@ test('native writer scan does not treat command-composition or dump invocations 
   assert.equal(servingDsh(dsh('--profile re web')),true);
   assert.equal(servingDsh(dsh('--profile re --port 55322')),true);
   assert.equal(servingDsh(dsh('--profile re --dump-config')),false);
+  assert.equal(servingDsh(dsh('--host plugin --port 41123')),true);
+  assert.equal(servingDsh(dsh('--tls-cert plugin')),true);
+  assert.equal(servingDsh(dsh('--trusted-host example.invalid plugin')),true);
+  assert.equal(servingDsh(dsh('--port --help')),true);
+  assert.equal(servingDsh(row(`node --no-warnings --max-old-space-size 4096 ${entry} bbff-hub setup`)),false);
+  assert.equal(servingDsh(row(`node --require other.cjs ${entry} bbff-hub setup`)),true);
   assert.equal(servingDsh(dsh('bbff-hub setup')),false);
   assert.equal(servingDsh(dsh('bbff-hub setup --profile web')),false);
   assert.equal(servingDsh(dsh('--profile bbff-hub --patch alternate.yml')),true);

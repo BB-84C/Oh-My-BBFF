@@ -27,16 +27,16 @@ import {tailscalePlan} from './remote/transports.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
-import {commandInvocation} from './native-inventory.mjs';
+import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
-  // Exact supported Node invocation only: no runtime flags, loader/overlay
-  // injection, alternative executable, or substring match on profile names.
+  // Exact executable and entry; only inert Node flags can precede the bin.
   const line=id?.commandLine??'';
   if(!/^\s*(?:"[^"\r\n]*"|[^\s"]+)(?:[ \t]+(?:"[^"\r\n]*"|[^\s"]+))*[ \t]*$/.test(line))return null;
   const argv=[...line.matchAll(/"([^"]*)"|([^\s"]+)/g)].map(m=>m[1]??m[2]);
-  if(!samePath(id.executable,exe)||!(/^(?:node|node\.exe)$/i.test(argv[0]??'')||samePath(argv[0],exe))||!samePath(argv[1],entry))return null;
-  return commandInvocation(argv.slice(2));
+  const at=argv.findIndex((value,i)=>i>0&&samePath(value,entry));
+  if(!samePath(id.executable,exe)||!(/^(?:node|node\.exe)$/i.test(argv[0]??'')||samePath(argv[0],exe))||at<1||!inertNodeFlags(argv.slice(1,at)))return null;
+  return commandInvocation(argv.slice(at+1));
 }
 
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));

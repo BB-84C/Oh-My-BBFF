@@ -79,7 +79,7 @@ export async function openState(paths,port,{ now=Date.now, preparePrivate, facto
   const commit=s=>writeFileAtomic(paths.state, JSON.stringify(validateState(s),null,2)+'\n');
   let current=await withFileLock(paths.state,async()=>{
     const old=await read();
-    if(adoptionStamp!==undefined&&(!isV2(old)||runtimeStamp(old)!==adoptionStamp))throw Error('Hub adoption receipt disagrees with saved generations');
+    if(adoptionStamp!==undefined&&(!isV2(old)||runtimeStamp(old)!==adoptionStamp))throw Object.assign(Error('Hub adoption receipt disagrees with saved generations'),{code:'STALE_ADOPTION_HANDOFF'});
     if(old){if((old.profile??PROFILE)!==paths.profile)throw Error('Hub already manages a different profile');return old;}
     const s=initial();await commit(s);return s;
   });

@@ -103,11 +103,14 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   async function handshake(row){
     if(privateProbe)return {state:'retry'};
     const gen=row.launch.generation;let result={state:'retry'};
+    if(nativeHealth?.gen!==gen)nativeHealth={gen,verified:false,retries:0};
+    const health=nativeHealth;
     try{
       if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
       result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret:await nativeSigningKey(paths.home)});
     }catch{/* incomplete startup/credentials remain unverified */}
-    if(result.state!=='retry')nativeHealth={gen,healthy:result.state==='verified'};
+    if(result.state==='retry')health.retries=Math.min(3,health.retries+1);
+    else{health.verified=result.state==='verified';health.retries=0;}
     return result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
@@ -207,7 +210,9 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const gen=row.launch.generation,origin=`http://127.0.0.1:${row.backendPort}`;
       const sample={rss:Number.isFinite(identity.rss)?identity.rss:null,healthy:false};
       if(privateProbe)return {...sample,healthy:await privateProbe(origin,row,identity)};
-      return {...sample,healthy:nativeHealth?.gen===gen&&nativeHealth.healthy};
+      const verified=nativeHealth?.gen===gen&&nativeHealth.verified;
+      if(verified&&nativeHealth.retries>=3)return {...sample,outageConfirmed:true};
+      return {...sample,healthy:verified};
     },
     async exchangeAt(row,authority,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);

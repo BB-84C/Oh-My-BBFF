@@ -37,6 +37,8 @@ dsh bbff-hub setup
 
 For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. Hub connections briefly disconnect while the Hub reloads, so browsers may need to reconnect. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
 
+When adopting a running process saved by a pre-0.4 Hub, the recorded Windows start time must match the live process, even if its browser handshake would succeed. Some old WMI timestamps can disagree after a daylight-saving change. If the process otherwise looks like the saved instance but the start time disagrees, Hub shows **Blocked** rather than adopting it, routing to it, or stopping it. Verify the original launcher and process identity before recovering. If downgrading to 0.3.x when live identity is uncertain, stop the managed instances safely before replacing Hub.
+
 For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the new bundle and run `dsh bbff-hub setup`. Version 0.2.1 holds the package directory open. This one-time upgrade restarts DSH and leaves your configuration and session data in place.
 
 ## Optional settings

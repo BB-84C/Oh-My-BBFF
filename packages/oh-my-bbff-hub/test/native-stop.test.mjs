@@ -61,6 +61,19 @@ test('missing or malformed graceful endpoint forces immediately, and unreadable 
   }
 });
 
+test('forced root stop succeeds even if descendant scan fails or a child survives',async()=>{
+  for(const scanFails of [true,false]){
+    let live=true, rootSignals=0, childSignals=0, closed=0;
+    const row={process:{pid:11,creationKey:'1',ownerId:'fixture',sessionId:2}};
+    const root={pid:11,filetime:'100',active:()=>live,terminate:()=>{rootSignals++;live=false;},close(){}};
+    const child={pid:12,filetime:'120',active:()=>true,metadata:()=>({...row.process,parentPid:11}),terminate:()=>childSignals++,close:()=>closed++};
+    const handles={open:pid=>pid===11?root:child,scan(){if(scanFails)throw Error('snapshot unavailable');return [{pid:12,parentPid:11}];}};
+    const result=await stopDshHandle({handles,row,requestGrace:async()=>({ack:false}),wait:async p=>!p.active()});
+    assert.equal(rootSignals,1);assert.equal(live,false);assert.equal(result.mode,'forced');assert.match(result.warning,/descendant/i);
+    assert.equal(childSignals,scanFails?0:1);assert.equal(closed,scanFails?0:2);
+  }
+});
+
 test('failed capture terminates only the ChildProcess the Hub spawned',opts,async t=>{
   await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'capture-failure-'))), generation=randomUUID();
   for(const d of [paths.run,paths.cwd,paths.logs])await mkdir(d,{recursive:true});

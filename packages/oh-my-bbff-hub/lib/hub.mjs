@@ -1,5 +1,5 @@
 import {once} from 'node:events';
-import {lstat,readFile,realpath,mkdir,unlink} from 'node:fs/promises';
+import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {hubPaths,resolveDshHome,HUB_PORT,PROFILE,isHubProfile} from './hub-paths.js';
@@ -552,19 +552,38 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     const pendingPartition=await partition.partitionFence({home:actualHome});
     const maintenance=cutoverFrozen(boot);
     if(pendingPartition.phase==='pending'&&!options.authorizeTopology&&!maintenance)throw Error('Partition migration is pending; no DSH process was started');
-    let adoptionPath, adoptionStamp;
     const handoff=join(paths.run,'adopt-only.json');
+    let adoptionStamp;
+    const discardHandoff=async reason=>{
+      adoptionStamp=undefined;
+      let detail='quarantined';
+      try{await rename(handoff,join(paths.run,`adopt-only.rejected-${randomUUID()}.json`));}
+      catch(e){detail=e.code==='ENOENT'?'already absent':'quarantine unavailable';}
+      onError(Error(`Ignored ${reason} Hub adoption handoff (${detail}); resuming normal reconciliation`));
+    };
     if(serviceId)try{
-      const st=await lstat(handoff);if(!st.isFile()||st.isSymbolicLink()||st.size>1024)throw Error('Unsafe Hub adoption receipt');
-      adoptionStamp=JSON.parse(await readFile(handoff,'utf8')).stamp;
-      const saved=await readSettings(actualHome).catch(e=>{throw Error('Hub adoption requires existing state',{cause:e});});
-      if(!isV2(saved)||adoptionStamp!==runtimeStamp(saved)){
-        await unlink(handoff);
-        adoptionStamp=undefined;
-        onError(Error('Discarded stale Hub adoption receipt; resuming normal reconciliation'));
-      }else adoptionPath=handoff;
-    }catch(e){if(e.code!=='ENOENT')throw e;}
-    store=await openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh,adoptionStamp});
+      const st=await lstat(handoff);
+      if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>1024)throw Error('Unsafe Hub adoption receipt');
+      const fd=await openFile(handoff,'r');
+      let stamp;
+      try{
+        const checked=await fd.stat(), buf=Buffer.alloc(1025);
+        if(checked.ino!==st.ino||checked.dev!==st.dev||!checked.isFile()||checked.nlink!==1)throw Error('Hub adoption receipt changed during read');
+        const {bytesRead}=await fd.read(buf,0,buf.length,0);
+        if(bytesRead>1024)throw Error('Oversized Hub adoption receipt');
+        const value=JSON.parse(buf.toString('utf8',0,bytesRead));
+        if(!keys(value,'stamp')||typeof value.stamp!=='string'||!/^[a-f0-9]{64}$/.test(value.stamp))throw Error('Malformed Hub adoption receipt');
+        stamp=value.stamp;
+      }finally{await fd.close();}
+      const saved=await readSettings(actualHome);
+      if(!isV2(saved)||stamp!==runtimeStamp(saved))await discardHandoff('stale');
+      else adoptionStamp=stamp;
+    }catch(e){if(e.code!=='ENOENT'||await lstat(handoff).then(()=>true,()=>false))await discardHandoff('unreadable or malformed');}
+    const open=()=>openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh,adoptionStamp});
+    try{store=await open();}catch(e){
+      if(e.code!=='STALE_ADOPTION_HANDOFF')throw e;
+      await discardHandoff('stale');store=await open();
+    }
     if(!isV2(store.snapshot())&&pendingPartition.phase==='armed'&&!maintenance)throw Error('Partition is committed but Hub v2 state has not been activated');
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
@@ -573,7 +592,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       supervisor={view,logs:async()=>({lines:[],truncated:false}),isActionPending:()=>true,close:async()=>{}};
     }else if(isV2(store.snapshot())){
       if(relay)throw Error('Relay is not supported by the multi-profile Hub');
-      fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,preserveRuntime:!!adoptionPath});
+      fleet=await makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,...options,preserveRuntime:!!adoptionStamp});
       supervisor=fleet.supervisors.get(profile);
     } else {
     const saved=store.snapshot().instances[profile];
@@ -645,7 +664,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
           },recycle,onError});
       }
     }
-    if(adoptionPath)await unlink(adoptionPath);
+    if(adoptionStamp)try{await unlink(handoff);}catch(e){if(e.code!=='ENOENT')await discardHandoff('unconsumable');}
     if(!maintenance){if(fleet)fleet.start();else startLegacy();}
     return {port,paths,supervisor,close,...legacyRoutes,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}

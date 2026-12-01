@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,writeFile,readFile,realpath} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,readFile,realpath,lstat,readdir,symlink} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
@@ -34,12 +34,12 @@ async function specimen(){
 }
 test('saved birth is rejected on PID reuse and native custody does not require a ready listener',async()=>{
   const f=await specimen(),p=f.row.process;
-  f.observe({...p,creationKey:'639000000000000010'});assert.equal((await f.ops.reconcile(f.row)).state,'gone');
+  f.observe({...p,creationKey:'639000000000000010',commandLine:'unrelated'});assert.equal((await f.ops.reconcile(f.row)).state,'gone');
   f.observe(p);assert.equal((await f.ops.reconcile(f.row)).state,'owned');assert.equal((await f.ops.probe(f.row,p)).healthy,false);
 });
 test('offline uninstall never signals a reused PID and can stop the exact actor',async()=>{
   const f=await specimen(),p=f.row.process;
-  f.observe({...p,creationKey:'639000000000000010'});await m.stopOfflineGeneration(f.ops,f.adapter,f.row);assert.deepEqual(f.signals,[]);
+  f.observe({...p,creationKey:'639000000000000010',commandLine:'unrelated'});await m.stopOfflineGeneration(f.ops,f.adapter,f.row);assert.deepEqual(f.signals,[]);
   f.observe(p);await m.stopOfflineGeneration(f.ops,f.adapter,f.row);assert.deepEqual(f.signals,[22]);
 });
 test('bare npm shim argv[0] still requires the exact executable and entry',()=>{
@@ -91,15 +91,26 @@ test('uninstall attests a late launch after drain before removing state',async()
    else{assert.deepEqual(await uninstall(),{installed:false});assert.deepEqual(signals,[44]);await assert.rejects(readFile(paths.state),{code:'ENOENT'});}
  }
 });
-test('an obsolete adopt-only handoff is discarded and Hub boots without rewriting settled state',async()=>{
+for(const kind of ['stale','bad-json','bad-stamp','oversized','directory','symlink'])test(`adoption handoff ${kind} is quarantined and Hub boots normally`,async()=>{
   const home=await realpath((await specimen()).home), paths=hubPaths(home);
-  const socket=createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const port=socket.address().port;
-  await new Promise(resolve=>socket.close(resolve));
-  await openState(paths,port);const before=await readFile(paths.state);
-  const receipt=join(paths.run,'adopt-only.json');await writeFile(receipt,JSON.stringify({stamp:'a'.repeat(64)}));
+  async function port(){const socket=createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const p=socket.address().port;await new Promise(resolve=>socket.close(resolve));return p;}
+  const hubPort=await port(), gatePort=await port(), store=await openState(paths,hubPort);
+  await store.update(r=>{r.publicPort=gatePort;});const before=await readFile(paths.state);
+  const receipt=join(paths.run,'adopt-only.json'), sentinel=join(home,'untouched.txt');
+  if(kind==='directory'){await mkdir(receipt);await writeFile(join(receipt,'untouched.txt'),'do not traverse');}
+  else if(kind==='symlink'){await writeFile(sentinel,'do not follow');await symlink(sentinel,receipt,'file');}
+  else await writeFile(receipt,kind==='stale'?JSON.stringify({stamp:'a'.repeat(64)}):kind==='oversized'?' '.repeat(1025):kind==='bad-stamp'?JSON.stringify({stamp:'not-a-digest'}):'{');
   const id={pid:process.pid,creationKey:'639000000100000000',ownerId:'owner',sessionId:1,executable:process.execPath,commandLine:'fixture'}, errors=[];
-  const hub=await serveHub({home,port,serviceId:'e'.repeat(32),adapter:{supported:true,inspect:async()=>id},onError:e=>errors.push(e.message)});
-  try{await assert.rejects(readFile(receipt),{code:'ENOENT'});assert.deepEqual(await readFile(paths.state),before);assert.match(errors[0],/discarded stale/i);}finally{await hub.close();}
+  for(let boot=0;boot<2;boot++){
+    const hub=await serveHub({home,port:hubPort,serviceId:'e'.repeat(32),adapter:{supported:true,inspect:async()=>id},onError:e=>errors.push(e.message)});
+    try{const gate=await fetch(`http://127.0.0.1:${gatePort}/`,{redirect:'manual',signal:AbortSignal.timeout(3000)});await gate.body?.cancel();assert.ok([200,303,401].includes(gate.status));}finally{await hub.close();}
+  }
+  await assert.rejects(lstat(receipt),{code:'ENOENT'});assert.deepEqual(await readFile(paths.state),before);
+  const names=(await readdir(paths.run)).filter(x=>x.startsWith('adopt-only.rejected-'));assert.equal(names.length,1);
+  const rejected=join(paths.run,names[0]);
+  if(kind==='directory')assert.equal(await readFile(join(rejected,'untouched.txt'),'utf8'),'do not traverse');
+  if(kind==='symlink'){assert.ok((await lstat(rejected)).isSymbolicLink());assert.equal(await readFile(sentinel,'utf8'),'do not follow');}
+  assert.equal(errors.length,1);assert.match(errors[0],/adoption handoff/i);
 });
 test('interrupt before Start names the unstarted DSH truthfully',()=>{
  const text=cli.setupOutput({profile:'web',startNotSent:true,url:'test'});

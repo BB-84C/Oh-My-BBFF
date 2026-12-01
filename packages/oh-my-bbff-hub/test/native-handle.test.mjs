@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 const exec=promisify(execFile);
 async function wmiBirth(pid){
   assert.ok(Number.isInteger(pid)&&pid>0);
-  const {stdout}=await exec('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; @{creationKey=$p.CreationDate.ToUniversalTime().Ticks.ToString();parentPid=$p.ParentProcessId}|ConvertTo-Json -Compress`],{windowsHide:true,timeout:8000});
+  const {stdout}=await exec('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$ErrorActionPreference='Stop'; $p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid; if($owner.ReturnValue -ne 0){throw 'Could not read fixture owner'}; @{creationKey=$p.CreationDate.ToUniversalTime().Ticks.ToString();parentPid=$p.ParentProcessId;executable=$p.ExecutablePath;commandLine=$p.CommandLine;ownerId=$owner.Sid;sessionId=$p.SessionId}|ConvertTo-Json -Compress`],{windowsHide:true,timeout:8000});
   return JSON.parse(stdout);
 }
 const native=await import('../lib/native-handle.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/native-handle.mjs',import.meta.url).href)return {};throw e;});
@@ -64,7 +64,8 @@ test('owned handles observe detached exit, distinguish a wrong birth, and close 
   const sample=await Promise.all([first,second,self].map(h=>wmiBirth(h.pid)));
   for(const [i,h] of [first,second,self].entries()){
     assert.equal(legacyTicks(h.filetime),sample[i]?.creationKey,'exact rollback-compatible creation string');
-    assert.equal(h.metadata().parentPid,sample[i]?.parentPid,'native metadata must carry the real process parent');
+    const id=h.metadata();
+    for(const field of ['parentPid','executable','commandLine','ownerId','sessionId'])assert.equal(id[field],sample[i]?.[field],`rollback-compatible native ${field}`);
   }
   assert.ok(first.rss()>0);
   const deadline=setTimeout(()=>{},15_000);t.after(()=>clearTimeout(deadline));

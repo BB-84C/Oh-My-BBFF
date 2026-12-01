@@ -12,7 +12,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const conflict=message=>{status='CONFLICT';lastError=message;};
   let blocked=null;
   const block=message=>{blocked={generation:row().launch?.generation??null,at:now()};status='BLOCKED';lastError=message;};
-  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation,lastStop};}
+  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??lastStop?.warning??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation,lastStop};}
   async function fail(msg){
     await retire(row());
     await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
@@ -75,7 +75,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     if(memoryLimit&&rss!==null){if(rss>memoryLimit){if(++over>=3)memoryAlert=true;}else if(rss<memoryLimit*0.9){over=0;memoryAlert=false;}}
     if(sample.healthy){failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});}
     else{healthySince=null;failures++;const booting=(status==='STARTING'||status==='STOPPED')&&now()-firstProbe<startupMs;
-      status=booting?'STARTING':failures>=3||status==='UNHEALTHY'?'UNHEALTHY':status;
+      status=booting?'STARTING':sample.outageConfirmed||failures>=3||status==='UNHEALTHY'?'UNHEALTHY':status;
       if(status==='UNHEALTHY')lastError='DSH is alive but the native web probe is not responding';}
   }
   let probeWork=null, actionWork=null;
