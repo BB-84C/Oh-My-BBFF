@@ -25,7 +25,8 @@ export async function openInstanceDoor({paths,controlPort,handles=makeHandleAdap
   function closeHandle(slot){const h=slot.handle;slot.handle=null;try{h?.close();}catch(e){onFailure(e);}}
   function findHandle(slot){
     if(slot.handle||!slot.rec?.generation)return;
-    try{slot.handle=handles.open(slot.rec.pid,{filetime:slot.rec.filetime});}catch(e){onFailure(e);}
+    try{slot.handle=handles.open(slot.rec.pid,{filetime:slot.rec.filetime});}
+    catch(e){const now=performance.now();if(now-(slot.openErrorAt??-Infinity)>=60_000){slot.openErrorAt=now;onFailure(e);}}
   }
   function endpoint(slot,req){
     const r=slot.rec;if(!r)return null;

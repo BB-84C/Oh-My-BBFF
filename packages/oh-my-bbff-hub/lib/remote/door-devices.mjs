@@ -21,8 +21,9 @@ export function parseDoorLedger(raw){
 }
 
 export async function openDoorDevices(paths,{now,wallNow=Date.now,unknownLimit=10_000}={}){
-  const cookies=deviceCookies(paths.home), events=new EventEmitter().setMaxListeners(0), revoked=new Set(), seen=new Map();
-  const snapshot=privateSnapshot(paths.deviceState,{parse:parseDoorLedger,now,accept(ledger){
+  const cookies=deviceCookies(paths.home), events=new EventEmitter().setMaxListeners(0), revoked=new Set(), seen=new Map(), monotonic=now??(()=>performance.now());
+  let lastMiss=-Infinity, missFlight;
+  const snapshot=privateSnapshot(paths.deviceState,{parse:parseDoorLedger,now:monotonic,accept(ledger){
     for(const d of ledger.devices.values())if(d.revokedAt!==null&&!revoked.has(d.id)){
       revoked.add(d.id);seen.delete(d.id);events.emit('revoke',d.id);
     }
@@ -30,10 +31,17 @@ export async function openDoorDevices(paths,{now,wallNow=Date.now,unknownLimit=1
   }});
   await snapshot.refresh();
   return {...cookies,start:snapshot.start,refresh:snapshot.refresh,close:snapshot.close,
-    authenticate(header){
-      const raw=cookies.cookieValue(header), v=snapshot.current();
-      if(!raw||!v||snapshot.unknownFor()>=unknownLimit)return null;
-      const session=v.sessions.get(createHash('sha256').update(raw).digest('hex')), d=v.devices.get(session?.id), t=wallNow();
+    async authenticate(header){
+      const raw=cookies.cookieValue(header);if(!raw)return null;
+      const hash=createHash('sha256').update(raw).digest('hex');
+      const lookup=()=>snapshot.unknownFor()<unknownLimit?snapshot.current()?.sessions.get(hash):null;
+      let session=lookup();
+      if(!session){
+        if(!missFlight&&monotonic()-lastMiss>=500){lastMiss=monotonic();missFlight=snapshot.refresh({force:true}).finally(()=>missFlight=null);}
+        if(missFlight)await missFlight;
+        session=lookup();
+      }
+      const d=snapshot.current()?.devices.get(session?.id), t=wallNow();
       if(!d||revoked.has(d.id)||d.revokedAt!==null||!currentDeviceSession(session,t))return null;
       if(t-Math.max(d.lastSeenAt,seen.get(d.id)??0)>=300_000)seen.set(d.id,t);
       return d;

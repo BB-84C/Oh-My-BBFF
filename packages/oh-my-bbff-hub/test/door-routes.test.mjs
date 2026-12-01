@@ -23,9 +23,14 @@ test('door publisher is revision-stable across Hub restart and proof unavailabil
   assert.deepEqual(row.authorities,['example.invalid:8443']);assert.equal(one.routes.find(r=>r.profile==='web').backendPort,null);
   const bytes=await readFile(doorRoutesPath(f.paths));f.state.revision=92;assert.equal((await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale})).revision,one.revision);
   assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes);
-  await writeFile(actorReceipt(f.base,f.generation),'{');await assert.rejects(publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale}));
+  await writeFile(actorReceipt(f.base,f.generation),'{');
+  assert.equal((await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale})).revision,one.revision);
   assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes,'unverifiable receipt must not withdraw an admitted route');
-  Object.assign(f.state.instances.base,{launch:null,process:null});const two=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.equal(two.revision,one.revision+1);assert.equal(two.routes.find(r=>r.profile==='base').filetime,null);
+  f.state.instances.web.publish={enabled:true,httpsPort:2083};
+  const updated=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});
+  assert.equal(updated.revision,one.revision+1);assert.deepEqual(updated.routes.find(r=>r.profile==='base'),row);
+  assert.deepEqual(updated.routes.find(r=>r.profile==='web').authorities,['example.invalid:2083']);
+  Object.assign(f.state.instances.base,{launch:null,process:null});const two=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.equal(two.revision,updated.revision+1);assert.equal(two.routes.find(r=>r.profile==='base').filetime,null);
 });
 test('door keeps its last good snapshot on schema, revision, location or parse errors',async t=>{
   const f=await fixture(), good=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.ok(good);

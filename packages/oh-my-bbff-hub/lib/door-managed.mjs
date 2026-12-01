@@ -1,7 +1,9 @@
 import {randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:net';
-import {unlink} from 'node:fs/promises';
+import {lstat,unlink} from 'node:fs/promises';
+import {privateSnapshot} from './private-snapshot.mjs';
+import {parseDoorLedger} from './remote/door-devices.mjs';
 import {hubPaths,BACKEND_RESERVED_PORTS} from './hub-paths.js';
 import {windowsPowerShell} from './windows-powershell.mjs';
 import {writeFileAtomic} from './atomic.mjs';
@@ -31,7 +33,12 @@ async function freeControl(excluded){
 export function doorManagement(home,adapter,{service=nativeDoorService,stage=stageDoorFiles,verify=verifyDoorFiles,publish=publishDoorRoutes}={}){
   const paths=hubPaths(home), file=doorRegistrationPath(paths);
   async function configure(saved,state){
-    const current=await readDoorRegistration(paths), staged=await stage(paths), old=current&&service(paths,current);
+    const current=await readDoorRegistration(paths);
+    // A brand-new home can have no ledger yet. Existing homes must prove that
+    // the actual reader will accept their committed grants before any drain.
+    const fresh=!state&&!current&&await lstat(paths.deviceState).then(()=>false,e=>e.code==='ENOENT');
+    if(!fresh&&!await privateSnapshot(paths.deviceState,{parse:parseDoorLedger}).refresh())throw Error('Invalid or unreadable device ledger; door activation refused. The existing Hub was not stopped.');
+    const staged=await stage(paths), old=current&&service(paths,current);
     const excludes=[saved.config.hubPort,...(Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort])),state?.worker?.backendPort];
     const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,token:randomBytes(32).toString('base64url')};
     const persist=r=>writeFileAtomic(file,JSON.stringify(r)+'\n');

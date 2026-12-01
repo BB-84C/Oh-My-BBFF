@@ -39,6 +39,8 @@ For a local release, use `file:<absolute-tarball-path>` instead of the package n
 
 When adopting a running process saved by a pre-0.4 Hub, the recorded Windows start time must match the live process, even if its browser handshake would succeed. Some old WMI timestamps can disagree after a daylight-saving change. If the process otherwise looks like the saved instance but the start time disagrees, Hub shows **Blocked** rather than adopting it, routing to it, or stopping it. Verify the original launcher and process identity before recovering. If downgrading to 0.3.x when live identity is uncertain, stop the managed instances safely before replacing Hub.
 
+The door reserves all configured instance ports even when a profile is stopped, including the stock escape slot on `3080`. For a manually launched fallback, choose an unused port, for example `dsh web --port <other>`. Do not launch another process against storage already used by a managed profile.
+
 To roll back from 0.5 to a 0.4.x bundle, first run `dsh bbff-hub setup --rollback-door` **while 0.5 is still installed**. It drains and unregisters the independently verified door, leaving managed DSH processes running. Only after it confirms that the door task is absent and the public ports are free, add the pinned 0.4.x bundle and run `dsh bbff-hub setup`. Instance traffic is briefly interrupted on this rollback. Do not rebind a legacy Hub over an installed door.
 
 For Hub 0.2.1 on Windows, first run `dsh bbff-hub uninstall`, then install the new bundle and run `dsh bbff-hub setup`. Version 0.2.1 holds the package directory open. This one-time upgrade restarts DSH and leaves your configuration and session data in place.

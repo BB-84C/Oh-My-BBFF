@@ -7,7 +7,7 @@ export function doorLink(paths,{registration,tailscale,devices,onError=()=>{}}){
   function sync(state){
     const work=queue.then(async()=>{
       const key=JSON.stringify([state.homeId,state.revision]);
-      if(publishedState!==key){try{await publishDoorRoutes(paths,state,{tailscale});publishedState=key;}catch(e){onError(e);}}
+      if(publishedState!==key){try{const result=await publishDoorRoutes(paths,state,{tailscale});publishedState=result.pendingBirth?null:key;}catch(e){onError(e);}}
       try{
         const s=await readDoorStatus(paths);
         if(s?.digest===registration.digest&&s.port===registration.port&&Math.abs(Date.now()-s.at)<15_000){

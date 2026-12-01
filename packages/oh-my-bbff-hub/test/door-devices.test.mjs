@@ -28,6 +28,15 @@ test('door keeps the last device facts while the ledger is missing and tears dow
   await f.writer.revoke(f.a.device.id);assert.deepEqual(events,[],'read-only door is not the ledger writer');await door.refresh?.();
   assert.deepEqual(events,[f.a.device.id]);assert.equal(await door.authenticate(f.cookie(f.a)),null);assert.ok(await door.authenticate(f.cookie(f.b)));
 });
+test('a just-issued grant authenticates before the background watcher, with bounded refresh work',async t=>{
+  const f=await fixture();let clock=0;const door=await openDoorDevices(f.paths,{now:()=>clock});t.after(()=>door.close());
+  const first=await f.writer.pair((await f.writer.issue({name:'New device',access:'web'})).code);
+  assert.equal((await door.authenticate(f.cookie(first)))?.id,first.device.id);
+  const second=await f.writer.pair((await f.writer.issue({name:'Second new device',access:'web'})).code);
+  assert.equal(await door.authenticate(f.cookie(second)),null,'miss reload is globally rate limited');
+  clock=500;assert.equal((await door.authenticate(f.cookie(second)))?.id,second.device.id);
+});
+
 test('empty ledger, invalid rows and session pruning are not socket revocations',async t=>{
   const f=await fixture(), original=JSON.parse(await readFile(f.paths.deviceState,'utf8'));
   const door=await openDoorDevices(f.paths);t.after(()=>door.close?.());const events=[];door.onRevoke(id=>events.push(id));
