@@ -4,12 +4,15 @@ import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
+import {request} from 'node:http';
+import {setTimeout as delay} from 'node:timers/promises';
+import {applyHubCutover} from '../lib/managed.mjs';
 import {mkdir,mkdtemp,readFile,writeFile,realpath,rename} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 import {partitionFence} from '../lib/partition-launch.mjs';
-import {applyMigration,partitionPaths,planMigration,applyStorageRollback,planStorageRollback,fingerprint} from '../lib/migrate-storages.mjs';
+import {applyMigration,partitionPaths,planMigration,applyStorageRollback,planStorageRollback,fingerprint,digest} from '../lib/migrate-storages.mjs';
 import {applyProfileState,planProfileState,planProfileStateRollback,rollbackProfileState} from '../lib/profile-state.mjs';
 import {cutoverJournal,interruptedCutover} from '../lib/cutover.mjs';
 import {cutoverNative} from '../lib/cutover-native.mjs';
@@ -120,4 +123,46 @@ for(const cut of ['before-final-rename','after-final-rename'])test(`native merge
   const data=await load(join(paths.legacy,'schedule.json'));assert.equal(data.tables.tasks.resident.lastDelivery.messageId,'receipt-only-after-split');
   await assertLegacyHub(f,{...serviceOptions,cutoverBoot:await j.read()});
   assert.equal((await j.read()).phase,'rolled-back','only a fresh boot promotes the verified target');
+});
+
+test('after applied cutover: published routes stay verified during a blocked native fleet census',gated,async()=>{
+  const f=await sample(), {home,port}=f, basePort=await ephemeral(), escapePort=await ephemeral(), hostname='fixture.invalid';
+  const memory={tarball:join(home,'memory.tgz'),sha256:digest('fixture-memory'),patchSha256:{}};
+  await writeFile(memory.tarball,'fixture-memory');
+  for(const [profile,role] of [['base','interactive'],['bbff-dreaming','dreaming']]){
+    const dir=join(home,'profiles',profile), dep=join(dir,'node_modules','oh-my-bbff-memory');
+    await mkdir(dep,{recursive:true});const patch=`- insert:\n    - id: bbff-memory\n      name: oh-my-bbff-memory/${role}\n`;await writeFile(join(dep,`${role}.patch.yml`),patch);
+    memory.patchSha256[role]=digest(patch);
+    const m=await load(join(dir,'package.json'));m.dependencies={'oh-my-bbff-memory':'file:'+memory.tarball};m.dsh.profile.bundles.push('oh-my-bbff-memory');await json(join(dir,'package.json'),m);
+  }
+  const activation=await planMigration({...f.cfg,memory}), adapter={supported:true,listener:async()=>null};
+  let block=false;const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  adapter.inventory=async()=>{if(block){entered.resolve();await release.promise;}return {sessionId:1,ownerId:'fixture',processes:[],parents:[]};};
+  const native={entry:f.nativeFile}, custody=(await planProfileState(f.custody)).id;
+  assert.equal(custody,f.profileStateId);
+  await applyHubCutover({home,hubPort:port,escapePort,activation:{id:activation.id,ownership:f.own,memory},profileState:{id:custody},native,
+    instancePolicy:{base:{publicPort:basePort,publish:true,httpsPort:8443,autoStart:false}},remote:{hubHttpsPort:443,enabled:true},inspectComposition:({profile:p})=>{
+      const id=p.role==='dreaming'?'worker':'interactive';
+      return `- id: storage-json\n  config:\n    root: !!js ctx.get('profileContext').dir + '/storages'\n- id: schedule\n  name: '@deepseek-ai/dsh-schedule'\n  disabled: ${!p.armSchedules}\n- id: bbff-memory-${id}\n  name: oh-my-bbff-memory/${p.role}\n${p.role==='dreaming'?`  config:\n    commissioningId: ${p.commissioningId}\n    commissioningResume: ${p.commissioningResume}\n- id: session-controller\n  disabled: true\n`:''}- id: bbff-memory-${id}-persistence\n  name: oh-my-bbff-memory/profile-persistence\n  config:\n    role: ${p.role}\n- id: oh-my-bbff-memory\n  disabled: true\n- id: session-persistence-jsonl\n  disabled: true\n`;
+    }},adapter);
+  assert.equal((await partitionFence({home})).phase,'armed');
+  assert.equal((await load(join(home,'hub','state.json'))).topology.activationId,activation.id);
+  let raw={TCP:{443:{HTTPS:true},8443:{HTTPS:true}},Web:{[hostname+':443']:{Handlers:{'/':{Proxy:`http://127.0.0.1:${port}`}}},[hostname+':8443']:{Handlers:{'/':{Proxy:`http://127.0.0.1:${basePort}`}}}}};
+  const readAgain=Promise.withResolvers(), firstRead=Promise.withResolvers();let reads=0;
+  const now=Date.now;let shift=0;Date.now=()=>now()+shift;
+  let hub;
+  const get=(path,accept='text/html',Host=hostname+':8443')=>new Promise((yes,no)=>request({hostname:'127.0.0.1',port:basePort,path,headers:{Host,Accept:accept}},res=>{res.resume();res.on('end',()=>yes({status:res.statusCode,location:res.headers.location}));}).on('error',no).end());
+  try{
+    block=true;
+    hub=await serveHub({home,port,adapter,entry:f.nativeFile,dreamingControl:{},tailscale:{hostname,hubHttpsPort:8443},tailscaleRunner:async()=>{
+      if(++reads===1)firstRead.resolve();else readAgain.resolve();return JSON.stringify(raw);
+    }});
+    await Promise.all([firstRead.promise,entered.promise]);
+    assert.equal((await get('/')).status,303,'verified route before fleet census stalls');
+    shift=11_000;
+    await Promise.race([readAgain.promise,delay(7000,undefined,{ref:false})]);
+    assert.deepEqual(await get('/'),{status:303,location:`https://${hostname}/_bbff/pair?returnProfile=base`},'fresh Serve read must run independently of pending process census');
+    assert.equal((await get('/api/schedule/list','application/json')).status,401);
+    assert.equal((await get('/','text/html','foreign.invalid:8443')).status,403);
+  }finally{release.resolve();await hub?.close();Date.now=now;}
 });

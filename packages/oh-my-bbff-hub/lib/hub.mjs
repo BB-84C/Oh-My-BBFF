@@ -375,7 +375,6 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
   }
   const refresh=async()=>{
-    void expose?.status();
     for(const key of supervisors.keys()){
       if(closed)return;
       await tick(key);
@@ -393,7 +392,12 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }catch{unmanaged=true;}
   };
   let refreshing;
-  const kick=()=>{refreshing??=refresh().catch(onError).finally(()=>{refreshing=null;});};
+  const kick=()=>{
+    // A long sequential WMI census must not starve read-only Serve routing
+    // verification. status() already coalesces its own native reads.
+    if(!closed)void expose?.status();
+    refreshing??=refresh().catch(onError).finally(()=>{refreshing=null;});
+  };
   try{
     for(const k of Object.keys(snapshot().instances))await attach(k);
     await attachWorker();
