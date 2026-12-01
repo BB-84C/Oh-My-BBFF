@@ -102,6 +102,20 @@ test('writer diagnosis uses held births even without a ready route; stale invent
   assert.equal(fleetWriterStatus(null,rows,()=>true),null);
   assert.equal(fleetWriterStatus({...sample,processes:[{...actor,creationKey:'639000000000000010'}]},rows,()=>true),true);
 });
+test('advisory census does not relabel a retired held birth as a competing writer',async()=>{
+  const {fleetAdvisoryScan}=await import('../lib/hub.mjs');
+  const actor={pid:54120,ownerId:'owner',sessionId:2,creationKey:'639000000000000000',commandLine:'dsh --profile bbff-dreaming',executable:'node.exe'};
+  const managed=['bbff-dreaming',{process:actor}];let current=[managed], now=1000, processes=[actor], count=0;
+  const scan=fleetAdvisoryScan({ownedRows:()=>current,hasHandle:()=>current.length>0,inventory:async()=>{
+    count++;const sampled=processes;await Promise.resolve();current=[];return {ownerId:'owner',sessionId:2,processes:sampled};
+  }},{now:()=>now});
+  assert.deepEqual(await scan.read(),{rows:[],pids:[]});
+  // The trusted handle was retired during the first census, and still no
+  // stale warning while multiple reads share the capture's classification.
+  assert.deepEqual(await scan.read(),{rows:[],pids:[]});assert.equal(count,1);
+  now+=300001;const reused={...actor,creationKey:'639000000000000010'};processes=[reused];
+  assert.deepEqual(await scan.read(),{rows:[reused],pids:[]});assert.equal(count,2);
+});
 test('preflight distinguishes a manually requested launch from an automatic retry',async()=>{
   const labels=[];
   const ops=createLaunchOps({paths:{home:scratch},adapter:{supported:true,handles:{},inventory:async reason=>{labels.push(reason);throw Error('scan witness');}}});

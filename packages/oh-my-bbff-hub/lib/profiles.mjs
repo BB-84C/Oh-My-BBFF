@@ -253,13 +253,13 @@ const blankDelta=()=>({add:[],remove:[],replace:[]});
 const deltaFor=meta=>meta?.delta??blankDelta();
 const revision=p=>hash(signature(p.bundles));
 // Store hashes, not package sources or local archive paths, in Hub lineage.
-const bundleFacts=rows=>Object.fromEntries(rows.map(r=>[r.id,hash([r.version,r.enabled,specFor(r)])]));
+const bundleFacts=rows=>Object.fromEntries(rows.filter(r=>!officialBundle(r.id)).map(r=>[r.id,hash([r.version,r.enabled,specFor(r)])]));
 function driftFor(p,meta){
   const expected=meta.compositionFacts;
   if(!expected||typeof expected!=='object'||Array.isArray(expected)||Object.entries(expected).some(([id,digest])=>!isBundle(id)||!/^[a-f0-9]{64}$/.test(digest)))
     return {state:'untracked',added:[],removed:[],changed:[]};
   const actual=bundleFacts(p.bundles), added=Object.keys(actual).filter(id=>!Object.hasOwn(expected,id)).sort(),
-    removed=Object.keys(expected).filter(id=>!Object.hasOwn(actual,id)).sort(),
+    removed=Object.keys(expected).filter(id=>!officialBundle(id)&&!Object.hasOwn(actual,id)).sort(),
     changed=Object.keys(actual).filter(id=>Object.hasOwn(expected,id)&&actual[id]!==expected[id]).sort();
   return {state:added.length||removed.length||changed.length?'changed':'clean',added,removed,changed};
 }
@@ -339,6 +339,12 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   }
   return {
     clearActivation,
+    async seedBaselines(){
+      const before=snapshot(), missing=(s,k)=>Object.hasOwn(s.instances??{},k)&&k!==s.escapeProfile&&!s.profiles[k]?.compositionFacts&&!s.profiles[k]?.unverified&&!s.profiles[k]?.awaitingIsolation;
+      if(!Object.keys(before.instances??{}).some(k=>missing(before,k)))return;
+      const discovered=(await inventory()).profiles.filter(p=>p.isWeb&&missing(before,p.name)&&p.bundles.every(b=>b.version&&b.enabled));
+      if(discovered.length)await store.mutate(s=>{for(const p of discovered)if(missing(s,p.name))s.profiles[p.name]={...s.profiles[p.name],compositionFacts:bundleFacts(p.bundles)};});
+    },
     async list(){
       const list=registry(await inventory()), worker=workerStatus();
       if(worker)list.profiles.push({profile:DREAMING_PROFILE,role:'dreaming',status:worker.status,desired:worker.desired,busy:busy(DREAMING_PROFILE),lastError:worker.lastError});
@@ -368,13 +374,14 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
         await attach(profile);refresh();
       });
     },
-    async prepareBundle(key,{action,spec,bundleId,expectedRevision}){
+    async prepareBundle(key,{action,spec,bundleId,expectedRevision,liveOnly=false}){
       if(action==='add'&&!validatedSpec(spec)||action==='remove'&&(!isBundle(bundleId)||officialBundle(bundleId)))throw error('INVALID_SPEC',400);
       if(!['add','remove'].includes(action))throw error('BAD_REQUEST',400);
       const worker=key===DREAMING_PROFILE;
       const inventoryForEdit=()=>worker?Promise.resolve({profiles:[]}):inventory();
       const first=await inventoryForEdit();check(first,key,expectedRevision,await selected(first,key));
       const generation=action==='add'&&!worker&&!stopped(key)&&editLive?liveGeneration(key):null;
+      if(liveOnly&&!generation)throw error('NATIVE_PROFILE_CHANGED');
       if(!generation)await proveStopped(key);
       const readback=async(inv,p,live)=>{
         const changed=live?existing(await inventory(),key):await composition(key), current=byId(changed.bundles), b=base(inv), old=byId(p.bundles);

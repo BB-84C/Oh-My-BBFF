@@ -44,6 +44,17 @@ test('view-time drift compares the recorded effective composition, not today’s
   const edited=row('re',[re.bundles[0],bundle('@local/rea-mcp','1.0.9'),bundle('new-external')]);
   assert.deepEqual(await inspect(edited),{state:'changed',added:['new-external'],removed:['@local/bgs-modding-superpowers-dsh'],changed:['@local/rea-mcp']});
 });
+test('existing work profiles seed once and official DSH upgrade is not local drift',async()=>{
+  const s={defaultWorkProfile:'base',profiles:{},instances:{base:{},web:{}},escapeProfile:'web'};
+  const items=[bundle('@deepseek-ai/dsh-base','0.2.2'),bundle('my-bundle','1.0.0')];let writes=0;
+  const m=profiles.profileManager({store:{snapshot:()=>s,mutate:async fn=>{writes++;fn(s);}},
+    run:async argv=>{assert.deepEqual(argv,['profiles','list']);return JSON.stringify({names:['base','web'],profiles:[row('base',items),row('web',[])]});},stopped:()=>true});
+  assert.equal((await m.inspect('base')).drift.state,'untracked');assert.equal(writes,0);
+  await m.seedBaselines();assert.equal(writes,1);assert.equal(s.profiles.web,undefined);
+  items[0]=bundle('@deepseek-ai/dsh-base','0.2.3');assert.equal((await m.inspect('base')).drift.state,'clean');
+  items[1]=bundle('my-bundle','1.0.1');await m.seedBaselines();assert.equal(writes,1);
+  assert.deepEqual((await m.inspect('base')).drift.changed,['my-bundle']);
+});
 test('a staged derivative has a current baseline and retains personal bundles after a real base change',async()=>{
   const meta={re:profiles.recordProfileLineage(base,re),aip:profiles.recordProfileLineage(base,aip)};
   assert.deepEqual(meta.re.delta,{add:['@local/rea-mcp','@local/bgs-modding-superpowers-dsh'],remove:[],replace:[]});

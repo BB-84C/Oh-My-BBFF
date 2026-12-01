@@ -32,6 +32,8 @@ import {nativeRoute} from './native-route.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
 import {nativePluginManager,installLiveBundle,verifyLiveBundle} from './live-plugin-manager.mjs';
 import {targetResolver,upgradeImpact} from './upgrade-impact.mjs';
+import {ADMIN_GRANT_FILE,authenticateAdminGrant,createHubMcp} from './mcp/index.mjs';
+import {hubActor,makeMcpOperations} from './mcp-operations.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
@@ -65,10 +67,25 @@ function fleetWriters(sample,rows,hasHandle){
 }
 const writersDetected=writers=>writers?!!(writers.rows.length||writers.pids.length):null;
 export const fleetWriterStatus=(sample,rows,hasHandle)=>writersDetected(fleetWriters(sample,rows,hasHandle));
+export function fleetAdvisoryScan({ownedRows,hasHandle,inventory},options){
+  const capture=()=>ownedRows().filter(([key,r])=>hasHandle(key,r)).map(([key,r])=>[key,{process:{...r.process}}]);
+  return advisoryScan(async()=>{
+    // A completed sample keeps its ownership classification when Stop
+    // subsequently retires one of the exact births held during the capture.
+    const before=capture(), sample=await inventory(), after=capture();
+    if(!sample)return null;
+    const observed=new Map(sample.processes.map(p=>[p.pid,p]));
+    const held=[...before,...after].filter(([,r])=>!observed.has(r.process.pid)||sameIdentity(r.process,observed.get(r.process.pid)));
+    return fleetWriters(sample,held,()=>true);
+  },options);
+}
 async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
-  const scans=advisoryScan(()=>adapter.inventory('advisory')), routes=new Map();
+  const routes=new Map();
   const supervisors=new Map(), opsByName=new Map(), gates=new Map(), receipts=new Map(), pending=new Map();
   const snapshot=store.snapshot, row=key=>key===DREAMING_PROFILE?snapshot().worker:snapshot().instances[key];
+  const scans=fleetAdvisoryScan({ownedRows:()=>managedRows(snapshot()),inventory:()=>adapter.inventory('advisory'),hasHandle:(key,r)=>{
+    try{return opsByName.get(key)?.handle(r)?.active()===true;}catch{return false;}
+  }});
   const hasGate=key=>options.door?options.door.has(row(key)?.publicPort):gates.has(key);
   const recovery=key=>snapshot().escapeProfile===key&&snapshot().profiles[key]?.bootstrapRecovery===true;
   const keptWeb=key=>key===PROFILE&&snapshot().profile===key&&snapshot().topology.phase==='fresh'&&snapshot().profiles[key]?.bootstrapKeptWeb===true;
@@ -301,13 +318,13 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     if(closed||pending.has(resource))throw failure('ACTION_PENDING');
     for(const [id,r] of receipts)if(r.state!=='pending'&&Date.now()-r.finished>600_000)receipts.delete(id);
     if(receipts.size>=256)throw failure('ACTION_PENDING');
-    const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:viewer.local?'local':viewer.deviceId};
+    const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:hubActor(viewer)};
     pending.set(resource,className);receipts.set(operationId,value);
     value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();pending.delete(resource);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
-    const r=receipts.get(id), who=viewer.local?'local':viewer.deviceId;
+    const r=receipts.get(id), who=hubActor(viewer);
     if(!r||r.viewer!==who)return [404,{code:'NOT_FOUND'}];
     const {operationId,kind,target,state,error,bundleResult:b}=r;
     return [200,{operationId,kind,target,state,error,...(b?{bundle:{application:b.application,name:b.bundle,version:b.version}}:{})}];
@@ -462,7 +479,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
           if(privateWorker&&pending.has('dreaming'))throw failure('ACTION_PENDING');
           if((input?.action==='add'?!keys(input,'action','spec','expectedRevision','planId')||typeof input.planId!=='string':input?.action==='remove'?!keys(input,'action','bundleId','expectedRevision'):true)||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
           const next=input.action==='add'?{...input,spec:await impact.consume(key,input,viewer.session)}:input;
-          const edit=await profiles.prepareBundle(key,next);
+          const edit=await profiles.prepareBundle(key,{...next,liveOnly:!!viewer.managementGrant});
           return queue('bundles',key,viewer,edit);
         }
         if(command==='base-sync'){
@@ -563,9 +580,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     }
     await options.door?.sync(snapshot());
     await workerSupervisor?.tick();await routes.get(DREAMING_PROFILE)?.verify();
-    unmanaged=fleetWriters(await scans.read(),managedRows(snapshot()),(key,r)=>{
-      try{return opsByName.get(key)?.handle(r)?.active()===true;}catch{return false;}
-    });
+    unmanaged=await scans.read();
   };
   let refreshing;
   const kick=()=>{
@@ -575,6 +590,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   try{
     for(const k of Object.keys(snapshot().instances))await attach(k);
     await attachWorker();
+    if(!options.preserveRuntime)await profiles.seedBaselines().catch(onError);
     await options.door?.sync(snapshot());
     await expose?.reconcileJournal();
     if(!options.preserveRuntime)for(const k of supervisors.keys()){
@@ -628,7 +644,16 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     const route={...web,pairingUrl:`${web.scheme}://${control.authority}${pairPath}`};
     controlRoutes.set(control.authority,route);webRoutes.set(web.authority,route);
   }
-  const api=makeHttpServer({port:()=>port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
+  const mcp=createHubMcp({port,operations:makeMcpOperations({port:()=>port,fleet:()=>fleet,setup:()=>profileSetup,cutover:()=>cutover}),
+    authenticate:async token=>{
+      if(!paths||!profileSetup||!fleet)return null;
+      const file=join(paths.auth,ADMIN_GRANT_FILE);
+      try{
+        const st=await lstat(file);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2048||await realpath(file)!==file)return null;
+        return authenticateAdminGrant(JSON.parse(await readFile(file,'utf8')),token);
+      }catch{return null;}
+    }});
+  const api=makeHttpServer({mcp,port:()=>port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
     devices:()=>devices,remote:()=>fleet?.remote()??({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),modeStates:{tailscale:tailscale?'planned':'disabled',relay:relay?(relayState.get('hub')&&relayState.get('web')?'connected':'connecting'):'disabled'},authorities:gatePort?[`127.0.0.1:${gatePort}`]:[],web:{publicPort:gatePort??null,publicUrl:gatePort?`http://127.0.0.1:${gatePort}`:null,transports:[...webRoutes.values()].map(route=>route.origin)},restartRequired:false,lastError:null}),
     tailscale:()=>fleet?.tailscale??tailControl,
     multi:()=>fleet,cutover:()=>cutover,profileSetup:()=>profileSetup,

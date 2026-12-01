@@ -51,8 +51,8 @@ test('independent door binds stopped and live routes, re-exchanges native creden
   const backup=paths.deviceState+'.fixture';await rename(paths.deviceState,backup);await door.refreshDevices();assert.equal(old.socket.destroyed,false);
   await rename(backup,paths.deviceState);const gone=once(old.socket,'close',{signal:AbortSignal.timeout(2500)});await writer.revoke(a.device.id);await door.refreshDevices();await gone;
   assert.equal((await h(a,'/api/fixture')).status,401);assert.equal((await h(b)).status,200);
-  const localSid='l.'+randomBytes(32).toString('base64url'), local=await writer.localSignIn(localSid);
-  const siblingSid='l.'+randomBytes(32).toString('base64url'), sibling=await writer.localSignIn(siblingSid);
+  const localSid='l.'+randomBytes(32).toString('base64url'), local=await writer.localSignIn(localSid,{issue:true});
+  const siblingSid='l.'+randomBytes(32).toString('base64url'), sibling=await writer.localSignIn(siblingSid,{issue:true});
   const list=(await writer.list(local.id)).devices;
   assert.equal(list.find(d=>d.id===local.id).current,true);assert.equal(list.find(d=>d.id===sibling.id).kind,'local-sign-in');
   assert.ok(!JSON.stringify(list).includes(localSid));

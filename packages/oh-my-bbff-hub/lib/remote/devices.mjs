@@ -6,7 +6,7 @@ import {writeFileAtomic,withFileLock} from '../atomic.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 import {currentDeviceSession,deviceCookies,isLocalDevice} from '../door-contract.mjs';
 export {currentDeviceSession,deviceCookies} from '../door-contract.mjs';
-const pairingMs=5*60_000;
+const pairingMs=5*60_000, localGrantLimit=16, localRevocationLimit=256;
 const empty=()=>({version:1,pairings:[],devices:[],sessions:[]});
 const view=(row,current)=>{const {id,name,access,createdAt=null,lastSeenAt,revokedAt}=row;return {id,name,access,createdAt,lastSeenAt,revokedAt,...(isLocalDevice(row)?{kind:'local-sign-in',current:id===current}:{})};};
 export async function openDevices(paths,{now=Date.now}={}){
@@ -19,7 +19,19 @@ export async function openDevices(paths,{now=Date.now}={}){
     return s;
   }
   const cookies=deviceCookies(paths.home), value=cookies.cookieValue;
-  const tx=fn=>withFileLock(file,async()=>{const s=await read(), t=now();s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>currentDeviceSession(x,t));const value=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return value;});
+  const retireLocal=(s,d,t)=>{
+    s.devices=s.devices.filter(x=>x.id!==d.id);s.sessions=s.sessions.filter(x=>x.id!==d.id);
+    if(/^[a-f0-9]{64}$/.test(d.localKey??''))s.revokedLocalGrants=[...(s.revokedLocalGrants??[]),{id:d.id,key:d.localKey,revokedAt:t}].slice(-localRevocationLimit);
+  };
+  const tx=fn=>withFileLock(file,async()=>{
+    const s=await read(), t=now();
+    s.pairings=s.pairings.filter(x=>x.expiresAt>t);s.sessions=s.sessions.filter(x=>currentDeviceSession(x,t));
+    for(const d of s.devices.filter(d=>d.revokedAt!==null&&isLocalDevice(d))){
+      if(d.id==='local-owner'){s.legacyLocalRevoked=true;d.revokedAt=null;s.sessions=s.sessions.filter(x=>x.id!==d.id);}
+      else retireLocal(s,d,d.revokedAt);
+    }
+    const result=fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return result;
+  });
   await read();
   return {
     ...cookies,
@@ -41,14 +53,15 @@ export async function openDevices(paths,{now=Date.now}={}){
         s.devices.push(device);s.sessions.push({id:device.id,hash:hash(sid)});return {device:view(device),sid};
       });
     },
-    async localSignIn(sid){
+    async localSignIn(sid,{issue=false}={}){
       if(!/^l\.[A-Za-z0-9_-]{43}$/.test(sid??''))return null;
       const localKey=hash(sid), lookup=s=>s.devices.find(d=>d.kind==='local-sign-in'&&d.localKey===localKey);
       const prior=lookup(await read());if(prior)return prior.revokedAt===null?view(prior):null;
+      if(!issue)return null;
       return tx((s,t)=>{
         const active=lookup(s);if(active)return active.revokedAt===null?view(active):null;
-        // Retain revoked key digests so a signed cookie cannot reopen its grant.
-        if(s.devices.length>=256||s.sessions.length>=272)throw Object.assign(Error('Device limit reached'),{code:'PAIRING_LIMIT'});
+        if(s.revokedLocalGrants?.some(x=>x.key===localKey))return null;
+        if(s.devices.length>=256||s.sessions.length>=272||s.devices.filter(d=>d.kind==='local-sign-in').length>=localGrantLimit)throw Object.assign(Error('Local sign-in limit reached. Revoke an unused sign-in from an existing local browser.'),{code:'PAIRING_LIMIT',status:409});
         const row={id:randomUUID(),name:'Local browser sign-in',kind:'local-sign-in',access:'operator',localKey,createdAt:t,lastSeenAt:t,revokedAt:null};
         s.devices.push(row);s.sessions.push({id:row.id,hash:localKey});return view(row);
       });
@@ -80,9 +93,14 @@ export async function openDevices(paths,{now=Date.now}={}){
       if(!(await read()).devices.some(d=>canAdvance(d,now())))return;
       await tx((s,t)=>{for(const d of s.devices)if(canAdvance(d,t))d.lastSeenAt=seen[d.id];});
     },
-    async list(current){const s=await read();return {devices:s.devices.map(d=>view(d,current)),pending:s.pairings.filter(x=>x.expiresAt>now()).map(({id,name,expiresAt})=>({id,name,expiresAt}))};},
+    async list(current){const s=await read();return {devices:s.devices.filter(d=>d.id!=='local-owner'||s.sessions.some(x=>x.id===d.id)).map(d=>view(d,current)),pending:s.pairings.filter(x=>x.expiresAt>now()).map(({id,name,expiresAt})=>({id,name,expiresAt}))};},
     cancel:id=>tx(s=>{const i=s.pairings.findIndex(p=>p.id===id);if(i<0)return false;s.pairings.splice(i,1);return true;}),
-    async revoke(id){const result=await tx((s,t)=>{const d=s.devices.find(x=>x.id===id);if(!d)return null;d.revokedAt??=t;s.sessions=s.sessions.filter(x=>x.id!==id);return view(d);});if(result)events.emit('revoke',id);return result;},
+    async revoke(id){const result=await tx((s,t)=>{
+      const d=s.devices.find(x=>x.id===id);if(!d)return null;
+      if(d.id==='local-owner'){s.legacyLocalRevoked=true;s.sessions=s.sessions.filter(x=>x.id!==id);return view({...d,revokedAt:t});}
+      if(d.kind==='local-sign-in'){retireLocal(s,d,t);return view({...d,revokedAt:t});}
+      d.revokedAt??=t;s.sessions=s.sessions.filter(x=>x.id!==id);return view(d);
+    });if(result)events.emit('revoke',id);return result;},
     onRevoke(fn){events.on('revoke',fn);return ()=>events.off('revoke',fn);}
   };
 }

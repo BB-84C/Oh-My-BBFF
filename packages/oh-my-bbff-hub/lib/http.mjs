@@ -34,8 +34,8 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store,{returnProfile:key=>multi()?.supervisors.has(key)?key:null}))(req,res,route,u);
       const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
       const device=isLocalDevice(paired)?null:paired;
-      const register=value=>store?.localSignIn?.(auth()?.doorCredential(value));
-      const registerCookie=cookie=>!store?.localSignIn||register(auth()?.cookieValue(cookie?.split(';',1)[0]));
+      const register=(value,issue=false)=>store?.localSignIn?.(auth()?.doorCredential(value),{issue});
+      const registerCookie=cookie=>!store?.localSignIn||register(auth()?.cookieValue(cookie?.split(';',1)[0]),true);
       if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
       if(method==='GET'&&path==='/'&&u.searchParams.has('token')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
@@ -53,6 +53,8 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       if(direct&&!local)return send(res,403,{code:'LOCAL_ONLY'});
       if(path==='/api/v1/local-session'&&method==='POST'){
         if(!local||req.headers['sec-fetch-site']!=='same-origin')return send(res,403,{code:'LOCAL_ONLY'});
+        const existing=auth()?.cookieValue(req.headers.cookie);
+        if(existing?.startsWith('v2.')&&await register(existing))return send(res,204,undefined,{'Set-Cookie':auth().renew(existing)});
         const cookie=auth()?.localSession();return cookie&&await registerCookie(cookie)?send(res,204,undefined,{'Set-Cookie':cookie}):send(res,503,{code:'NOT_READY'});
       }
       const localGrant=localValue?.startsWith('v2.')&&store?.localSignIn?await register(localValue):null;

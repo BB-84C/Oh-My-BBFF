@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,rename,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openDevices} from '../lib/remote/devices.mjs';
@@ -45,4 +46,27 @@ test('empty ledger, invalid rows and session pruning are not socket revocations'
   }
   await writeFile(f.paths.deviceState,JSON.stringify({...original,sessions:original.sessions.filter(s=>s.id!==f.a.device.id)}));await door.refresh?.({force:true});
   assert.equal(await door.authenticate(f.cookie(f.a)),null);assert.ok(await door.authenticate(f.cookie(f.b)));assert.deepEqual(events,[]);
+});
+
+
+test('local revoke frees capacity and preserves the old operator row for rollback',async t=>{
+  const f=await fixture(), door=await openDoorDevices(f.paths);t.after(()=>door.close());
+  const legacy=await f.writer.localGrant();
+  const sid='l.'+randomBytes(32).toString('base64url'), row=await f.writer.localSignIn(sid,{issue:true});
+  const events=[];door.onRevoke(id=>events.push(id));
+  await f.writer.revoke(row.id);await f.writer.revoke('local-owner');await door.refresh({force:true});
+  const ledger=JSON.parse(await readFile(f.paths.deviceState,'utf8'));
+  assert.ok(!ledger.devices.some(d=>d.id===row.id),'revoked local sign-in no longer occupies a device slot');
+  assert.equal(ledger.devices.find(d=>d.id==='local-owner').revokedAt,null,'a 0.6.5 Door may mint a new legacy grant after rollback');
+  assert.ok(ledger.revokedLocalGrants.some(x=>x.id===row.id));assert.equal(await f.writer.localSignIn(sid),null);
+  assert.equal(await door.authenticate(f.writer.cookie(legacy).split(';',1)[0]),null);
+  assert.ok(events.includes(row.id)&&events.includes('local-owner'));
+});
+test('an unknown device kind denies that row without invalidating another grant',async t=>{
+  const f=await fixture(), ledger=JSON.parse(await readFile(f.paths.deviceState,'utf8'));
+  ledger.devices.find(x=>x.id===f.a.device.id).kind='future-kind';
+  await writeFile(f.paths.deviceState,JSON.stringify(ledger));
+  const door=await openDoorDevices(f.paths);t.after(()=>door.close());
+  assert.equal(await door.authenticate(f.cookie(f.a)),null);
+  assert.equal((await door.authenticate(f.cookie(f.b))).id,f.b.device.id);
 });

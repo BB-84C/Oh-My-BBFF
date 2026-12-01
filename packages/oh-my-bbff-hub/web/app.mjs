@@ -1239,8 +1239,8 @@ async function changeDream(action){
   dreamBusy=false;paint();
 }
 async function revokeDevice(id,name,local,current){
-  const note=local?(current?'This browser will be signed out. Continue on this computer to sign in again.':'That browser will be signed out and can sign in again from this computer.'):'That device will be signed out and must pair again.';
-  if(!confirm(`Revoke ${name}? ${note}`))return;
+  const consequence=local?(current?'This browser will be signed out. Continue on this computer to sign in again.':'That browser will be signed out and can sign in again from this computer.'):'That device will be signed out and must pair again.';
+  if(!confirm(`Revoke ${name}? ${consequence}`))return;
   try{
     const response=await fetch(`./api/v1/devices/${encodeURIComponent(id)}/revoke`,{method:'POST',signal:AbortSignal.timeout(5000)});
     if(!response.ok)throw Error('Not revoked');

@@ -49,7 +49,7 @@ async function fixture(t){
     assert.equal((await adapter.inventory()).processes.length,0,'bootstrap fixture left a DSH process alive');
   });
   let cookie;
-  async function start(){await restart();if(!cookie)cookie=(await openAuth(paths,new URL(origin).host,{initialize:false})).localSession().split(';',1)[0];}
+  async function start(){await restart();if(!cookie){const r=await fetch(await hub.launchUrl(),{redirect:'manual'});assert.equal(r.status,303);cookie=r.headers.get('set-cookie').split(';',1)[0];}}
   async function req(endpoint,payload){const r=await fetch(origin+endpoint,{method:payload===undefined?'GET':'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(6000)});return {status:r.status,value:await r.json()};}
   const get=async()=>{const r=await req('/api/v1/profile-setup');assert.equal(r.status,200,JSON.stringify(r.value));return r.value;};
   const wait=async(label,fn,timeout=18000)=>{const end=Date.now()+timeout;do{const x=await fn();if(x)return x;await delay(150);}while(Date.now()<end);throw Error('Did not observe '+label);};
@@ -183,7 +183,8 @@ return {...result,source:text};}});`;
     assert.match(stdout.split(/\r?\n/,1)[0],/Existing Web was kept stopped and unchanged/);
     const s=await read(f.paths.state);assert.equal(s.instances.web.process,null);assert.equal(s.instances.web.launch,null);assert.equal(s.instances.web.desired,'stopped');
     const origin=`http://127.0.0.1:${f.hubPort}`;
-    const cookie=(await openAuth(f.paths,new URL(origin).host,{initialize:false})).localSession().split(';',1)[0];
+    const auth=await openAuth(f.paths,new URL(origin).host,{initialize:false});
+    const login=await fetch(origin+'/?token='+await auth.mint(),{redirect:'manual'});assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';',1)[0];
     const response=await fetch(origin+'/api/v1/profile-setup',{headers:{Origin:origin,Cookie:cookie},signal:AbortSignal.timeout(6000)});
     assert.equal(response.status,200);const plan=await response.json();assert.equal(plan.state,'first-run');assert.ok(plan.choices.some(c=>c.id==='keep-web'&&c.canPreview));
     assert.deepEqual(await readFile(join(web.dir,'package.json')),web.manifest);assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
