@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as profiles from '../lib/profiles.mjs';
+const bundle=(id,version='1.0.7')=>({id,version,enabled:true,spec:`${id}@${version}`});
+const row=(name,bundles)=>({name,isWeb:true,bundles});
+const base=row('base',[bundle('oh-my-bbff-team')]);
+const re=row('re',[...base.bundles,bundle('@local/rea-mcp'),bundle('@local/bgs-modding-superpowers-dsh')]);
+const aip=row('aip',[...base.bundles,bundle('@gaugeforge/dsh-aip-plugin')]);
+function manager(meta,root=base){
+  return profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:meta}),mutate:()=>assert.fail('inspection must not write')},run:async()=>JSON.stringify({names:['base','re','aip'],profiles:[root,re,aip]}),stopped:()=>true});
+}
+test('an untracked production-shaped derivative cannot preview removing its extra bundles',async()=>{
+  const m=manager({re:{derivedFrom:'base'},aip:{derivedFrom:'base',baseRevision:'a'.repeat(64)}});
+  for(const id of ['re','aip']){
+    const v=await m.inspect(id);assert.equal(v.sync,'untracked');assert.equal(v.can.previewSync,false);
+    await assert.rejects(m.previewSync(id,v.revision),{code:'BASELINE_UNAVAILABLE'});
+  }
+});
+test('a staged derivative has a current baseline and retains personal bundles after a real base change',async()=>{
+  const meta={re:profiles.recordProfileLineage(base,re),aip:profiles.recordProfileLineage(base,aip)};
+  assert.deepEqual(meta.re.delta,{add:['@local/rea-mcp','@local/bgs-modding-superpowers-dsh'],remove:[],replace:[]});
+  assert.deepEqual(meta.aip.delta,{add:['@gaugeforge/dsh-aip-plugin'],remove:[],replace:[]});
+  const old=manager(meta);assert.equal((await old.inspect('re')).sync,'current');
+  const next=manager(meta,row('base',[bundle('oh-my-bbff-team','1.0.8')]));
+  for(const id of ['re','aip']){const v=await next.inspect(id),p=await next.previewSync(id,v.revision);assert.equal(v.sync,'available');assert.deepEqual(p.remove,[]);assert.deepEqual(p.replace,[{id:'oh-my-bbff-team',fromVersion:'1.0.7',toVersion:'1.0.8'}]);}
+});

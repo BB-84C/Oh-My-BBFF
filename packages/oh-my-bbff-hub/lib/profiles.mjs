@@ -169,6 +169,11 @@ const deltaOf=(actual,base)=>{
 };
 const blankDelta=()=>({add:[],remove:[],replace:[]});
 const deltaFor=meta=>meta?.delta??blankDelta();
+const revision=p=>hash(signature(p.bundles));
+export function recordProfileLineage(base,derived){
+  if(!base?.isWeb||!derived?.isWeb||base.name===derived.name)throw error('BASE_UNAVAILABLE');
+  return {derivedFrom:base.name,baseRevision:revision(base),baseBundles:base.bundles.map(b=>b.id),delta:deltaOf(derived.bundles,base.bundles)};
+}
 
 export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},busy=()=>false,exclusive=fn=>fn()}){
   const plans=new Map(), snapshot=store.snapshot;
@@ -179,12 +184,13 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   };
   const current=(d,profile)=>d.profiles.find(x=>x.name===profile&&x.isWeb);
   const metaOf=key=>snapshot().profiles[key]??{};
-  const revision=p=>hash(signature(p.bundles));
   const publicRecord=(p,base)=>{
     const meta=metaOf(p.name), ownRevision=revision(p), role=p.name===snapshot().escapeProfile?'escape':'work';
     const derived=base&&meta.derivedFrom===base.name&&p.name!==base.name?base:null;
-    const baseRevision=derived?meta.baseRevision??null:null, delta=derived?deltaFor(meta):blankDelta();
-    return {profile:p.name,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync:derived?(baseRevision===revision(derived)?'current':'available'):'not-applicable',busy:busy(p.name),delta};
+    const tracked=derived&&typeof meta.baseRevision==='string'&&/^[a-f0-9]{64}$/.test(meta.baseRevision)&&['add','remove','replace'].every(k=>Array.isArray(meta.delta?.[k]));
+    const baseRevision=tracked?meta.baseRevision:null, delta=derived?(tracked?meta.delta:deltaOf(p.bundles,derived.bundles)):blankDelta();
+    const sync=!derived?'not-applicable':!tracked?'untracked':baseRevision===revision(derived)?'current':'available';
+    return {profile:p.name,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync,busy:busy(p.name),delta};
   };
   const existing=(inv,key)=>{const p=current(inv,key);if(!p)throw error('NOT_FOUND',404);return p;};
   const base=(inv)=>current(inv,baseName());
@@ -210,6 +216,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   function planChanges(inv,key,expected){
     const b=base(inv), {native:p,record:r}=check(inv,key,expected);
     if(!b||r.derivedFrom!==b.name)throw error('BASE_UNAVAILABLE');
+    if(r.sync==='untracked')throw error('BASELINE_UNAVAILABLE');
     const {delta}=r, a=byId(p.bundles), source=byId(b.bundles), mine=new Set([...delta.add,...delta.replace]), tombstones=new Set(delta.remove);
     const next=new Map([...source].filter(([id])=>!tombstones.has(id)&&!mine.has(id)));
     const conflicts=[];

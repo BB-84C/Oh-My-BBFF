@@ -11,7 +11,7 @@ import {hubPaths} from './hub-paths.js';
 import {isV2,managedRows,runtimeStamp,validateState,zeroRetry,DREAMING_PROFILE} from './state.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {createLaunchOps,redactLog} from './launch.mjs';
-import {nativeProfileRunner} from './profiles.mjs';
+import {nativeProfileRunner,recordProfileLineage} from './profiles.mjs';
 import {readStorages,pathKey,containsPath,ownershipSpec,splitStorages,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
 import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending,archiveRolledBackPartition,inspectTerminalUndoStorage} from './migrate-storages.mjs';
 import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
@@ -195,7 +195,8 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       const role=profile===DREAMING_PROFILE?'dreaming':'interactive', rolePatch=join(dir,'node_modules','oh-my-bbff-memory',role+'.patch.yml');
       const patchSha=digest(await readFile(rolePatch));
       if(patchSha!==input.memory.patchSha256[role]||!manifest.dependencies?.['oh-my-bbff-memory']?.startsWith('file:')||pathKey(resolve(dir,manifest.dependencies['oh-my-bbff-memory'].slice(5)))!==pathKey(input.memory.tarball))throw Error(`Staged profile ${profile} does not match the pinned Memory role.`);
-      facts[profile]={manifest:await fileHash(file),patch:await fileHash(patch),bundles,rolePatch:patchSha};
+      const lineage=profile===DREAMING_PROFILE||profile===input.defaultProfile?null:recordProfileLineage(rows.profiles.find(x=>x.name===input.defaultProfile),rows.profiles.find(x=>x.name===profile));
+      facts[profile]={manifest:await fileHash(file),patch:await fileHash(patch),bundles,rolePatch:patchSha,...(lineage?{lineage}:{})};
     }
     return facts;
   }
@@ -327,7 +328,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       if(!same(facts,expected))throw fail('STALE_PLAN','Staged profile or shared-home package changed after confirmation.');
       approved((await planMigration(storage)).id,b.migrationId,'Native migration');
       if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline,b.custodySeal,after),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
-      await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:input.memory},profileState:{id:b.custodyId},instancePolicy:input.instances,profiles:Object.fromEntries(input.workProfiles.filter(p=>p!==input.defaultProfile).map(p=>[p,{derivedFrom:input.defaultProfile}])),
+      await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:input.memory},profileState:{id:b.custodyId},instancePolicy:input.instances,profiles:Object.fromEntries(input.workProfiles.filter(p=>p!==input.defaultProfile).map(p=>[p,facts[p].lineage])),
         remote:input.hubHttpsPort===null?undefined:{hubHttpsPort:input.hubHttpsPort,enabled:true},native:{entry},onStep:step,beforeMutation:mark,
         async inspectComposition({profile,overlay}){const result=await seal(input,profile,overlay,{custody:b.custodySeal,after:true});approved(result.digest,b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return result.text;}},adapter);
       await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);

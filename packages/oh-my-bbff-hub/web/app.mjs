@@ -931,7 +931,7 @@ function paintShelf(row){
   const instance=rows.find(item=>item.profile===row.profile), stopped=!instance||instance.status==='STOPPED', frozen=!online||working;
   const delta=detail?.delta, count=(list,word)=>list?.length?`${list.length} ${word}`:'';
   const changes=delta?[count(delta.add,'added'),count(delta.remove,'removed'),count(delta.replace,'replaced')].filter(Boolean).join(', '):'';
-  put(ref.line,row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
+  put(ref.line,row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
   // A running work profile keeps its controls in view, switched off, with the reason beside them.
   const lock=!!detail&&row.role==='work'&&!stopped, editable=detail?.can?.editBundles===true||lock, own=row.profile===base;
   const key=JSON.stringify([detail?.revision,detail?.bundles,editable,stopped,frozen,own]);
