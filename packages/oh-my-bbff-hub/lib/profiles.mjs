@@ -36,7 +36,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     const {PROFILE_TEMPLATES}=await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-official-bundles')).href);
     const registry=join(home,boot.PROFILES_DIR);await direct(registry,'dir');
     const launcher=async args=>(await exec(dshNode,[bin,...args],{env:{...env,DSH_HOME:home},cwd:home,windowsHide:true,timeout:100_000,maxBuffer:4*1024*1024})).stdout;
-    return {bin,boot,registry,launcher,templates:PROFILE_TEMPLATES};
+    return {bin,boot,registry,launcher,templates:PROFILE_TEMPLATES,installAnchor:()=>req.resolve('@deepseek-ai/dsh/package.json')};
   }
   const profileDir=async(n,profile,privateWorker=false)=>{
     if(!isInstanceProfile(profile)&&!(privateWorker&&profile===DREAMING_PROFILE))throw error('NOT_FOUND',404);
@@ -72,6 +72,22 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         try{const row=await describe(n,name);if(row.isWeb)profiles.push(row);}catch(e){if(e.code!=='ENOENT'&&e.code!=='PROFILE_UNSAFE')throw e;}
       }
       return JSON.stringify({profiles,names:[...new Set([...names,...Object.keys(n.templates)])]});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='composition-facts'&&argv.length===3){
+      const name=argv[2], dir=await profileDir(n,name,true), {bundles}=await describe(n,name,true), layers=[], hashes=[];
+      for(const bundle of bundles.filter(x=>x.enabled)){
+        if(!bundle.version)throw error('COMPOSITION_UNVERIFIED');
+        const packageDir=n.boot.resolveBundleDir('Hub',bundle.id,n.bin,dir);
+        const info=n.boot.readProfileManifest('Hub',packageDir);
+        layers.push({packageName:bundle.id,packageDir});
+        for(const p of n.boot.bundlePatchPaths(packageDir,info.dsh.bundle)){
+          const f=await lstat(p);if(!f.isFile()||f.isSymbolicLink()||f.size>16*1024*1024)throw error('COMPOSITION_UNVERIFIED');
+          hashes.push(createHash('sha256').update(await readFile(p)).digest('hex'));
+        }
+      }
+      const resolution=await n.boot.createRuntimeResolution({installAnchor:n.installAnchor(),home,profile:{dir,layers,skippedBundles:bundles.filter(x=>!x.enabled).map(x=>({packageName:x.id}))}});
+      return JSON.stringify({bundles:bundles.map(({id,version,enabled})=>({id,version,enabled})),bundleLayers:hashes,
+        versions:Object.fromEntries([...bundles.map(x=>[x.id,x.version]),...resolution.entries.map(x=>[x.name,x.version??null])])});
     }
     if(argv[0]==='profiles'&&argv[1]==='capabilities'&&argv.length===3){
       const p=await describe(n,argv[2],true);

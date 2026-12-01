@@ -18,6 +18,7 @@ import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollback
 import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
 import {repairHome,verifyRepairGeneration} from './repair.mjs';
 import {readServiceReceipt} from './service.mjs';
+import {compositionDigest,compositionEnvironment} from './composition-seal.mjs';
 import {writeFileAtomic,withFileLock} from './atomic.mjs';
 import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 const exec=promisify(execFile);
@@ -219,22 +220,33 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const file=join(home,'hub','run',`cutover-compose-${randomUUID()}.yml`);await vetPartitionPath(home,file,{file:true});
     await writeFile(file,overlay,{flag:'wx',mode:0o600});
     try{
-      const {stdout}=await exec(exe,[entry,'--profile',profile.name,...[...input.overlayFiles,file].flatMap(x=>['--patch',x]),'--dump-config'],{cwd:home,env:{...env,DSH_HOME:home},windowsHide:true,timeout:45000,maxBuffer:16*1024*1024});
+      const {stdout}=await exec(exe,[entry,'--profile',profile.name,...[...input.overlayFiles,file].flatMap(x=>['--patch',x]),'--dump-config'],{cwd:home,env:compositionEnvironment(home,env),windowsHide:true,timeout:45000,maxBuffer:16*1024*1024});
       return stdout;
     }catch{throw fail('COMPOSITION_UNVERIFIED',`Cannot compose the staged ${profile.name} profile.`);}
     finally{await vetPartitionPath(home,file,{file:true,required:true});await unlink(file);}
   }
-  // The custody approval separately binds these three UI rows, which are
-  // intentionally inserted between dry-run and final composition.
-  const compositionDigest=text=>digest(text.split(/(?=^- id: )/m).filter(s=>!/^\- id: (?:ui-theme|ui-settings-general|locale)\s*$/m.test(s)).join(''));
-  async function dryRun(input,activationId,residentPreviousStatus,inspectOffline){
+  async function seal(input,p,overlay,{custody,after=false,facts}={}){
+    const dir=join(home,'profiles',p.name), storageRoot=join(dir,'storages');
+    await vetPartitionPath(home,storageRoot);
+    const {bundles,bundleLayers,versions}=facts??JSON.parse(await runner(['profiles','composition-facts',p.name]));
+    const homePatch=join(home,'cordis.patch.yml'), patch=await fileHash(join(dir,'cordis.patch.yml'));
+    const transfer=p.name===input.defaultProfile?custody:null;
+    if(transfer&&patch!==(after?transfer.targetAfter:transfer.targetBefore))throw fail('STALE_PLAN','Effective profile patch changed outside the approved UI transfer.');
+    const layers=[...bundleLayers,transfer?{before:transfer.targetBefore,after:transfer.targetAfter}:patch,
+      (await maybe(homePatch))?await fileHash(homePatch):null,...await Promise.all(input.overlayFiles.map(fileHash)),digest(overlay)];
+    const text=await compose(input,p,overlay);
+    assertComposition(text,p,{armSchedules:p.armSchedules});
+    return {text,digest:compositionDigest(text,{profile:p.name,storageRoot,bundles,versions,layers},{custodyRows:transfer?.uiRows})};
+  }
+  async function dryRun(input,activationId,residentPreviousStatus,inspectOffline,custody,after=false){
     const rows=await Promise.all([...input.workProfiles,DREAMING_PROFILE].map(async name=>{
+      const facts=JSON.parse(await runner(['profiles','composition-facts',name]));
       const worker=name===DREAMING_PROFILE, role=worker?'dreaming':'interactive';
       const rolePatch=await readFile(join(home,'profiles',name,'node_modules','oh-my-bbff-memory',role+'.patch.yml'),'utf8');
       const profile={name,role,rolePatch,commissioningId:activationId,commissioningResume:residentPreviousStatus==='active'};
       const result=[];
       for(const armSchedules of [false,true]){
-        const p={...profile,armSchedules}, view=await compose(input,p,overlayFor(p));assertComposition(view,p,{armSchedules});result.push(compositionDigest(view));
+        const p={...profile,armSchedules};result.push((await seal(input,p,overlayFor(p),{custody,facts,after})).digest);
       }
       return [name,result];
     }));
@@ -253,7 +265,8 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const docs=Object.values(stores).map(readStorages), own=await ownership(home,input,docs);
     const activationId=direction==='apply'?undefined:record.prior.topology.activationId;
     const migration=await planMigration({home,ownership:own,memory:input.memory,profileStateId:custody.id,inspectOffline,direction:direction==='apply'?'split':'merge',activationId});
-    const compositions=direction==='apply'?await dryRun(input,migration.id,migration.residentPreviousStatus,inspectOffline):null;
+    const custodySeal=direction==='apply'?{targetBefore:custody.targetBefore,targetAfter:custody.targetAfter,uiRows:custody.uiRows}:null;
+    const compositions=direction==='apply'?await dryRun(input,migration.id,migration.residentPreviousStatus,inspectOffline,custodySeal):null;
     const native=direction==='apply'?splitStorages(stores.legacy,own).partitions:stores;
     const workspaces=[], schedule=[];
     for(const [name,files] of Object.entries(native)){
@@ -265,7 +278,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     if(remote&&!same(remote.before,view.serve.before))throw fail('STALE_PLAN','Tailscale rules changed during preview.');
     await requireOffline(inspectOffline,home);
     return {public:{...view,workspaces,schedule,resident:{sessionId:own.residentSessionId,taskId:own.residentTaskId},profileState:{...view.profileState,inboxCount:custody.inboxes.length,uiRows:custody.uiAdded}},
-      binding:{direction,input,overlays,installed,compositions,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
+      binding:{direction,input,overlays,installed,compositions,custodySeal,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
   }
   async function boot(record,step,mark){
     const {cutoverInspector,applyHubCutover}=await import('./managed.mjs'), inspectOffline=cutoverInspector(adapter,{hubPort:port});
@@ -282,14 +295,17 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       if(!same(await readCutoverInput(home,port),input)||!same(await overlayRead(input),overlays))throw fail('STALE_PLAN','Cutover configuration or overlay bytes changed after confirmation.');
       const facts=await profileFacts(input);
       const expected=structuredClone(b.installed);
-      if(profileJournal){approved(profileJournal.approval.id,b.custodyId,'Profile custody');if(facts[input.defaultProfile].patch===profileJournal.approval.targetAfter)expected[input.defaultProfile].patch=profileJournal.approval.targetAfter;}
-      else approved((await planProfileState(relocation)).id,b.custodyId,'Profile custody');
+      const custody=profileJournal?.approval??await planProfileState(relocation), {targetBefore,targetAfter,uiRows}=custody;
+      approved(custody.id,b.custodyId,'Profile custody');
+      if(!same({targetBefore,targetAfter,uiRows},b.custodySeal))throw fail('STALE_PLAN','The approved UI transfer changed.');
+      const after=!!profileJournal&&facts[input.defaultProfile].patch===targetAfter;
+      if(after)expected[input.defaultProfile].patch=targetAfter;
       if(!same(facts,expected))throw fail('STALE_PLAN','Staged profile or shared-home package changed after confirmation.');
       approved((await planMigration(storage)).id,b.migrationId,'Native migration');
-      if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
+      if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline,b.custodySeal,after),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
       await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:input.memory},profileState:{id:b.custodyId},instancePolicy:input.instances,profiles:Object.fromEntries(input.workProfiles.filter(p=>p!==input.defaultProfile).map(p=>[p,{derivedFrom:input.defaultProfile}])),
         remote:input.hubHttpsPort===null?undefined:{hubHttpsPort:input.hubHttpsPort,enabled:true},native:{entry},onStep:step,beforeMutation:mark,
-        async inspectComposition({profile,overlay}){const text=await compose(input,profile,overlay);approved(compositionDigest(text),b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return text;}},adapter);
+        async inspectComposition({profile,overlay}){const result=await seal(input,profile,overlay,{custody:b.custodySeal,after:true});approved(result.digest,b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return result.text;}},adapter);
       await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);
     }else{
       const reverse={...storage,activationId:b.activationId,direction:'merge'};
