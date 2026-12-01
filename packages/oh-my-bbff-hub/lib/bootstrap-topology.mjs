@@ -10,7 +10,11 @@ const err=(code,message=code)=>Object.assign(Error(message),{code,status:409});
 const seal=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 function staticState(s){
   const {revision,...value}=s;
-  if(value.profiles)value.profiles=Object.fromEntries(Object.entries(value.profiles).map(([name,meta])=>{const {bootstrapHoldOnce,...steady}=meta;return [name,steady];}));
+  if(value.profiles)value.profiles=Object.fromEntries(Object.entries(value.profiles).map(([name,meta])=>{
+    // The startup drift baseline is derived readback, not ownership or a
+    // topology edit. It cannot invalidate an otherwise untouched Undo.
+    const {bootstrapHoldOnce,compositionFacts,...steady}=meta;return [name,steady];
+  }));
   return value;
 }
 
