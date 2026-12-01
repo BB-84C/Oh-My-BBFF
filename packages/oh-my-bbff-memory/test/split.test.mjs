@@ -82,8 +82,23 @@ if (process.argv[2] === 'writer') {
     } finally { await dispose() }
     assert.ok(legacy.FAMILY_DESCRIPTOR.tools.includes('dream_commit'))
   })
-  test('independent client carrier mounts no host route, tools or Resident', () => {
-    legacy.apply({ get(name){assert.equal(name,'sessionPersistence');return {memoryProfileRole:'dreaming'}}, inject(){assert.fail('client-only worker entry mounted a host fiber')} },{clientOnly:true})
+  test('new readback Host mounts only in Web profiles and refuses writes', async t => {
+    const home=fixture(t), old=process.env.DSH_HOME;process.env.DSH_HOME=home
+    t.after(()=>{if(old===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=old})
+    const api=await import('../lib/dreaming/worker-readback.js'), paths=dreamingPaths({home})
+    const hub=join(home,'hub','state.json');mkdirSync(dirname(hub));writeFileSync(hub,JSON.stringify({hubPort:12590}))
+    for(const role of ['interactive',undefined,'dreaming']){
+      let registered
+      api.apply({get(name){if(name==='sessionPersistence')return {memoryProfileRole:role};assert.equal(name,'webServer');assert.notEqual(role,'dreaming');return {register(row){assert.equal(registered,undefined);registered=row;return ()=>{}}}}})
+      if(role==='dreaming'){assert.equal(registered,undefined);continue}
+      assert.equal(registered.path,api.WORKER_READBACK_PATH)
+      const v=await get(registered,'',{headers:{host:'127.0.0.1:12591'}})
+      assert.deepEqual(v.data.dreaming,role==='interactive'?{kind:'hub',available:false,hubUrl:'http://127.0.0.1:12590/#dreaming'}:{kind:'standalone'})
+      const res={setHeader(){},end(content){assert.equal(content,undefined)}}
+      await registered.handler({method:'POST'},res);assert.equal(res.statusCode,405)
+      assert.equal(existsSync(paths.statePath),false)
+    }
+    legacy.apply({get(){assert.fail('client carrier accessed Host services')}},{clientOnly:true})
   })
   test('interactive Dreaming projects only matching durable worker facts and a verified Hub link', async t => {
     const home=fixture(t), paths=dreamingPaths({home}), {readWorkerDreaming}=await import('../lib/dreaming/worker-readback.js')

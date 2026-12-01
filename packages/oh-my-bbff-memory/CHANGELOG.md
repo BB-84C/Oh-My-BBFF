@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.10 — read Dreaming status after a hot upgrade
+
+- Mount the read-only Dreaming status route independently of cached Host modules. Work profiles show the saved worker schedule and review details, with a link to Hub for controls.
+- When worker records are unavailable, show a plain message instead of a perpetual loading indicator.
+
 ## 1.0.9 — restore Memory in split-profile Web
 
 - Restore the Memory card and settings in Hub-managed work profiles without restarting the work process. If Client HMR is disabled, refresh the browser tab after the package reloads.

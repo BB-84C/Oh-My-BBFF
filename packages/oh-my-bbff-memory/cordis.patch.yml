@@ -28,10 +28,15 @@
 - insert:
     # DSH discovers dsh.client only from a package-root row. Keep that row
     # separate from the combined Host id disabled by existing Hub overlays.
-    - id: bbff-memory-ui
+    - id: bbff-memory-client
       name: 'oh-my-bbff-memory'
       config:
         clientOnly: true
+    - id: bbff-memory-dreaming-status
+      name: 'oh-my-bbff-memory/dreaming-status'
+      inject:
+        - webServer
+        - sessionPersistence
     - id: oh-my-bbff-memory
       name: 'oh-my-bbff-memory/legacy'
       inject:

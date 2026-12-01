@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-memory",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "oh-my-bbff": { "sharedHome": 1 },
   "engines": { "dsh": ">=0.2.2-rc.2" },
   "type": "module",
@@ -32,6 +32,7 @@
     "./legacy": "./index.js",
     "./interactive": "./interactive.js",
     "./dreaming": "./dreaming.js",
+    "./dreaming-status": "./lib/dreaming/worker-readback.js",
     "./profile-persistence": "./lib/profile-persistence.js",
     "./interactive.patch.yml": "./interactive.patch.yml",
     "./dreaming.patch.yml": "./dreaming.patch.yml",

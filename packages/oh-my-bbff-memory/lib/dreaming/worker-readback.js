@@ -6,30 +6,26 @@ import { DEFAULT_DATA } from '../defaults.js'
 import { dreamingPaths } from './state.js'
 
 const WORKER = 'bbff-dreaming'
-export const WORKER_READBACK_PATH = API_BASE + '/worker-readback'
+export const WORKER_READBACK_PATH = API_BASE + '/dreaming-status'
+export const name = 'bbff-memory-dreaming-status'
+export const inject = ['webServer', 'sessionPersistence']
 
-// This row is new even on an unchanged, already mounted 1.0.8 interactive
-// Host. Do not replace or fence the live native Session provider on reconcile.
-export function applyClientCarrier(ctx) {
-  const mount = scope => {
-    const persistence = scope.get('sessionPersistence')
-    if (!persistence || persistence.memoryProfileRole === 'dreaming') return
-    const interactive = persistence.memoryProfileRole === 'interactive'
-    if (!interactive && persistence.memoryProfileRole !== undefined) return
-    const web = scope.get('webServer')
-    if (!web) return
-    const paths = dreamingPaths({ home: process.env.DSH_HOME || join(homedir(), DEFAULT_DATA.storage.homeDefaultDirectory) })
-    return web.register({ kind: 'exact', path: WORKER_READBACK_PATH, async handler(req, res) {
-      res.setHeader('Cache-Control', 'no-store')
-      if (req.method !== 'GET') { res.statusCode = 405;res.setHeader('Allow', 'GET');res.end();return }
-      const dreaming = interactive ? await readWorkerDreaming({ paths, host: req.headers?.host || '' }) : { kind: 'standalone' }
-      res.setHeader('content-type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify({ ok: true, dreaming, pollMs: interactive ? DEFAULT_DATA.fields.memoryPollMs.default : null }))
-    } })
-  }
-  if (ctx.get('sessionPersistence')) return mount(ctx)
-  const fiber = ctx.inject(['sessionPersistence'], scope => scope.effect(() => mount(scope)))
-  return () => fiber?.dispose?.()
+// A distinct Host module can mount even when native reconcile retains the
+// bare package's previously imported module and the live Session provider.
+export function apply(ctx) {
+  const persistence = ctx.get('sessionPersistence')
+  if (!persistence || persistence.memoryProfileRole === 'dreaming') return
+  const interactive = persistence.memoryProfileRole === 'interactive'
+  if (!interactive && persistence.memoryProfileRole !== undefined) return
+  const web = ctx.get('webServer')
+  const paths = dreamingPaths({ home: process.env.DSH_HOME || join(homedir(), DEFAULT_DATA.storage.homeDefaultDirectory) })
+  return web.register({ kind: 'exact', path: WORKER_READBACK_PATH, async handler(req, res) {
+    res.setHeader('Cache-Control', 'no-store')
+    if (req.method !== 'GET') { res.statusCode = 405;res.setHeader('Allow', 'GET');res.end();return }
+    const dreaming = interactive ? await readWorkerDreaming({ paths, host: req.headers?.host || '' }) : { kind: 'standalone' }
+    res.setHeader('content-type', 'application/json; charset=utf-8')
+    res.end(JSON.stringify({ ok: true, dreaming, pollMs: interactive ? DEFAULT_DATA.fields.memoryPollMs.default : null }))
+  } })
 }
 const identity = value => typeof value === 'string' && /^[a-zA-Z0-9][\w-]{0,180}$/.test(value)
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
