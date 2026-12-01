@@ -15,6 +15,27 @@ const packaged=fileURLToPath(new URL(`../admin-dist/${basename}`,import.meta.url
 const installFile=paths=>join(paths.auth,'admin-escape-v1.json');
 export const adminGrantPath=paths=>join(paths.auth,ADMIN_GRANT_FILE);
 const fault=()=>Object.assign(Error('The Hub admin bundle or its local credential could not be verified.'),{code:'ADMIN_BUNDLE_UNVERIFIED',status:409});
+const setupCauses=Object.freeze({
+  state:'could not read the saved Hub state',
+  credentials:'the native DSH credentials service is unavailable',
+  running:'the escape instance is not stopped',
+  stock:'the escape profile did not pass the stock composition check',
+  optOut:'could not verify the recorded admin opt-out',
+  writers:'could not verify the escape profile has no competing DSH writer',
+  grant:'could not verify or write the native admin credential and grant',
+  artifact:'the embedded administrator archive did not match its pinned bytes',
+  cache:'could not verify the private cache copy of the administrator archive',
+  install:'the native DSH package install did not succeed',
+  verify:'native readback did not verify the installed administrator bundle',
+  receipt:'could not save the administrator bundle installation receipt'
+});
+export function adminSetupWarning(stage,error){
+  const reason=Object.hasOwn(setupCauses,stage)?setupCauses[stage]:'could not verify optional escape provisioning';
+  // Codes convey the failing precondition without paths, argv or secrets.
+  const code=typeof error?.code==='string'&&/^[A-Z][A-Z0-9_]{1,72}$/.test(error.code)?` (${error.code})`:'';
+  return `Hub is available. The optional escape management bundle was not provisioned: ${reason}${code}.`;
+}
+
 
 async function bytes(file,limit,{installedMember=false}={}){
   const st=await lstat(file);if(!st.isFile()||st.isSymbolicLink()||!installedMember&&st.nlink!==1||st.size>limit||await realpath(file)!==file)throw fault();
@@ -65,21 +86,25 @@ export async function refreshAdminOptOut(paths,profile,installed,credentials){
   if(marker?.profile===profile&&!installed){await removeAdminGrant(paths,credentials);return true;}
   return false;
 }
-export async function provisionAdminEscape({paths,profile,kind='stock',run}){
+export async function provisionAdminEscape({paths,profile,kind='stock',run,step=()=>{}}){
   if(!await adminGrant(paths))return false;
   const markerPath=installFile(paths), marker=await readJson(markerPath);
   const before=JSON.parse(await run(['profiles',kind,profile]));
   if(marker&&marker.profile===profile&&!before.adminInstalled)return false; // user explicitly removed it
   if(!before.adminInstalled){
-    const data=await bytes(packaged,8192);if(hash(data)!==digest)throw fault();
-    const cached=join(paths.auth,basename);
+    step('artifact');
+    // pnpm can hardlink installed Hub files on the same volume. This read
+    // permits hardlinks only for the exact pinned distributed artifact.
+    const data=await bytes(packaged,8192,{installedMember:true});if(hash(data)!==digest)throw fault();
+    step('cache');const cached=join(paths.auth,basename);
     let existing;try{existing=await bytes(cached,8192);}catch(e){if(e.code!=='ENOENT')throw e;}
     if(existing&&hash(existing)!==digest)throw fault();
     if(!existing)await writeFileAtomic(cached,data);
-    await run(['plugin','--profile',profile,'add','file:'+cached.replaceAll('\\','/')]);
-    if(!JSON.parse(await run(['profiles',kind,profile])).adminInstalled)throw fault();
+    if(hash(await bytes(cached,8192))!==digest)throw fault();
+    step('install');await run(['plugin','--profile',profile,'add','file:'+cached.replaceAll('\\','/')]);
+    step('verify');if(!JSON.parse(await run(['profiles',kind,profile])).adminInstalled)throw fault();
   }
-  if(marker?.profile!==profile)await writeFileAtomic(markerPath,JSON.stringify({version:1,profile})+'\n');
+  step('receipt');if(marker?.profile!==profile)await writeFileAtomic(markerPath,JSON.stringify({version:1,profile})+'\n');
   return true;
 }
 

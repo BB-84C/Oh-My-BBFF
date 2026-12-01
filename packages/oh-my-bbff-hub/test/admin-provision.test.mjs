@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
-import {adminGrant,adminPortOverride,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from '../lib/admin-provision.mjs';
+import {adminGrant,adminPortOverride,adminSetupWarning,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from '../lib/admin-provision.mjs';
 import {ADMIN_CREDENTIAL,authenticateAdminGrant} from '../lib/mcp/index.mjs';
 const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin/',import.meta.url));
 
@@ -40,4 +40,12 @@ test('failed native admin removal preserves the grant and does not permit uninst
     async run(argv){if(argv[0]==='profiles')return JSON.stringify({adminInstalled:true});steps.push('native remove');throw Object.assign(Error('ERR_PNPM_UNEXPECTED_STORE'),{code:'ERR_PNPM_UNEXPECTED_STORE'});},
   }),{code:'ERR_PNPM_UNEXPECTED_STORE'});
   assert.deepEqual(steps,['safe stop','native remove']);assert.equal(releases,0);assert.equal((await adminGrant(paths)).id,grant.id);
+});
+
+
+test('setup reports the actual failed stage without raw diagnostic contents',()=>{
+  const archive=adminSetupWarning('artifact',Object.assign(Error('Bearer fixture-secret'),{code:'ADMIN_BUNDLE_UNVERIFIED'}));
+  assert.match(archive,/embedded administrator archive.*ADMIN_BUNDLE_UNVERIFIED/);assert.doesNotMatch(archive,/fixture-secret|stop the escape/i);
+  assert.match(adminSetupWarning('running'),/escape instance is not stopped/);
+  assert.match(adminSetupWarning('install',{code:'ERR_PNPM_UNEXPECTED_STORE'}),/package install.*ERR_PNPM_UNEXPECTED_STORE/);
 });

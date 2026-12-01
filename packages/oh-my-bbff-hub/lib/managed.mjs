@@ -29,7 +29,7 @@ import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
-import {ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
+import {adminSetupWarning,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -297,22 +297,21 @@ export async function managedCommand(command,options={},deps={}){
       await (await openDevices(hubPaths(home))).prepareCredentialRollback();
       return {doorRemoved:true};
     }
-    async function setupAdmin(native,prior,initial=false){
-      if(!deps.adminCredentials)return;
-      const paths=hubPaths(home), key=initial?PROFILE:prior?.escapeProfile??null;
-      if(!key){await ensureAdminGrant(paths,deps.adminCredentials);return;}
-      const row=prior?.instances[key];if(row&&(row.launch||row.process||row.operation||row.desired!=='stopped'))return; // never edit the running escape
-      const run=deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}), kind=prior?.profiles[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
-      const current=JSON.parse(await run(['profiles',kind,key]));
-      if(await refreshAdminOptOut(paths,key,current.adminInstalled,deps.adminCredentials))return;
-      if(!initial)await refuseForeignDsh(adapter,[await ownActor(adapter),...(await confirmedProcesses(prior,home,adapter)),(await readServiceReceipt(home))?.id].filter(Boolean));
-      await ensureAdminGrant(paths,deps.adminCredentials);
-      await provisionAdminEscape({paths,profile:key,kind,run});
-    }
     async function optionalAdmin(native,readPrior,initial=false){
-      if(!deps.adminCredentials)return;
-      try{await setupAdmin(native,await readPrior(),initial);}
-      catch{return 'Hub is available. The optional escape management bundle was not provisioned. Stop the escape instance and rerun setup when ready.';}
+      if(!deps.adminCredentials?.resolve||!deps.adminCredentials?.set)return deps.adminCarrier?adminSetupWarning('credentials'):undefined;
+      let stage='state';const step=value=>{stage=value;};
+      try{
+        const prior=await readPrior(), paths=hubPaths(home), key=initial?PROFILE:prior?.escapeProfile??null;
+        if(!key){step('grant');await ensureAdminGrant(paths,deps.adminCredentials);return;}
+        const row=prior?.instances[key];
+        if(row&&(row.launch||row.process||row.operation||row.desired!=='stopped'))return adminSetupWarning('running');
+        const run=deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}), kind=prior?.profiles?.[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
+        step('stock');const current=JSON.parse(await run(['profiles',kind,key]));
+        step('optOut');if(await refreshAdminOptOut(paths,key,current.adminInstalled,deps.adminCredentials))return;
+        step('writers');if(!initial)await refuseForeignDsh(adapter,[await ownActor(adapter),...(await confirmedProcesses(prior,home,adapter)),(await readServiceReceipt(home))?.id].filter(Boolean));
+        step('grant');await ensureAdminGrant(paths,deps.adminCredentials);
+        step('stock');await provisionAdminEscape({paths,profile:key,kind,run,step});
+      }catch(error){return adminSetupWarning(stage,error);}
     }
     if(saved){
       if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');

@@ -26,7 +26,7 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
     if(command==='setup')parsed=parseArgs({args,options:{profile:{type:'string'},'rollback-door':{type:'boolean'}}}).values;
     else if(command==='pair'&&args.length===1)parsed={name:args[0]};
     else if(command==='pair'||args.length)throw Error('Invalid command arguments');
-    const output=await managedCommand(command,parsed,{adminCredentials});
+    const output=await managedCommand(command,parsed,{adminCredentials,adminCarrier:true});
     if(output.doorRemoved)console.log('Verified door task removed and instance ports released. Install the pinned older Hub bundle, then run setup.');
     else if(command==='setup')console.log(setupOutput(output));
     else console.log(JSON.stringify(output,null,2));
