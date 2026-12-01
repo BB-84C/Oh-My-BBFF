@@ -59,7 +59,7 @@ export async function entryPath(input){
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
 export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false}){
-  let resolved, lastLog=null, cachedToken=null, canaryCookie=null;
+  let resolved, lastLog=null, cachedToken=null, canaryCookie=null, nativeHealth;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
   const childEnv={...env,DSH_HOME:paths.home};
@@ -101,9 +101,13 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
   async function handshake(row){
     if(privateProbe)return {state:'retry'};
-    try{const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      return await nativeHandshake({port:row.backendPort,token,secret:await nativeSigningKey(paths.home)});
-    }catch{return {state:'retry'};}
+    const gen=row.launch.generation;let result={state:'retry'};
+    try{
+      if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
+      result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret:await nativeSigningKey(paths.home)});
+    }catch{/* incomplete startup/credentials remain unverified */}
+    nativeHealth={gen,healthy:result.state==='verified'};
+    return result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
   return {
@@ -202,6 +206,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const gen=row.launch.generation,origin=`http://127.0.0.1:${row.backendPort}`;
       const sample={rss:Number.isFinite(identity.rss)?identity.rss:null,healthy:false};
       if(privateProbe)return {...sample,healthy:await privateProbe(origin,row,identity)};
+      if(actors)return {...sample,healthy:nativeHealth?.gen===gen&&nativeHealth.healthy};
       if(cachedToken?.gen!==gen){cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};canaryCookie=null;}
       if(!cachedToken.token){cachedToken=null;return sample;}
       const signal=AbortSignal.timeout(2000);

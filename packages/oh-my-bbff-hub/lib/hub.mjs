@@ -19,6 +19,7 @@ import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes,tailscalePlan} from './remote/transports.mjs';
 import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {listenerProof} from './listener-proof.mjs';
+import {nativeRoute} from './native-route.mjs';
 import {censusScope} from './census-scope.mjs';
 import {isCommandNonWriter} from './command-proof.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
@@ -41,7 +42,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
   const command=id=>isCommandNonWriter(paths.home,options.registration??{entry:options.entry,exe:options.dshNode},id);
   const supervisors=new Map(), opsByName=new Map(), gates=new Map(), receipts=new Map(), pending=new Map();
   const snapshot=store.snapshot, row=key=>key===DREAMING_PROFILE?snapshot().worker:snapshot().instances[key];
-  let closed=false,timer,unmanaged=false,tail=Promise.resolve(),workerSupervisor,workerControl;
+  let closed=false,timer,routeTimer,handleTimer,unmanaged=false,tail=Promise.resolve(),workerSupervisor,workerControl;
   let proof=null,commissioningHold=false;
   const topology=()=>snapshot().topology;
   if(topology().phase==='partitioned'&&!authorizeTopology){
@@ -134,7 +135,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     await mkdir(p.cwd,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const st=await lstat(p.cwd);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub runtime directory');
     const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:tailscale?[tailscale.hostname]:[],...(isEscape?{overlayFiles:[],heapMiB:undefined}:{})});
-    const verify=listenerProof({adapter,candidate:()=>row(key),ready:()=>checkReady(key),pollMs:0,onLost:()=>gates.get(key)?.dropOld(null)});
+    const verify=adapter.handles?nativeRoute({candidate:()=>row(key),active:r=>base.handle(r)?.active(),handshake:base.handshake,onRetire:()=>gates.get(key)?.dropOld(null)}):listenerProof({adapter,candidate:()=>row(key),ready:()=>checkReady(key),pollMs:0,onLost:()=>gates.get(key)?.dropOld(null)});
     listenerProofs.set(key,verify);
     await bindInstanceGate(key,base,verify);
     const ops={...base,async preflight(){
@@ -146,7 +147,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       return await base.preflight();
     },async probe(r,identity){
       await authorized(key);
-      return await adapter.listener(r.backendPort)===identity.pid?base.probe(r,identity):{healthy:false};
+      return adapter.handles||await adapter.listener(r.backendPort)===identity.pid?base.probe(r,identity):{healthy:false};
     }};
     opsByName.set(key,ops);
     supervisors.set(key,makeSupervisor({store,ops,profile:key,exclusive,fresh,memoryLimit:options.memoryLimit}));
@@ -479,8 +480,12 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
   }catch(e){await Promise.allSettled([...gates.values()].map(g=>g.close()));throw e;}
   return {supervisors,worker:workerSupervisor,hasPending:()=>pending.size>0,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
     observe:fn=>passive(()=>fn(adapter)),
-    start(){timer=setInterval(kick,5000);timer.unref();kick();},
-    async close(){closed=true;clearInterval(timer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
+    start(){
+      timer=setInterval(kick,5000);timer.unref();kick();
+      if(adapter.handles){routeTimer=setInterval(()=>{for(const [k,proof] of listenerProofs)if(k!==DREAMING_PROFILE)void proof.verify({poll:true});},15000);routeTimer.unref();
+        handleTimer=setInterval(()=>{for(const proof of listenerProofs.values())proof.pulse?.();},2000);handleTimer.unref();}
+    },
+    async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
     instances:viewer=>({schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:censusStatus(),unmanaged:{detected:unmanaged},viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local))}),
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,cookie){
@@ -539,9 +544,9 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
   api.listen({port,host:'127.0.0.1',exclusive:true});
   await once(api,'listening'); // singleton acquired before any directory write
-  let timer,startLegacy,legacyRoutes;
+  let timer,startLegacy,legacyRoutes,legacyRouteTimer,legacyHandleTimer;
   let closing;
-  const close=()=>closing??=(async()=>{clearInterval(timer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();void legacyProof?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;await legacyRefresh;await rescue?.close();})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearInterval(legacyRouteTimer);clearInterval(legacyHandleTimer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();void legacyProof?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;await legacyRefresh;await rescue?.close();})();
   try{
     const requested=hubPaths(home,profile);
     let actualHome;
@@ -586,7 +591,8 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     const saved=store.snapshot().instances[profile];
     if(saved.publicPort!==null&&publicPort!==undefined&&publicPort!=='auto'&&publicPort!==saved.publicPort)throw Error('Public port is already assigned for this profile');
     const requestedPublic=saved.publicPort??publicPort;
-    legacyProof=listenerProof({adapter:legacyCensus.adapter,candidate:()=>store?.snapshot().instances[profile],ready,pollMs:0,onLost:()=>gate?.dropOld(null)});
+    const legacyCandidate=()=>store?.snapshot().instances[profile];
+    legacyProof=adapter.handles?nativeRoute({candidate:legacyCandidate,active:r=>ops?.handle(r)?.active(),handshake:r=>ops.handshake(r),onRetire:()=>gate?.dropOld(null)}):listenerProof({adapter:legacyCensus.adapter,candidate:legacyCandidate,ready,pollMs:0,onLost:()=>gate?.dropOld(null)});
     bindGate=async requested=>{
       if(gatePort)return;
       gate=createGate({devices,onError,onConnectError:legacyProof.connectionError,endpoint:req=>directLoopback(req,gatePort)?{authority:req.headers.host,scheme:'http',local:true,hubUrl:`http://127.0.0.1:${port}/`}:webRoutes.get(req.headers.host),
@@ -604,7 +610,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     tailControl=tailscaleControl(servePlan,{snapshotDir:paths.run,run:tailscaleRunner});
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
     const legacyOps=createLaunchOps({paths,hubPort:port,adapter:legacyCensus.adapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
-    ops={...legacyOps,async probe(r,id){return await legacyCensus.adapter.listener(r.backendPort)===id.pid?legacyOps.probe(r,id):{healthy:false};}};
+    ops={...legacyOps,async probe(r,id){return adapter.handles||await legacyCensus.adapter.listener(r.backendPort)===id.pid?legacyOps.probe(r,id):{healthy:false};}};
     supervisor=makeSupervisor({store,ops,profile,fresh:legacyCensus.fresh,memoryLimit:options.memoryLimit});
     startLegacy=()=>{
       if(registered)tunnels=startRelayRoutes(relay,registered,{hub:port,web:gatePort},(p,on)=>relayState.set(p,on));
@@ -620,6 +626,8 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         legacyRefresh=(steady?legacyCensus.sample([port,r.backendPort,r.publicPort],refresh):refresh()).catch(onError).finally(()=>{legacyRefresh=null;});
       };
       timer=setInterval(tick,5000);timer.unref();void tick();
+      if(adapter.handles){legacyRouteTimer=setInterval(()=>void legacyProof.verify({poll:true}),15000);legacyRouteTimer.unref();
+        legacyHandleTimer=setInterval(()=>legacyProof.pulse(),2000);legacyHandleTimer.unref();}
     };
     legacyRoutes={servePlan,relayRoutes:registered};
     }

@@ -45,6 +45,6 @@ export async function nativeHandshake({port,token,secret,request=fetch,now=Date.
   let p;try{p=JSON.parse(serialized.toString('utf8'));}catch{return contradicted;}
   if(p?.version!==1||p.authority!==authority||!Number.isSafeInteger(p.issuedAt)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=p.issuedAt)return contradicted;
   const observed=now();
-  if(p.issuedAt<started-clockSlopMs||p.issuedAt>observed+clockSlopMs||p.expiresAt<=observed)return retry;
+  if(p.issuedAt<started-clockSlopMs||p.issuedAt>observed+clockSlopMs||p.expiresAt<=observed)return {state:'retry',reason:'freshness'};
   return {state:'verified',cookie};
 }
