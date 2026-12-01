@@ -76,6 +76,36 @@
           <div id="units" class="units"></div>
         </section>
 
+        <section id="bootstrapSetup" class="section" hidden aria-labelledby="bootstrapTitle">
+          <header class="section-head"><h2>Profile setup</h2><span class="section-rule" aria-hidden="true"></span></header>
+          <article class="card cutover bootstrap-card">
+            <header class="cutover-head">
+              <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-remote"/></svg></span>
+              <div class="card-id"><h3 id="bootstrapTitle" tabindex="-1">Set up profiles</h3><p id="bootstrapSummary"></p></div>
+            </header>
+            <p id="bootstrapStatus" class="bootstrap-status" role="status" hidden></p>
+            <p id="bootstrapError" class="unit-flash" role="alert" hidden></p>
+            <div class="bootstrap-actions"><button id="bootstrapReview" class="button button-primary" type="button">Review setup</button></div>
+            <details id="bootstrapOptions" class="cutover-details">
+              <summary>Other ways to set up</summary>
+              <fieldset class="bootstrap-choices"><legend class="sr-only">How to set up profiles</legend><div id="bootstrapChoiceRows"></div></fieldset>
+              <p class="shelf-line">A profile decides which tools a workspace opens with. Choose a starting point here; assign workspaces later.</p>
+            </details>
+          </article>
+          <dialog id="bootstrapDialog" class="cutover-dialog" aria-labelledby="bootstrapReviewTitle" aria-describedby="bootstrapReviewIntro">
+            <div class="cutover-dialog-body bootstrap-dialog-body">
+              <h4 id="bootstrapReviewTitle">Review setup</h4>
+              <p id="bootstrapReviewIntro"></p>
+              <ul id="bootstrapChanges" class="cutover-list"></ul>
+              <p id="bootstrapBlockers" class="bootstrap-status" hidden></p>
+              <div class="cutover-actions">
+                <button id="bootstrapBack" class="button" type="button" autofocus>Back</button>
+                <button id="bootstrapConfirm" class="button button-primary" type="button">Set up Hub</button>
+              </div>
+            </div>
+          </dialog>
+        </section>
+
         <section id="cutover" class="section" hidden aria-labelledby="cutoverTitle">
           <header class="section-head">
             <h2>Profile setup</h2><span class="section-rule" aria-hidden="true"></span>
@@ -262,11 +292,29 @@
               <summary><span class="more-label">Create a profile</span></summary>
               <div class="more-body shelf-body">
                 <p id="profileNewLine" class="shelf-line"></p>
-                <form id="profileForm" class="inline-form">
-                  <input id="profileName" class="field" name="profile" aria-label="Name of the new profile" placeholder="Name, for example lab" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" required>
-                  <button id="profileCreate" class="button button-primary" type="submit">Create</button>
+                <form id="profileForm" class="bootstrap-source-form">
+                  <label class="bootstrap-field" for="profileName">Name<input id="profileName" class="field" name="profile" placeholder="For example, research" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+                  <label id="profileSourceWrap" class="bootstrap-field" for="profileSource" hidden>Start from<select id="profileSource" class="field field-select"></select></label>
+                  <button id="profileCreate" class="button button-primary" type="submit">Create profile</button>
                 </form>
+                <div id="profileSourceIssue" class="unit-error unit-caution bootstrap-source-issue" role="status" hidden>
+                  <span class="unit-error-label">Source can’t be copied</span>
+                  <p id="profileSourceReason"></p>
+                  <ul id="profileSourceRows" class="cutover-list"></ul>
+                  <p>Fix the local references in these rows, or choose another source.</p>
+                </div>
                 <p id="profileFlash" class="unit-flash" role="alert" hidden></p>
+              </div>
+            </details>
+            <details id="templateSettings" class="more" hidden>
+              <summary><span class="more-label">Template settings</span></summary>
+              <div class="more-body shelf-body">
+                <p id="templateLine" class="shelf-line"></p>
+                <form id="templateForm" class="inline-form">
+                  <label class="bootstrap-field" for="templateChoice">Profile<select id="templateChoice" class="field field-select"></select></label>
+                  <button id="templateSet" class="button button-primary" type="submit">Set template</button>
+                </form>
+                <p id="templateStatus" class="unit-flash" role="status" hidden></p>
               </div>
             </details>
           </article>

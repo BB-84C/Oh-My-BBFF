@@ -931,7 +931,7 @@ function bundleRow(profile,bundle,removable,frozen){
 }
 function paintShelf(row){
   const shelf=shelfFor(row.profile), {ref}=shelf, detail=inventories.get(row.profile), base=registry.baseProfile;
-  const worker=row.role==='dreaming', tag=worker?'Private worker':row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
+  const worker=row.role==='dreaming', tag=worker?'Private worker':bootFeature()&&row.profile===bootstrap.data.templateProfile?'Template':row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
   ref.tag.hidden=!tag;put(ref.tag,tag);
   const working=row.busy===true||busyProfiles.has(`profile:${row.profile}`);
   put(ref.sync,working?'Working…':SYNC[row.sync]??'');
@@ -994,6 +994,7 @@ function paintProfiles(){
   $('profileNew').hidden=!base;
   put($('profileNewLine'),`It starts as a copy of ${base}, with the same plugins. You can add or remove plugins afterwards.`);
   $('profileName').disabled=$('profileCreate').disabled=!online||busyProfiles.has('profile:');
+  paintSourceCreate();
 }
 // One profile's own message line. It stays until the next attempt, so a refusal is not missed.
 function tell(profile,message){
@@ -1167,6 +1168,7 @@ function paint(){
   paintRemote();
   paintDevices();
   paintProfiles();
+  paintProfileSetup();
   paintAtlas();
   paintDream();
   paintCutover();
@@ -1226,7 +1228,7 @@ async function refresh(){
   }catch{
     online=false;
     show(app.dataset.view==='signin'?'signin':'offline');
-  }finally{inflight=false;void readCutover();}
+  }finally{inflight=false;void readCutover();void readProfileSetup();}
 }
 
 async function act(profile,name){
@@ -1304,7 +1306,7 @@ $('profileRows').addEventListener('click',event=>{
   else if(button===shelf.ref.planGo)void applySync(profile);
   else if(button===shelf.ref.planNo){shelf.plan=null;paint();shelf.ref.syncGo.focus();}
 });
-$('profileForm').addEventListener('submit',event=>{event.preventDefault();void createProfile();});
+$('profileForm').addEventListener('submit',event=>{event.preventDefault();if(bootFeature())createFromSource();else void createProfile();});
 $('portForm').addEventListener('submit',event=>{event.preventDefault();void previewPort(false);});
 $('portSwap').onclick=()=>void previewPort(true);
 $('portGo').onclick=()=>void confirmPort();
@@ -1357,6 +1359,200 @@ $('deviceRows').addEventListener('click',event=>{
   if(button&&!button.disabled)void revokeDevice(button.dataset.revoke,button.dataset.name);
 });
 
+// Candidate for the proposed post-0.4 profile-setup API. Older Hubs retain their existing form.
+const bootstrap={data:null, selected:null, read:false, absent:false, next:0, busy:false, receipt:null, uncertain:false, preview:null, error:'', optionsKey:'', catalogKey:''};
+const BOOT_CHOICES={
+  'keep-web':['Keep my current Web','Mark it as the template and add a separate clean escape hatch.'],
+  'copy-reset-web':['Copy my Web, then reset it','Copy the current setup into a template. Back up Web before making it the clean escape hatch.'],
+  'clean-bbff':['Start with clean DSH + BBFF','Make a new template and a separate clean escape hatch. Leave my current Web alone.'],
+};
+const bootLocal=()=>viewer?.local===true&&app.dataset.view!=='signin';
+const bootFeature=()=>bootLocal()&&!!bootstrap.data;
+const bootLocked=()=>!online||bootstrap.busy||!!bootstrap.receipt||bootstrap.uncertain||bootstrap.data?.lastOperation?.state==='pending';
+function bootText(node,text){node.hidden=!text;put(node,text);}
+function bootChoice(){return bootstrap.data?.choices?.find(choice=>choice.id===bootstrap.selected)??null;}
+function cleanBBFF(version){return `Clean DSH + BBFF${typeof version==='string'&&version?` ${version}`:''}`;}
+function setupSummary(choice,web){
+  const name=web||'Your existing Web';
+  if(!choice)return web?'No setup option is available right now. Your Web profile is unchanged.':
+    (bootstrap.data?.choices?.some(option=>option.id==='clean-bbff'&&!option.canPreview)?
+      `No Web profile is configured. ${bootstrap.data.choices.find(option=>option.id==='clean-bbff').unavailableReason??'Clean DSH + BBFF is not available yet.'}`:
+      'No Web profile is configured. The Hub does not have a setup option for this installation yet.');
+  if(choice.id==='keep-web')return `Your ${name} profile stays as it is and becomes your template. The Hub adds a separate clean escape hatch.`;
+  if(choice.id==='copy-reset-web')return `The Hub copies ${name} to ${choice.template}, verifies a backup, then resets ${name} to clean DSH. You can undo from this card.`;
+  return `${web?`Your ${name} profile stays as it is. `:''}The Hub adds ${cleanBBFF(choice.bbffVersion??bootstrap.data?.cleanSources?.bbffVersion)} as the template and a separate clean escape hatch.`;
+}
+function paintProfileSetup(){
+  const data=bootstrap.data, shown=bootFeature()&&(data.state!=='ready'||data.undo||data.lastOperation?.kind==='configure');
+  $('bootstrapSetup').hidden=!shown;
+  if(!shown){if($('bootstrapDialog').open)$('bootstrapDialog').close();return;}
+  const first=data.state==='first-run', ready=data.state==='ready', busy=bootLocked();
+  put($('bootstrapTitle'),first?'Set up profiles':ready?'Profiles are ready':'Profile setup needs attention');
+  put($('bootstrapSummary'),first?setupSummary(bootChoice(),data.existingWeb):ready?
+    `${data.templateProfile?`${data.templateProfile} is your template. `:''}${data.undo?.backupVerified?'A verified backup is kept for Undo setup.':'Create a profile, then assign it a workspace.'}`:
+    'The Hub could not verify the finished setup. Keep your backup and review the error before continuing.');
+  const action=$('bootstrapReview');action.hidden=!(first&&data.can?.preview||ready&&data.undo?.canPreview);
+  action.disabled=busy||(first&&!bootChoice()?.canPreview);put(action,ready?'Undo setup':'Review setup');
+  action.classList.toggle('button-primary',first);
+  $('bootstrapOptions').hidden=!first||((data.choices?.length??0)<2);
+  const key=JSON.stringify([data.choices,bootstrap.selected,busy]);
+  if(bootstrap.optionsKey!==key){
+    bootstrap.optionsKey=key;
+    const rows=$('bootstrapChoiceRows');
+    const focused=rows.contains(document.activeElement);
+    rows.replaceChildren(...(data.choices??[]).filter(option=>BOOT_CHOICES[option.id]).map(option=>{
+      const label=document.createElement('label'), radio=document.createElement('input'), text=document.createElement('span');
+      label.className='bootstrap-choice';radio.type='radio';radio.name='bootstrap-choice';radio.value=option.id;
+      radio.checked=option.id===bootstrap.selected;radio.disabled=busy||!option.canPreview;
+      const heading=document.createElement('strong');heading.textContent=option.id==='clean-bbff'?`Start with ${cleanBBFF(option.bbffVersion??data.cleanSources?.bbffVersion)}`:BOOT_CHOICES[option.id][0];
+      const body=document.createElement('span');body.textContent=BOOT_CHOICES[option.id][1];
+      text.append(heading,body);
+      if(!option.canPreview){const why=document.createElement('span');why.className='bootstrap-unavailable';why.textContent=option.id==='copy-reset-web'?'Not available yet':option.unavailableReason??'Not available yet';text.append(why);}
+      label.append(radio,text);return label;
+    }));
+    if(focused)rows.querySelector(':checked')?.focus();
+  }
+  bootText($('bootstrapStatus'),bootstrap.uncertain?'The Hub did not confirm the request. Check its state before trying anything again.':
+    bootstrap.busy||bootstrap.receipt||data.lastOperation?.state==='pending'?'Checking with the Hub…':ready&&!data.undo?.canPreview?data.undo?.unavailableReason??'':'');
+  bootText($('bootstrapError'),bootstrap.error);
+  if(bootstrap.preview&&bootstrap.preview.revision!==data.revision){bootstrap.preview=null;$('bootstrapDialog').close();}
+}
+function setupFailure(op){return op?.state==='failed'?refusal(op.error,'The Hub could not complete the change.'):'';}
+async function readProfileSetup(force=false){
+  if(!bootLocal()){
+    bootstrap.data=null;bootstrap.preview=null;bootstrap.receipt=null;bootstrap.uncertain=false;bootstrap.error='';bootstrap.absent=false;
+    paintProfileSetup();return;
+  }
+  if(bootstrap.read||bootstrap.absent||bootstrap.busy||(!force&&Date.now()<bootstrap.next))return;
+  bootstrap.read=true;
+  try{
+    const r=await get('profile-setup');
+    if(r.status===404){bootstrap.absent=true;return;}
+    if(r.status===401||r.status===403){bootstrap.data=null;paint();return;}
+    if(!r.ok)return;
+    const data=await r.json();
+    if(!bootLocal()||typeof data.revision!=='string')return;
+    const usable=(data.choices??[]).filter(choice=>choice.canPreview===true);
+    if(!usable.some(choice=>choice.id===bootstrap.selected))bootstrap.selected=usable.find(choice=>choice.id===data.recommendedChoice)?.id??usable[0]?.id??null;
+    if(bootstrap.receipt&&bootstrap.receipt.id===data.lastOperation?.id&&data.lastOperation.state!=='pending'){
+      const receipt=bootstrap.receipt;bootstrap.receipt=null;bootstrap.error=setupFailure(data.lastOperation);
+      if(receipt.kind==='create'&&!bootstrap.error){$('profileName').value='';bootText($('profileFlash'),`${receipt.name} was created, stopped, with no workspaces assigned.`);}
+      if(bootstrap.error&&receipt.kind==='create'){rememberSourceError(data.lastOperation.error,receipt.source);bootText($('profileFlash'),sourceIds(data.lastOperation.error).length?'':bootstrap.error);}
+      slowAt=0;
+    }
+    bootstrap.data=data;paint();
+  }catch{}finally{bootstrap.read=false;bootstrap.next=Date.now()+2500;}
+}
+async function requestSetupReview(){
+  const data=bootstrap.data;
+  if(!bootLocal()||!data||bootLocked())return;
+  const undo=data.state==='ready'&&data.undo?.canPreview;
+  if(!undo&&(data.state!=='first-run'||!data.can?.preview||!bootChoice()?.canPreview))return;
+  bootstrap.busy=true;bootstrap.error='';paintProfileSetup();
+  const ask=undo?{action:'undo',receiptId:data.undo.receiptId,expectedRevision:data.revision}:
+    {action:'configure',choice:bootstrap.selected,expectedRevision:data.revision};
+  try{
+    const result=await call('profile-setup/preview',ask), plan=result.body;
+    if(!bootLocal()||bootstrap.data?.revision!==data.revision)return;
+    if(!result.ok||!plan?.planId||plan.action!==ask.action||!undo&&plan.choice!==ask.choice)throw Error(refusal(plan,'Could not load this preview. Nothing changed.'));
+    bootstrap.preview={plan,revision:data.revision};
+    put($('bootstrapReviewTitle'),undo?'Review Undo setup':'Review setup');
+    put($('bootstrapReviewIntro'),plan.disposition==='reset-to-clean'?`Only after a verified backup, ${plan.existingWeb} will be reset to clean DSH. You can undo from this card.`:
+      undo?'The Hub will restore only the setup changes shown below.':'Your current plugins and workspace data stay as they are.');
+    cutoverList($('bootstrapChanges'),(plan.changes??[]).map(row=>`${row.label}: ${row.text}`));
+    const blockers=plan.blockers??[];
+    bootText($('bootstrapBlockers'),blockers.map(row=>`${row.label}: ${row.message}`).join(' · '));
+    const button=$('bootstrapConfirm');put(button,undo?'Confirm undo':'Set up Hub');button.disabled=plan.canApply!==true||!!blockers.length;
+    $('bootstrapDialog').showModal();
+  }catch(e){bootstrap.error=e.message;}
+  finally{bootstrap.busy=false;paintProfileSetup();}
+}
+async function changeSetup(path,body,kind,name){
+  if(!bootLocal()||bootLocked())return;
+  bootstrap.busy=true;bootstrap.error='';paint();
+  try{
+    const result=await call(path,body);
+    if(!bootLocal())return;
+    if(!result.ok){bootstrap.error=refusal(result.body,'The Hub refused the change. Review the current setup before trying again.');
+      if(kind==='create'){rememberSourceError(result.body,body.source);bootText($('profileFlash'),sourceIds(result.body).length?'':bootstrap.error);}
+      if(kind==='template')bootText($('templateStatus'),bootstrap.error);
+    }else if(result.status===202&&typeof result.body?.operationId==='string')bootstrap.receipt={id:result.body.operationId,kind,name,source:body.source};
+    else{bootstrap.uncertain=true;bootstrap.error='The Hub did not confirm the change.';}
+  }catch{bootstrap.uncertain=true;bootstrap.error='The Hub did not confirm the change.';}
+  finally{bootstrap.busy=false;paint();void readProfileSetup(true);}
+}
+const sourceIds=row=>Array.isArray(row?.rowIds)?row.rowIds.filter(id=>typeof id==='string'&&id):[];
+const sourceKey=source=>source?.kind==='profile'?`profile:${source.profile}`:source?.kind;
+function rememberSourceError(error,source){if(sourceIds(error).length)bootstrap.sourceError={key:sourceKey(source),error};}
+function sourceState(data,value){
+  if(value.startsWith('profile:')){const row=data.profiles?.find(item=>item.name===value.slice(8));return {allowed:row?.canUseAsSource===true,reason:row?.unavailableReason,ids:sourceIds(row)};}
+  if(value==='clean-dsh')return {allowed:data.cleanSources?.dsh===true,ids:[]};
+  if(value==='clean-dsh-bbff')return {allowed:data.cleanSources?.['dsh-bbff']===true,ids:[]};
+  return {allowed:false,ids:[]};
+}
+function paintSourceCreate(){
+  const data=bootstrap.data, source=$('profileSource'), template=$('templateChoice');
+  $('profileSourceWrap').hidden=!bootFeature();$('templateSettings').hidden=!bootFeature();
+  if(!bootFeature())return;
+  $('profileNew').hidden=data.state!=='ready'||data.can?.create!==true&&!bootstrap.receipt;
+  $('templateSettings').hidden=data.state!=='ready';
+  const sources=(data.profiles??[]).filter(row=>row.canUseAsSource||row.unavailableReason||sourceIds(row).length), marks=(data.profiles??[]).filter(row=>row.canMarkTemplate);
+  const key=JSON.stringify([sources,marks,data.cleanSources,data.templateProfile]);
+  if(key!==bootstrap.catalogKey){
+    const prior=source.value, mark=template.value, tr=data.templateProfile;
+    const options=sources.map(row=>[`profile:${row.name}`,`${row.name}${row.name===tr?' · Template':''}${row.canUseAsSource?'':' · Needs fixes'}`]);
+    if(data.cleanSources?.dsh)options.push(['clean-dsh','Clean DSH']);
+    if(data.cleanSources?.['dsh-bbff'])options.push(['clean-dsh-bbff',cleanBBFF(data.cleanSources.bbffVersion)]);
+    source.replaceChildren(...options.map(([value,label])=>new Option(label,value)));
+    const previousTemplate=bootstrap.defaultSource;bootstrap.defaultSource=tr;
+    if(prior&&prior!==`profile:${previousTemplate}`&&options.some(([value])=>value===prior))source.value=prior;
+    else if(sources.some(row=>row.name===tr&&row.canUseAsSource))source.value=`profile:${tr}`;
+    template.replaceChildren(...marks.map(row=>new Option(row.name,row.name)));
+    if(marks.some(row=>row.name===tr))template.value=tr;
+    else if(marks.some(row=>row.name===mark))template.value=mark;
+    bootstrap.catalogKey=key;
+  }
+  put($('profileNewLine'),'Copy the source profile as it is, or start clean. No workspaces move.');
+  const chosen=sourceState(data,source.value), late=bootstrap.sourceError?.key===source.value?bootstrap.sourceError.error:null;
+  const issues=[...new Set([...chosen.ids,...sourceIds(late)])];
+  const showIssue=!!source.value&&(!chosen.allowed||issues.length);
+  $('profileSourceIssue').hidden=!showIssue;
+  put($('profileSourceReason'),late?.message??chosen.reason??'This source cannot be copied as it is.');
+  cutoverList($('profileSourceRows'),issues);
+  if(showIssue)source.setAttribute('aria-describedby','profileSourceIssue');else source.removeAttribute('aria-describedby');
+  const disabled=bootLocked()||data.can?.create!==true;
+  $('profileName').disabled=source.disabled=disabled;$('profileCreate').disabled=disabled||!source.value||showIssue;
+  template.disabled=bootLocked()||data.can?.setTemplate!==true;
+  $('templateSet').disabled=template.disabled||!template.value||template.value===data.templateProfile;
+  put($('templateLine'),`${data.templateProfile?`Current template: ${data.templateProfile}. `:''}This changes the default source, not the profiles you already created.`);
+}
+function wireProfileSetup(){
+  $('bootstrapChoiceRows').onchange=event=>{if(event.target.name==='bootstrap-choice'){bootstrap.selected=event.target.value;paintProfileSetup();}};
+  $('bootstrapReview').onclick=()=>void requestSetupReview();
+  $('bootstrapBack').onclick=()=>$('bootstrapDialog').close();
+  $('bootstrapConfirm').onclick=()=>{
+    const review=bootstrap.preview;
+    if(!review||review.plan.canApply!==true||review.plan.blockers?.length||review.revision!==bootstrap.data?.revision||bootLocked())return;
+    $('bootstrapDialog').close();bootstrap.preview=null;
+    void changeSetup('profile-setup/apply',{planId:review.plan.planId,confirm:true},review.plan.action);
+  };
+  $('profileSource').onchange=()=>{bootstrap.sourceError=null;bootText($('profileFlash'),'');paintSourceCreate();};
+  $('templateChoice').onchange=paintSourceCreate;
+  $('templateForm').onsubmit=event=>{
+    event.preventDefault();const data=bootstrap.data, profile=$('templateChoice').value;
+    if(!bootFeature()||!data.can?.setTemplate||profile===data.templateProfile||!data.profiles?.some(row=>row.name===profile&&row.canMarkTemplate))return;
+    void changeSetup('profile-setup/template',{profile,expectedRevision:data.revision},'template');
+  };
+}
+function createFromSource(){
+  const data=bootstrap.data, profile=$('profileName').value.trim(), value=$('profileSource').value;
+  if(!bootFeature()||!data.can?.create||!profile||!value||bootLocked()||!sourceState(data,value).allowed||bootstrap.sourceError?.key===value)return;
+  const source=value.startsWith('profile:')?{kind:'profile',profile:value.slice(8)}:{kind:value};
+  bootText($('profileFlash'),'');
+  void changeSetup('profiles',{profile,source,expectedRevision:data.revision},'create',profile);
+}
+
+wireProfileSetup();
 $('hubHost').textContent=location.host;
 void refresh();
 setInterval(refresh,2500);
