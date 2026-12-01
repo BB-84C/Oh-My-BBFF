@@ -17,7 +17,7 @@ import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,pl
 import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
 import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
 import {repairHome,verifyRepairGeneration} from './repair.mjs';
-import {readServiceReceipt} from './service.mjs';
+import {readServiceReceipt,portIsFree} from './service.mjs';
 import {compositionDigest,compositionEnvironment} from './composition-seal.mjs';
 import {writeFileAtomic,withFileLock} from './atomic.mjs';
 import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCutoverInput,timeCutover} from './cutover.mjs';
@@ -38,7 +38,7 @@ async function fileHash(path){
  * stricter existing inspector, which admits no listener or DSH generation. */
 export async function inspectCutover({home,port,snapshot,adapter,hubIdentity}){
   const {processes,sessionId,ownerId,parents=[],uninspectablePids=[]}=await adapter.inventory();
-  if(!sessionId||!ownerId||!Array.isArray(processes)||!sameIdentity(hubIdentity,await adapter.inspect(hubIdentity?.pid))||await adapter.listener(port)!==hubIdentity.pid)throw fail('CUTOVER_IDENTITY','Hub listener ownership is not verified.');
+  if(!sessionId||!ownerId||!Array.isArray(processes)||!sameIdentity(hubIdentity,await adapter.inspect(hubIdentity?.pid))||!(adapter.handles?!await portIsFree(port):await adapter.listener(port)===hubIdentity.pid))throw fail('CUTOVER_IDENTITY','Hub listener ownership is not verified.');
   const prior=snapshot(), owned=new Map(),stop=[];
   for(const [profile,row] of managedRows(prior)){
     if(row.operation)throw fail('ACTION_PENDING','Wait for the current managed operation to finish.');
@@ -484,7 +484,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       must(inventory?.ownerId&&inventory.sessionId&&Array.isArray(inventory.processes)&&Array.isArray(inventory.uninspectablePids??[])&&!inventory.uninspectablePids?.length,'Windows process inventory is incomplete.');
       const owned=new Map();
       const hub=hubIdentity??(await readServiceReceipt(home))?.id;
-      if(hub&&sameIdentity(hub,await adapter.inspect(hub.pid))&&await adapter.listener(port)===hub.pid)owned.set(hub.pid,hub);
+      if(hub&&sameIdentity(hub,await adapter.inspect(hub.pid))&&(adapter.handles?!await portIsFree(port):await adapter.listener(port)===hub.pid))owned.set(hub.pid,hub);
       if(caller&&sameIdentity(caller,await adapter.inspect(process.pid))&&caller.ownerId===inventory.ownerId&&caller.sessionId===inventory.sessionId)owned.set(caller.pid,caller);
       const nested=repairHome(home), repairPaths=hubPaths(nested);
       const rescue=(await loadPartitionRecord(paths,repairPaths.state))?.instances?.web;

@@ -28,7 +28,7 @@ test('protected native startup log enables Direct Open after Hub restart, but th
   // Only the run-owned fixture is in scope for offline mutation or signaling.
   const ours=id=>id.commandLine?.toLowerCase().includes(home.toLowerCase());
   const scoped=s=>({...s,processes:s.processes.filter(ours),uninspectablePids:[]});
-  const adapter={...native,inventory:async()=>scoped(await native.inventory()),census:async p=>scoped(await native.census(p)),async terminate(id){assert.ok(ours(id));await native.terminate(id);}};
+  const adapter={...native,inventory:async reason=>scoped(await native.inventory(reason)),async terminate(id){assert.ok(ours(id));await native.terminate(id);}};
   let hub,cookie;
   const boot=()=>serveHub({home,port,entry,env,adapter});
   const request=(p,method='GET')=>fetch(origin+'/api/v1/instances'+p,{method,redirect:'manual',headers:{Origin:origin,Cookie:cookie},signal:AbortSignal.timeout(5000)});

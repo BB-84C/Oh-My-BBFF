@@ -49,6 +49,16 @@ function loadWin32(){
   const nt=ffi.load('ntdll.dll').func('__stdcall','NtQueryInformationProcess','int32',[handle,'uint32','void *','uint32','void *']);
   const adv=ffi.load('advapi32.dll'), security=(name,out,args)=>adv.func('__stdcall',name,out,args);
   const token=security('OpenProcessToken','int',[handle,'uint32','void *']);
+  const securityDescriptor=security('ConvertStringSecurityDescriptorToSecurityDescriptorW','int',['str16','uint32','void *','void *']);
+  const fileSecurity=security('SetFileSecurityW','int',['str16','uint32',handle]);
+  const localFree=bind('LocalFree',handle,[handle]);
+  function secureDirectory(path,sid){
+    if(!/^S-\d(?:-\d+)+$/.test(sid))throw fault('PROCESS_QUERY_FAILED','Cannot establish private Hub ACL');
+    const data=Buffer.alloc(width), sddl=`D:P(A;OICI;FA;;;${sid})(A;OICI;FA;;;SY)`;
+    if(!securityDescriptor(sddl,1,data,null))throw fault('PROCESS_QUERY_FAILED','Cannot build private Hub ACL');
+    const sd=ffi.decode(data,'void *');
+    try{if(!fileSecurity(path,0x80000004,sd))throw fault('PROCESS_QUERY_FAILED','Cannot apply private Hub ACL');}finally{localFree(sd);}
+  }
   const tokenInfo=security('GetTokenInformation','int',[handle,'uint32','void *','uint32','void *']);
   const sidSize=security('GetLengthSid','uint32',[handle]);
   function owner(h){
@@ -76,7 +86,7 @@ function loadWin32(){
   }
   return table={
     open(pid,signal){const h=open(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE|(signal?1:0),0,pid);return invalid(h)?{error:error()}:{handle:h};},
-    close,wait:h=>wait(h,0),scan,terminate:h=>terminate(h,1),
+    close,wait:h=>wait(h,0),scan,secureDirectory,terminate:h=>terminate(h,1),
     metadata(h,pid){
       const cap=Buffer.alloc(4), binary=Buffer.alloc(32768*2), ls=Buffer.alloc(4);cap.writeUInt32LE(binary.length/2);
       if(!image(h,0,binary,cap)||!session(pid,ls))throw fault('PROCESS_QUERY_FAILED','Could not read compatibility process metadata');
@@ -125,7 +135,7 @@ export function makeHandleAdapter({platform=process.platform,load=loadWin32}={})
       close(){if(!closed){closed=true;if(!api.close(handle))throw fault('PROCESS_QUERY_FAILED','Could not close process handle');}}
     });
   }
-  return {open,scan(reason){channel('bbff.hub.identity.scan').publish({reason});return bindings().scan();}};
+  return {open,scan(reason){channel('bbff.hub.identity.scan').publish({reason});return bindings().scan();},secureDirectory:(path,sid)=>bindings().secureDirectory(path,sid)};
 }
 
 /** Do not block the Node event loop or reopen by PID while waiting. */

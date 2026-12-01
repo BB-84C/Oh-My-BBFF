@@ -12,7 +12,8 @@ import {createLaunchOps} from './launch.mjs';
 import {makeSupervisor} from './supervisor.mjs';
 import {openAuth,directLoopback} from './auth.mjs';
 import {makeHttpServer} from './http.mjs';
-import {serviceReceipt,validServiceId} from './service.mjs';
+import {portIsFree,serviceReceipt,validServiceId} from './service.mjs';
+import {advisoryScan} from './advisory-scan.mjs';
 import {writeFileAtomic} from './atomic.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
@@ -21,7 +22,7 @@ import {tailscaleControl,multiTailscaleControl} from './remote/tailscale.mjs';
 import {listenerProof} from './listener-proof.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {censusScope} from './census-scope.mjs';
-import {isCommandNonWriter} from './command-proof.mjs';
+import {hubCommand,isCommandNonWriter} from './command-proof.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
@@ -38,8 +39,12 @@ async function launchDirect(current,ops){
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local});
 
 async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
-  const {adapter,sample,passive,fresh,status:censusStatus}=censusScope(nativeAdapter), listenerProofs=new Map();
-  const command=id=>isCommandNonWriter(paths.home,options.registration??{entry:options.entry,exe:options.dshNode},id);
+  const nativeMode=!!nativeAdapter.handles, scans=nativeMode?advisoryScan(()=>nativeAdapter.inventory('advisory')):null;
+  const scoped=censusScope(nativeAdapter), listenerProofs=new Map(),
+    adapter=nativeMode?{...nativeAdapter,inventory:reason=>reason==='adoption'?scans.read():nativeAdapter.inventory(reason)}:scoped.adapter;
+  const {sample,passive,fresh}=scoped, censusStatus=scans?.status??scoped.status;
+  const native=options.registration??{entry:options.entry,exe:options.dshNode};
+  const command=id=>nativeMode?!!hubCommand(id,native):isCommandNonWriter(paths.home,native,id);
   const supervisors=new Map(), opsByName=new Map(), gates=new Map(), receipts=new Map(), pending=new Map();
   const snapshot=store.snapshot, row=key=>key===DREAMING_PROFILE?snapshot().worker:snapshot().instances[key];
   let closed=false,timer,routeTimer,handleTimer,unmanaged=false,tail=Promise.resolve(),workerSupervisor,workerControl;
@@ -165,9 +170,8 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     // An explicit local stop is durable across Hub restarts and plugin edits.
     const workerStore={snapshot:()=>({instances:{[DREAMING_PROFILE]:row(DREAMING_PROFILE)}}),update:fn=>store.mutate(s=>{fn(s.worker);s.worker.lastTransitionUtc=new Date().toISOString();})};
     const control=(getEndpoint,getSecret)=>partition.createDreamingControl({proof,getEndpoint,getSecret});
-    const verify=listenerProof({adapter,pollMs:0,candidate:()=>row(DREAMING_PROFILE),ready:()=>{
-      const v=workerSupervisor?.view();return v?.status==='READY'&&!v.verificationPending&&!v.operation?row(DREAMING_PROFILE):null;
-    }});
+    const workerReady=()=>{const v=workerSupervisor?.view();return v?.status==='READY'&&!v.verificationPending&&!v.operation?row(DREAMING_PROFILE):null;};
+    const verify=nativeMode?nativeRoute({candidate:()=>row(DREAMING_PROFILE),active:r=>base.handle(r)?.active(),handshake:async()=>({state:workerReady()?'verified':'retry'})}):listenerProof({adapter,pollMs:0,candidate:()=>row(DREAMING_PROFILE),ready:workerReady});
     listenerProofs.set(DREAMING_PROFILE,verify);
     const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,excludePorts:()=>ports(),peer:id=>peer(DREAMING_PROFILE,id),partitionSpec:()=>launchBinding(DREAMING_PROFILE),
       spawnEnv:async spec=>({[partition.CONTROL_ENV]:await partition.workerGenerationSecret(p,spec.generation,{initialize:true})}),
@@ -234,10 +238,12 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
     const {backendPort,competingPids,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
-    return {...safe,status,lastError:!gate?'Assigned public port is unavailable':local?v.lastError:v.lastError?'Instance needs local attention':null,
+    const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
+    const competing=expected&&unmanaged?'WARNING: another serving DSH could share this storage. Inspect ownership before starting another instance.':null;
+    return {...safe,status,lastError:!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
       sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
-      can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
+      can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
   }
   function queue(kind,target,viewer,fn,{resource=target,className=kind}={}){
     if(closed||pending.has(resource))throw failure('ACTION_PENDING');
@@ -438,14 +444,14 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       if(!gates.has(key)){
         const p=row(key).publicPort;
         let free=p===null;
-        if(!free)try{free=await adapter.listener(p)===null;}catch{}
+        if(!free)try{free=nativeMode?await portIsFree(p):await adapter.listener(p)===null;}catch{}
         if(free)await bindInstanceGate(key,opsByName.get(key),listenerProofs.get(key));
       }
       await tick(key);
     }
     await workerSupervisor?.tick();await listenerProofs.get(DREAMING_PROFILE)?.verify();
     try{
-      const s=await adapter.inventory();
+      const s=nativeMode?await scans.read():await adapter.inventory();if(!s)return;
       const owned=new Map();
       for(const ctl of [...supervisors.values(),...(workerSupervisor?[workerSupervisor]:[])]){
         const {pid,profile,verificationPending,status}=ctl.view(), p=row(profile)?.process;
@@ -453,16 +459,16 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
       }
       const descendant=ownedDescendants(s,owned);
       unmanaged=s.processes.some(x=>(!x.ownerId||x.ownerId===s.ownerId)&&!sameIdentity(x,owned.get(x.pid))&&!descendant(x))||(s.uninspectablePids?.length??0)>0;
-    }catch{unmanaged=true;}
+    }catch{if(!nativeMode)unmanaged=true;}
   };
   let refreshing, lastSteadyCensus=-Infinity;
   const kick=()=>{
     if(closed)return;
     // Serve verification is independent of the native process census.
-    void expose?.status();
+    if(!nativeMode)void expose?.status();
     if(refreshing)return;
     const s=snapshot(), rows=managedRows(s).map(([,r])=>r);
-    const steady=!!nativeAdapter.census&&!pending.size&&rows.every(r=>!r.operation&&(r.desired==='stopped'?!r.launch:!!r.launch&&!!r.process));
+    const steady=!nativeMode&&!!nativeAdapter.census&&!pending.size&&rows.every(r=>!r.operation&&(r.desired==='stopped'?!r.launch:!!r.launch&&!!r.process));
     if(steady&&Date.now()-lastSteadyCensus<30000)return;
     if(steady)lastSteadyCensus=Date.now();
     const probe=()=>refresh();
@@ -473,13 +479,13 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     for(const k of Object.keys(snapshot().instances))await attach(k);
     await attachWorker();
     await expose?.reconcileJournal();
-    if(expose)void expose.status();
+    if(expose&&!nativeMode)void expose.status();
     if(!options.preserveRuntime)for(const k of supervisors.keys()){
       const r=row(k);if(!r.launch&&r.desired!==(r.autoStart?'running':'stopped'))await store.update(x=>{x.desired=x.autoStart?'running':'stopped';},k);
     }
   }catch(e){await Promise.allSettled([...gates.values()].map(g=>g.close()));throw e;}
   return {supervisors,worker:workerSupervisor,hasPending:()=>pending.size>0,remote,tailscale:expose,published:host=>{const r=hubRoute();return host===r?.authority?r:null;},call,
-    observe:fn=>passive(()=>fn(adapter)),
+    observe:fn=>nativeMode?(scans.value()?fn({...adapter,inventory:async()=>scans.value()}):Promise.reject(Error('No verified ownership scan yet'))):passive(()=>fn(adapter)),
     start(){
       timer=setInterval(kick,5000);timer.unref();kick();
       if(adapter.handles){routeTimer=setInterval(()=>{for(const [k,proof] of listenerProofs)if(k!==DREAMING_PROFILE)void proof.verify({poll:true});},15000);routeTimer.unref();
@@ -558,7 +564,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       native=cutoverNative({home:actualHome,port,registration:options.registration,adapter,tailscaleRunner,env:options.env});
       if(boot?.phase==='held'){
         identity=await adapter.inspect(process.pid);
-        if(identity&&await adapter.listener(port)===process.pid){
+        if(identity&&(adapter.handles?!await portIsFree(port):await adapter.listener(port)===process.pid)){
           boot=await finishRepairedCutover({home:actualHome,check:()=>native.checkTarget({hubIdentity:identity,requireStopped:true})});
           if(boot?.phase==='applied')options.overlayFiles=boot.exact.input.overlayFiles;
         }
@@ -609,7 +615,9 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(servePlan)addRoutes(servePlan.hub,{...servePlan.web,scheme:'https',origin:`https://${servePlan.web.authority}`});
     tailControl=tailscaleControl(servePlan,{snapshotDir:paths.run,run:tailscaleRunner});
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
-    const legacyOps=createLaunchOps({paths,hubPort:port,adapter:legacyCensus.adapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
+    const legacyScans=adapter.handles?advisoryScan(()=>adapter.inventory('advisory')):null;
+    const legacyAdapter=legacyScans?{...adapter,inventory:reason=>reason==='adoption'?legacyScans.read():adapter.inventory(reason)}:legacyCensus.adapter;
+    const legacyOps=createLaunchOps({paths,hubPort:port,adapter:legacyAdapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
     ops={...legacyOps,async probe(r,id){return adapter.handles||await legacyCensus.adapter.listener(r.backendPort)===id.pid?legacyOps.probe(r,id):{healthy:false};}};
     supervisor=makeSupervisor({store,ops,profile,fresh:legacyCensus.fresh,memoryLimit:options.memoryLimit});
     startLegacy=()=>{
@@ -617,9 +625,9 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       let sampled=-Infinity;
       const tick=()=>{
         if(legacyRefresh)return;
-        void tailControl.status();
+        if(legacyScans)void legacyScans.read().catch(onError);else void tailControl.status();
         const r=store.snapshot().instances[profile], v=supervisor.view();
-        const steady=!!adapter.census&&!supervisor.isActionPending()&&!r.operation&&(r.desired==='stopped'?!r.launch:!!r.process&&v.status!=='STARTING');
+        const steady=!legacyScans&&!!adapter.census&&!supervisor.isActionPending()&&!r.operation&&(r.desired==='stopped'?!r.launch:!!r.process&&v.status!=='STARTING');
         if(steady&&Date.now()-sampled<30000)return;
         if(steady)sampled=Date.now();
         const refresh=async()=>{await supervisor.tick();await legacyProof.verify();gate?.dropOld(store.snapshot().instances[profile].launch?.generation??null);};

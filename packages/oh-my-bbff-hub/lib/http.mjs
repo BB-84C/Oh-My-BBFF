@@ -72,7 +72,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       }
       if(migration?.frozen()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'CUTOVER_IN_PROGRESS'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list());
-      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local,passive:true})});
+      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local,passive:!local||u.searchParams.get('diagnostics')!=='1'})});
       if(method==='POST'&&path==='/api/v1/remote/tailscale'){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});
         if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'BAD_REQUEST'});

@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { sameIdentity } from './windows.mjs';
 import {generationHandles} from './generation-handle.mjs';
+import {portIsFree} from './service.mjs';
 import {nativeHandshake,nativeSigningKey} from './native-handshake.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from './native-stop.mjs';
 const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
@@ -87,8 +88,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return unknown;
   }
   const occupied=async()=>{
-    const list=await adapter.inventory();
-    if((await unverified(list)).length)throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
+    const list=await adapter.inventory('launch');
+    if(list.uninspectablePids?.length||(await unverified(list)).length)throw Object.assign(Error('A DSH process may already share this home; stop the competing launch before using Hub'),{code:'CONFLICT'});
     return list;
   };
   async function receipt(row){
@@ -110,8 +111,11 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
+  let unproven;
   return {
-    handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),
+    handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),usesNativeHandles:!!actors,
+    allowRecovery:()=>{unproven=null;},usesNativeHandles:!!actors,
+    allowRecovery:()=>{unproven=null;},
     async retire(row){await actors?.retire(row);if(actors)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
@@ -137,11 +141,16 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       // A matching PID is not enough: verify the saved birth, owner/session,
       // actual executable/argv, and immutable launch receipt for this profile.
       if(!row?.launch||!sameIdentity(row.process,candidate))return false;
-      try{return matchesSpec(candidate,await receipt(row))&&(!requireListener||await adapter.listener(row.backendPort)===candidate.pid);}catch{return false;}
+      try{
+        if(!matchesSpec(candidate,await receipt(row)))return false;
+        if(actors){const proof=await actors.adopt(row);if(proof.state!=='owned')return false;
+          return !requireListener||paths.profile==='bbff-dreaming'||(await handshake(row)).state==='verified';}
+        return !requireListener||await adapter.listener(row.backendPort)===candidate.pid;
+      }catch{return false;}
     },
     async prepare(generation,row){
       const port=stablePort&&row.backendPort!==null?row.backendPort:await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
-      if(stablePort&&await adapter.listener(port)!==null)throw Error('Assigned backend port is not available');
+      if(stablePort&&!(actors?await portIsFree(port):await adapter.listener(port)===null))throw Error('Assigned backend port is not available');
       const files=paths.generation(generation);
       const partition=await partitionSpec?.();
       const common=stock?[]:overlayFiles;
@@ -174,9 +183,12 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(actors&&row.process){
         const found=await actors.adopt(row);
         if(found.state!=='owned')return found;
-        return {...found,competingPids:(await unverified(await adapter.inventory(),found.identity)).map(x=>x.pid)};
+        return found;
       }
-      const list=await adapter.inventory();
+      if(actors&&unproven?.generation===spec.generation&&Date.now()-unproven.at<300000)return {state:'unknown',reason:'Generation is blocked pending an ownership scan'};
+      if(actors)unproven={generation:spec.generation,at:Date.now()};
+      const list=await adapter.inventory('adoption');
+      if(!list)return {state:'unknown',reason:'Generation is blocked until the next ownership scan'};
       if(!list.sessionId)return conflict('Not in an interactive login session');
       const report=async identity=>({state:'owned',identity,competingPids:(await unverified(list,identity)).map(x=>x.pid)});
       if(row.process){const observed=await adapter.inspect(row.process.pid);
@@ -220,7 +232,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     },
     async exchangeAt(row,authority,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      if(!token||!(verified?verified():await adapter.listener(row.backendPort)===row.process?.pid))return null;
+      if(!token||!(verified?verified():actors?(await handshake(row)).state==='verified':await adapter.listener(row.backendPort)===row.process?.pid))return null;
       return new Promise((resolve,reject)=>{
         const req=httpGet({hostname:'127.0.0.1',port:row.backendPort,path:'/?token='+token,headers:{Host:authority},signal:AbortSignal.timeout(2500)},res=>{
           res.resume();const cookies=res.headers['set-cookie']??[], cookie=cookies[0];
@@ -230,7 +242,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     },
     async openNative(row,verified){
       const token=parseLaunchToken(await readHead(paths.generation(row.launch.generation).log),row.backendPort);
-      if(!token||!(verified?verified():await adapter.listener(row.backendPort)===row.process?.pid))return null;
+      if(!token||!(verified?verified():actors?(await handshake(row)).state==='verified':await adapter.listener(row.backendPort)===row.process?.pid))return null;
       const location=`http://127.0.0.1:${row.backendPort}/`;
       const response=await fetch(location+'?token='+token,{redirect:'manual',signal:AbortSignal.timeout(2500)});
       await response.body?.cancel();

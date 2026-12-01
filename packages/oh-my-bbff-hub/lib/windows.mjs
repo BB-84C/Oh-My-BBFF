@@ -1,30 +1,31 @@
 import {fileURLToPath} from 'node:url';
+import {lstat} from 'node:fs/promises';
 import {windowsPowerShell} from './windows-powershell.mjs';
-import {makeHandleAdapter} from './native-handle.mjs';
+import {makeHandleAdapter,waitProcessExit} from './native-handle.mjs';
+import {nativeInventory} from './native-inventory.mjs';
 const helper=fileURLToPath(new URL('./windows-identity.ps1',import.meta.url));
 const fields=['pid','creationKey','executable','commandLine','sessionId','ownerId'];
 export const sameIdentity=(a,b)=>!!a&&!!b&&fields.every(k=>a[k]===b[k]);
-export function windowsAdapter(platform=process.platform) {
-  const call=async args=>{
-    if(platform!=='win32')throw Object.assign(Error('UNSUPPORTED: Hub child lifecycle has only a Windows implementation'),{code:'UNSUPPORTED'});
-    let stdout;
-    try{({stdout}=await windowsPowerShell(['-File',helper,...args],{timeout:args[0].startsWith('terminate')?65000:12000,maxBuffer:2*1024*1024}));}
-    catch(e){throw Error('Windows process verification failed; no replacement was started',{cause:e});}
-    return JSON.parse(stdout.trim());
-  };
+// Backward-compatibility test witness, not a runtime ownership adapter.
+export async function legacyWindowsInspection(args){
+  const {stdout}=await windowsPowerShell(['-File',helper,...args],{timeout:12000,maxBuffer:2*1024*1024});
+  return JSON.parse(stdout.trim());
+}
+export function windowsAdapter(platform=process.platform){
+  const handles=platform==='win32'?makeHandleAdapter({platform}):undefined;
+  const unsupported=()=>{throw Object.assign(Error('UNSUPPORTED: Hub child lifecycle has only a Windows implementation'),{code:'UNSUPPORTED'});};
+  function inspect(pid){const h=handles?handles.open(pid):unsupported();try{return h?.active()?h.metadata():null;}finally{h?.close();}}
+  async function terminate(expected){
+    const h=handles?handles.open(expected.pid,{creationKey:expected.creationKey,signal:true}):unsupported();
+    try{if(!h?.active())return;if(!sameIdentity(h.metadata(),expected))throw Error('Process identity changed');h.terminate();if(!await waitProcessExit(h,5000))throw Error('Exact handle did not exit');}
+    finally{h?.close();}
+  }
   return {
-    get supported(){return platform==='win32';},
-    handles:platform==='win32'?makeHandleAdapter({platform}):undefined,
-    inspect:pid=>call(['identity',String(pid)]),inventory:()=>call(['inventory',String(process.pid)]),listener:port=>call(['listener',String(port)]),
-    census:ports=>call(['census',String(process.pid),Buffer.from(JSON.stringify([...new Set(ports)])).toString('base64')]),
-    async terminateHub(expected){
-      const confirmed=await call(['terminate-hub',String(expected.pid),Buffer.from(JSON.stringify(expected)).toString('base64')]);
-      if(!confirmed)throw Error('STOP_UNVERIFIED: exact Hub process handle was not terminated');
-    },
-    async terminate(expected){
-      const confirmed=await call(['terminate',String(expected.pid),Buffer.from(JSON.stringify(expected)).toString('base64')]);
-      if(!confirmed)throw Error('STOP_UNVERIFIED: exact process handle was not terminated');
-    },
-    async privateDirectory(path){if(platform==='win32')await call(['private','0',Buffer.from(path).toString('base64')]);}
+    get supported(){return platform==='win32';},handles,
+    async inspect(pid){return inspect(pid);},
+    async inventory(reason){return handles?nativeInventory(handles,reason):unsupported();},
+    terminate,terminateHub:terminate,
+    async privateDirectory(path){if(!handles)return;const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub directory');
+      const id=inspect(process.pid);if(!id)throw Error('Cannot secure the Hub workspace');handles.secureDirectory(path,id.ownerId);},
   };
 }

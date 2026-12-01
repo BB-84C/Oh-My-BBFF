@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {windowsAdapter} from '../lib/windows.mjs';
+import {legacyWindowsInspection} from '../lib/windows.mjs';
 const native=await import('../lib/native-handle.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/native-handle.mjs',import.meta.url).href)return {};throw e;});
 const {legacyTicks,legacyBirthMatches,makeHandleAdapter}=native;
 
@@ -35,7 +35,7 @@ test('owned handles observe detached exit, distinguish a wrong birth, and close 
   const [first,second]=handles;
   assert.notEqual(first.filetime,second.filetime);
   assert.equal(legacyBirthMatches(first.filetime,legacyTicks(second.filetime)),false);
-  const wmi=await windowsAdapter().inspect(first.pid);assert.ok(wmi?.creationKey);assert.equal(legacyBirthMatches(first.filetime,wmi.creationKey),true);
+  const wmi=await legacyWindowsInspection(['identity',String(first.pid)]);assert.ok(wmi?.creationKey);assert.equal(legacyBirthMatches(first.filetime,wmi.creationKey),true);
   assert.ok(first.rss()>0);
   const deadline=setTimeout(()=>{},15_000);t.after(()=>clearTimeout(deadline));
   assert.deepEqual(await Promise.all(exits),[[259,null],[17,null]]);

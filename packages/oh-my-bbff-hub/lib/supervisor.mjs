@@ -10,6 +10,8 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
+  let blocked=null;
+  const block=message=>{blocked={generation:row().launch?.generation??null,at:now()};status='BLOCKED';lastError=message;};
   function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation,lastStop};}
   async function fail(msg){
     await retire(row());
@@ -18,7 +20,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
   }
   const startGeneration=()=>fresh(()=>exclusive(async()=>{
     const gen=randomUUID();
-    try {await ops.preflight();} catch(e) {if(e.code==='UNSUPPORTED'){status='FAILED';lastError=e.message;}else conflict(e.message);return;}
+    try {await ops.preflight();} catch(e) {if(e.code==='UNSUPPORTED'){status='FAILED';lastError=e.message;}else if(ops.usesNativeHandles)block(e.message);else conflict(e.message);return;}
     try{
       const spec=await ops.prepare(gen,row());
       await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;});
@@ -52,12 +54,14 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
   });
   async function tickInner(){
     let r=row();
+    if(blocked){if(blocked.generation===(r.launch?.generation??null)&&now()-blocked.at<300000&&!r.operation)return;blocked=null;}
     if(!r.launch){if(r.desired==='stopped'){status='STOPPED';lastError=null;competingPids=[];return;} if(r.retry.latched){status='FAILED';return;}if(r.retry.nextAttemptAtUtc&&now()<Date.parse(r.retry.nextAttemptAtUtc)){status='BACKOFF';return;}await startGeneration();return;}
     if(r.operation && status!=='CONFLICT'){await stopGeneration(r.operation.kind);return;}
     if(r.operation)return; // failed stop: manual retry only
     const found=await reconcile(r);
     competingPids=found.competingPids??[];
     if(found.state==='unknown'){
+      if(ops.usesNativeHandles){verificationFailures=1;block(found.reason??'Cannot verify DSH ownership');return;}
       if(++verificationFailures>=3)conflict(found.reason??'Cannot verify DSH ownership');
       else if(status==='STOPPED'&&r.desired==='running')status='STARTING';
       return;
@@ -85,7 +89,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),fresh
   };
   const action=async name=>{
     if(pending||closed)throw Object.assign(Error('Another Hub operation is pending'),{code:'BUSY'});
-    pending=name;
+    pending=name;blocked=null;ops.allowRecovery?.();
     actionWork=(async()=>{
       if(probeWork)await probeWork.catch(()=>{});
       if(name==='stop')return await stopGeneration('stop');

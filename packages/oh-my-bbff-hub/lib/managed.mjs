@@ -150,11 +150,11 @@ async function currentProcesses(home,adapter,profile){
 }
 const isCandidate=(r,rows)=>!r.ownerId||r.ownerId===rows.ownerId;
 export async function refuseForeignDsh(adapter,known){
- const rows=await adapter.inventory();
+ const rows=await adapter.inventory('launch');
  const foreign=rows.processes.filter(r=>isCandidate(r,rows)&&!known.some(p=>sameIdentity(r,p)));
  const unseen=rows.uninspectablePids?.filter(Number.isInteger)??[];
  if(unseen.length)console.warn('Could not inspect these Node/DSH command lines: '+unseen.join(', ')+'.');
- if(foreign.length)throw Object.assign(Error(`Stop DSH first. Other possible DSH processes: ${foreign.map(p=>p.pid).filter(Number.isInteger).join(', ')||'unknown'}. Nothing was stopped.`),{code:'DSH_ALREADY_RUNNING'});
+ if(foreign.length||adapter.handles&&unseen.length)throw Object.assign(Error(`Stop DSH first. Other possible DSH processes: ${[...foreign.map(p=>p.pid),...unseen].filter(Number.isInteger).join(', ')||'unknown'}. Nothing was stopped.`),{code:'DSH_ALREADY_RUNNING'});
 }
 // Keep the exact Windows inventory, not the subset saved in Hub state.
 // An uninspectable process is uncertainty, not permission to move a writer's files.
@@ -166,8 +166,8 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
     if(!sample.sessionId||!Array.isArray(sample.processes))throw Error('Offline cutover process inventory is incomplete');
     const foreign=sample.processes.filter(row=>!allowed||!sameIdentity(row,allowed));
     const uncertain=(sample.uninspectablePids??[]).map(pid=>({pid,unverified:true}));
-    const hub=await adapter.listener(hubPort);
-    return [...foreign,...uncertain,...(hub!==null?[{pid:hub,hubListener:true}]:[])];
+    const occupied=!await freePort(adapter,hubPort);
+    return [...foreign,...uncertain,...(occupied?[{pid:null,hubListener:true}]:[])];
   };
 }
 
@@ -356,8 +356,10 @@ async function restartHub(saved,service,adapter,web,task){
     startAttempted=true;
     const started=await service('start');
     if(!started.running||!started.creationKey||started.creationKey===task.runtime?.creationKey)throw Error('The new Hub listener could not be verified');
-   const serviceId=(await readServiceReceipt(home))?.id;
-   if(started.pid!==serviceId?.pid||(!adapter.handles&&await adapter.listener(hubPort)!==started.pid)||!await actorLive(adapter,serviceId))throw Error('The new Hub identity could not be verified');
+   if(adapter.handles){
+     const identity=(await readServiceReceipt(home))?.id;
+     if(started.pid!==identity?.pid||!await actorLive(adapter,identity))throw Error('The new Hub identity could not be verified');
+   }else if(await adapter.listener(hubPort)!==started.pid)throw Error('The new Hub listener could not be verified');
     const result=await wait('Timed out waiting for the new Hub to adopt DSH',async()=>{
       const data=await web.instances();
       if(data.version!==manifest.version)throw Error('The registered task did not start Hub '+manifest.version);

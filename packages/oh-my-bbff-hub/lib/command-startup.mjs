@@ -1,11 +1,7 @@
 /** Command application for the dedicated, storage-free DSH profile. */
 import {main} from '../bin/oh-my-bbff-hub.mjs';
 import {redactLog} from './launch.mjs';
-import {realpath} from 'node:fs/promises';
-import {resolveDshHome} from './hub-paths.js';
-import {dshInvocation} from './managed.mjs';
-import {windowsAdapter} from './windows.mjs';
-import {commandServices,publishCommandProof} from './command-proof.mjs';
+import {commandServices} from './command-proof.mjs';
 export const name='bbff-hub-command';
 export const inject=['cmdlineArgs','appExit','appReady','profileContext'];
 export function apply(ctx){
@@ -13,17 +9,12 @@ export function apply(ctx){
   const argv=[...ctx.cmdlineArgs.get()];
   return ctx.appReady.onReady(()=>{
     void (async()=>{
-      let code=0, release;
+      let code=0;
       try{
-        const getService=key=>ctx.get(key);
-        if(commandServices.some(getService))throw Error('Hub command profile must not mount native storage, sessions, Web or Schedule');
-        if(process.platform==='win32')try{
-          const home=await realpath(resolveDshHome()), native=await dshInvocation(), id=await windowsAdapter().inspect(process.pid);
-          release=await publishCommandProof({home,native,id,bundles:ctx.profileContext.startedBundles,getService});
-        }catch{/* An unverified process is not exempt from census. */}
+        if(commandServices.some(key=>ctx.get(key)))throw Error('Hub command profile must not mount native storage, sessions, Web or Schedule');
+        if(argv[0]==='setup'&&ctx.profileContext.startedBundles?.some(x=>!['@deepseek-ai/dsh-base','oh-my-bbff-hub'].includes(x)))throw Error('Hub setup requires the dedicated storage-free command composition');
         await main(argv,{carrier:true});
       }catch(e){console.error('dsh bbff-hub: '+redactLog(String(e?.message??'Command failed')));code=1;}
-      finally{await release?.();}
       ctx.appExit(code);
     })();
   });

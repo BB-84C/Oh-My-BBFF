@@ -308,8 +308,9 @@ function paintRemote(){
   const extra=['conflict','unavailable'].includes(state)?'':plan.lastError??'';
   $('reachError').hidden=!extra;put($('reachErrorText'),extra);
   const apply=can('remote')&&plan.canApply===true, remove=can('remote')&&plan.canRemove===true;
-  $('reachApply').hidden=!apply;$('reachRemove').hidden=!remove;$('reachActions').hidden=!apply&&!remove;
-  $('reachApply').disabled=$('reachRemove').disabled=!online||reachBusy;
+  const canCheck=can('remote')&&plan.configured!==false;
+  $('reachApply').hidden=!apply;$('reachRemove').hidden=!remove;$('reachCheck').hidden=!canCheck;$('reachActions').hidden=!apply&&!remove&&!canCheck;
+  $('reachApply').disabled=$('reachRemove').disabled=$('reachCheck').disabled=!online||reachBusy;
   // The Hub address is listed first; the profiles published behind it follow.
   const mappings=(Array.isArray(plan.mappings)?plan.mappings:[]).slice().sort((a,b)=>(a.role==='hub'?0:1)-(b.role==='hub'?0:1));
   const movable=v2&&can('remote')?mappings.filter(row=>row.can?.changePort===true&&Number.isInteger(row.port)):[];
@@ -1336,6 +1337,13 @@ $('signinGo').onclick=async()=>{
   finally{button.disabled=false;}
 };
 
+$('reachCheck').onclick=()=>void (async()=>{
+  if(!online||reachBusy||!can('remote'))return;
+  reachBusy=true;paintRemote();
+  try{const r=await get('remote?diagnostics=1');if(!r.ok)throw Error('Serve status unavailable');remoteInfo=await r.json();}
+  catch{$('reachFlash').hidden=false;put($('reachFlash'),'Could not check Serve status.');}
+  finally{reachBusy=false;paintRemote();}
+})();
 $('reachApply').onclick=()=>void changeRemote('apply');
 $('reachRemove').onclick=()=>void changeRemote('remove');
 $('pairCopy').onclick=async()=>{

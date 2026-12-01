@@ -105,7 +105,7 @@ const knownRemote=e=>e?.status&&e?.code;
  * rows; absent/owned exact rules are the only ports eligible for mutation. */
 export function multiTailscaleControl({hostname,snapshotDir,run=cli,getPolicy,settingsSave,portRules,checkPublish=async()=>{},onMove=()=>{},now=Date.now}){
   const journal=join(snapshotDir,'tailscale-transaction.json'), plans=new Map();
-  let cached=null, inflight=null, changing=false, fenced=false;
+  let cached=null, inflight=null, changing=false, fenced=false,lastDiagnostic=-Infinity;
   const enabled=row=>row.enabled&&row.target;
   const publicRow=row=>({role:row.role,...(row.profile?{profile:row.profile}:{})});
   const publicId=r=>r.role==='hub'?'hub':r.profile;
@@ -133,15 +133,17 @@ export function multiTailscaleControl({hostname,snapshotDir,run=cli,getPolicy,se
   }
   function status(viewer){
     if(fenced||changing)return format(null,viewer);
-    if(viewer?.passive)return format(cached&&now()-cached.time<=10_000?cached.raw:null,viewer);
-    if(cached&&now()-cached.time<3000)return format(cached.raw,viewer);
+    if(viewer?.passive)return format(cached?.raw??null,viewer);
+    if(inflight)return inflight.then(x=>format(x?.raw??null,viewer));
+    if(now()-lastDiagnostic<30000)return format(cached?.raw??null,viewer);
+    lastDiagnostic=now();
     inflight??=read().then(raw=>cached={raw,time:now()}).catch(()=>null).finally(()=>{inflight=null;});
     return inflight.then(x=>format(x?.raw??null,viewer));
   }
   function route(role,key){
-    if(fenced||changing||!cached||now()-cached.time>10_000)return null;
+    if(fenced)return null;
     const found=getPolicy().find(r=>r.role===role&&(role==='hub'||r.profile===key));
-    return found&&enabled(found)&&matchesPort(cached.raw,hostname,found.port,found.target)?{authority:authority(hostname,found.port),scheme:'https',origin:url(hostname,found.port).slice(0,-1)}:null;
+    return found&&enabled(found)?{authority:authority(hostname,found.port),scheme:'https',origin:url(hostname,found.port).slice(0,-1)}:null;
   }
   const backend=async()=>{
     let result;try{result=JSON.parse(await run(['status','--json']));}catch{throw remoteError('REMOTE_UNAVAILABLE',503);}
