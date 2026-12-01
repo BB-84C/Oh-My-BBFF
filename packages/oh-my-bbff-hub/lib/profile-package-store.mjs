@@ -12,16 +12,13 @@ async function directory(path){
 }
 
 /** A legacy/custom store is admitted only as an existing, physical pnpm
- * store layout. The first install uses one stable Hub-owned default. This
+ * store layout. A first install uses native pnpm configuration. This
  * chooses a location, not arbitrary flags from mutable package metadata. */
-export async function profileStoreBase(home,dir){
+export async function profileStoreBase(dir){
   const modules=join(dir,'node_modules'), file=join(modules,'.modules.yaml');
   let st;try{st=await lstat(file);}catch(e){
-    if(e.code!=='ENOENT')throw unsafe();
-    const hub=join(home,'hub'), first=join(hub,'package-store');
-    await directory(home);
-    for(const path of [hub,first])try{await directory(path);}catch(e){if(e.code!=='ENOENT')throw e;}
-    return first;
+    if(e.code==='ENOENT')return null;
+    throw unsafe();
   }
   try{
     await directory(modules);
@@ -37,9 +34,15 @@ export async function profileStoreBase(home,dir){
     return base;
   }catch(e){if(e.code==='PROFILE_STORE_UNVERIFIED')throw e;throw unsafe();}
 }
-export async function profilePackageEnv(home,dir,env=process.env){
+export async function profilePackageEnv(dir,env=process.env,{onUnverified}={}){
   const without=Object.fromEntries(Object.entries(env).filter(([name])=>name.toLowerCase()!=='npm_config_store_dir'));
-  return {...without,npm_config_store_dir:await profileStoreBase(home,dir)};
+  try{
+    const store=await profileStoreBase(dir);
+    return store===null?without:{...without,npm_config_store_dir:store};
+  }catch(error){
+    if(error.code!=='PROFILE_STORE_UNVERIFIED'||!onUnverified)throw error;
+    onUnverified(error.code);return without;
+  }
 }
 export function pnpmFailure(error){
   const code=[error?.stdout,error?.stderr].map(x=>typeof x==='string'?x.slice(-65536):'').join('\n').match(/\bERR_PNPM_[A-Z0-9_]{1,80}\b/)?.[0];

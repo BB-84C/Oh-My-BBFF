@@ -43,7 +43,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     const registry=join(home,boot.PROFILES_DIR);await direct(registry,'dir').catch(e=>{if(e.code!=='ENOENT')throw e;});
     const launcher=async args=>{
       const mutatesPackage=args[0]==='plugin'&&args[1]==='--profile'&&['add','remove'].includes(args[3]);
-      const childEnv=mutatesPackage?await profilePackageEnv(home,boot.resolveProfileDir(args[2],home),env):env;
+      const childEnv=mutatesPackage?await profilePackageEnv(boot.resolveProfileDir(args[2],home),env):env;
       try{return (await exec(dshNode,[bin,...args],{env:{...childEnv,DSH_HOME:home},cwd:home,windowsHide:true,timeout:100_000,maxBuffer:4*1024*1024})).stdout;}
       catch(e){if(mutatesPackage)throw pnpmFailure(e);throw e;}
     };

@@ -16,8 +16,8 @@ const installFile=paths=>join(paths.auth,'admin-escape-v1.json');
 export const adminGrantPath=paths=>join(paths.auth,ADMIN_GRANT_FILE);
 const fault=()=>Object.assign(Error('The Hub admin bundle or its local credential could not be verified.'),{code:'ADMIN_BUNDLE_UNVERIFIED',status:409});
 
-async function bytes(file,limit){
-  const st=await lstat(file);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>limit||await realpath(file)!==file)throw fault();
+async function bytes(file,limit,{installedMember=false}={}){
+  const st=await lstat(file);if(!st.isFile()||st.isSymbolicLink()||!installedMember&&st.nlink!==1||st.size>limit||await realpath(file)!==file)throw fault();
   return readFile(file);
 }
 async function readJson(file){try{return JSON.parse(await bytes(file,8192));}catch(e){if(e.code==='ENOENT')return null;throw e;}}
@@ -56,7 +56,9 @@ export async function removeAdminGrant(paths,credentials){
   });
 }
 export async function verifyAdminPackage(dir){
-  for(const [name,expected] of Object.entries(members))if(hash(await bytes(join(dir,name),8192))!==expected)throw fault();
+  // pnpm may hardlink these members to its same-volume content store.
+  // Admit only the exact pinned bytes in the resolved native package root.
+  for(const [name,expected] of Object.entries(members))if(hash(await bytes(join(dir,name),8192,{installedMember:true}))!==expected)throw fault();
 }
 export async function refreshAdminOptOut(paths,profile,installed,credentials){
   const marker=await readJson(installFile(paths));
