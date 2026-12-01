@@ -12,13 +12,19 @@ export function censusScope(native){
       const actor=s.sample.listeners[port];if(actor===-1)throw Error('Ambiguous port ownership');return actor;
     },
   };
-  let latest;
-  return {adapter,fresh:fn=>scope.exit(fn),async sample(ports,fn){
+  let latest, failed=false;
+  const stale=()=>!!native.census&&(failed||!latest||Date.now()-latest.at>45000);
+  return {adapter,fresh:fn=>scope.exit(fn),status:()=>({stale:stale(),checkedAt:latest?.at??null}),async sample(ports,fn){
     if(!native.census)return fn();
-    const sample=await native.census([...new Set(ports.filter(p=>Number.isInteger(p)&&p>0))]);
-    if(!Array.isArray(sample.processes)||!sample.listeners)throw Error('Incomplete native Hub census');
+    let sample;
+    try{
+      const wanted=[...new Set(ports.filter(p=>Number.isInteger(p)&&p>0))];
+      sample=await native.census(wanted);
+      if(!Array.isArray(sample?.processes)||!sample.ownerId||!sample.sessionId||!sample.listeners||wanted.some(p=>!Object.hasOwn(sample.listeners,p)))throw Error('Incomplete native Hub census');
+    }catch(e){failed=true;throw e;}
     const identities=[...sample.processes,...(sample.self?[sample.self]:[])];
-    latest={at:Date.now(),sample,processes:new Map(identities.map(p=>[p.pid,p]))};
+    latest={at:Date.now(),sample,processes:new Map(identities.map(p=>[p.pid,p]))};failed=false;
+    // No caller (including supervisor actions) runs on a failed sample.
     return scope.run(latest,fn);
   },passive(fn){
     if(!latest||Date.now()-latest.at>45000)throw Error('Waiting for the next native Hub census');

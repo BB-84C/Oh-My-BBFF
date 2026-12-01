@@ -30,7 +30,7 @@ const shape=(enabled,expectedRevision)=>typeof enabled==='boolean'&&typeof expec
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local});
 
 async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailscale,tailscaleRunner,onError,launchOps=createLaunchOps,authorizeTopology,...options}){
-  const {adapter,sample,passive,fresh}=censusScope(nativeAdapter), listenerProofs=new Map();
+  const {adapter,sample,passive,fresh,status:censusStatus}=censusScope(nativeAdapter), listenerProofs=new Map();
   const command=id=>isCommandNonWriter(paths.home,options.registration??{entry:options.entry,exe:options.dshNode},id);
   const supervisors=new Map(), opsByName=new Map(), gates=new Map(), receipts=new Map(), pending=new Map();
   const snapshot=store.snapshot, row=key=>key===DREAMING_PROFILE?snapshot().worker:snapshot().instances[key];
@@ -445,7 +445,7 @@ async function makeFleet({paths,store,adapter:nativeAdapter,devices,port,tailsca
     observe:fn=>passive(()=>fn(adapter)),
     start(){timer=setInterval(kick,5000);timer.unref();kick();},
     async close(){closed=true;clearInterval(timer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>({schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,unmanaged:{detected:unmanaged},viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local))}),
+    instances:viewer=>({schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:censusStatus(),unmanaged:{detected:unmanaged},viewer:{local:viewer.local,can:viewerCaps(viewer.local)},instances:[...supervisors.keys()].map(k=>view(k,viewer.local))}),
     async open(viewer,key,generation,cookie){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};
       const external=viewer.local?null:expose?.route('web',key);
