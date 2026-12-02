@@ -429,6 +429,20 @@ async function openDoorRoot(home,adapter,port,profile,prior){
     if(dir===paths.root)await adapter.privateDirectory(dir);
   }
 }
+const upgradeProofReasons=new Set(['launch-log','launch-token','launch-token-rejected','signing-key','timeout','transport','backend-unavailable','freshness','signed-response']);
+export async function attestUpgradeEndpoint(profile,{check,probe,pause=sleep,now=()=>performance.now()}){
+  const start=now();
+  for(let n=1;n<=3;n++){
+    await check();const proof=await probe();await check();
+    if(proof?.state==='verified')return;
+    const retry=proof?.state==='retry';
+    if(retry&&n<3){await pause(150*n);continue;}
+    const kind=retry?'retry-exhausted':'contradiction', reason=upgradeProofReasons.has(proof?.reason)?proof.reason:'unavailable';
+    const elapsed=Math.max(0,Math.round(now()-start)), code=retry?'DSH_ENDPOINT_RETRY_EXHAUSTED':'DSH_ENDPOINT_CONTRADICTION';
+    throw Object.assign(Error(`The saved DSH generation's endpoint could not be verified (${profile}): ${code}; ${kind}/${reason}, ${n} attempt${n===1?'':'s'} in ${elapsed} ms.`),{code});
+  }
+}
+
 async function restartHub(saved,service,adapter,web,task,door){
   const {home,config}=saved, {profile,hubPort}=config;
   // The status call attested the registered task and old listener.
@@ -444,10 +458,16 @@ async function restartHub(saved,service,adapter,web,task,door){
     if(runtimeStamp(before)!==runtimeStamp(state))throw Error('The saved DSH generation changed during the Hub restart');
     for(const [name,row] of managedRows(state)){
       if(!row.process)continue;
-      const ops=createLaunchOps({paths:hubPaths(home,name),adapter}), found=await ops.reconcile(row);
-      if(found.state!=='owned'||!sameIdentity(found.identity,row.process))throw Error(`The saved DSH generation could not be verified by identity (${name})`);
-     const listener=name===DREAMING_PROFILE||(await ops.handshake(row)).state==='verified';
-     if(!listener)throw Error(`The saved DSH generation's endpoint could not be verified (${name})`);
+      const ops=createLaunchOps({paths:hubPaths(home,name),adapter});
+      const check=async()=>{
+        if(runtimeStamp(await readRow())!==runtimeStamp(before))throw Error('The saved DSH generation changed during the Hub restart');
+        const found=await ops.reconcile(row);
+        if(found.state!=='owned'||!sameIdentity(found.identity,row.process))throw Error(`The saved DSH generation could not be verified by identity (${name})`);
+      };
+      try{
+        if(name===DREAMING_PROFILE)await check();
+        else await attestUpgradeEndpoint(name,{check,probe:()=>ops.handshake(row,{diagnose:true})});
+      }finally{ops.close();}
     }
   };
   await attest(before);

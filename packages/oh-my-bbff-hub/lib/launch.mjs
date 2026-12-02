@@ -96,18 +96,26 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return r;
   }
   const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
-  async function handshake(row){
+  async function handshake(row,{diagnose=false}={}){
     if(privateProbe)return {state:'retry'};
-    const gen=row.launch.generation;let result={state:'retry'};
+    const gen=row.launch.generation;let result={state:'retry'}, reason='launch-log';
     if(nativeHealth?.gen!==gen)nativeHealth={gen,verified:false,retries:0};
     const health=nativeHealth;
     try{
       if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
-      result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret:await nativeSigningKey(paths.home)});
+      if(!cachedToken.token)reason='launch-token';
+      else{
+        reason='signing-key';const secret=await nativeSigningKey(paths.home);reason='unavailable';
+        const request=diagnose?async(url,options)=>{
+          try{const r=await fetch(url,options);reason=r.status>=500?'backend-unavailable':r.status===401?'launch-token-rejected':'signed-response';return r;}
+          catch(e){reason=e?.name==='TimeoutError'||options.signal?.aborted?'timeout':'transport';throw e;}
+        }:undefined;
+        result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret,...(request?{request}:{})});
+      }
     }catch{/* incomplete startup/credentials remain unverified */}
     if(result.state==='retry')health.retries=Math.min(3,health.retries+1);
     else{health.verified=result.state==='verified';health.retries=0;}
-    return result;
+    return diagnose&&result.state!=='verified'?{...result,reason:result.reason??reason}:result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
   let unproven;
