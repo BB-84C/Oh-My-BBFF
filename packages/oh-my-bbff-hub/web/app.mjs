@@ -3,13 +3,13 @@ const app=$('app'), unitsEl=$('units');
 const units=new Map(), pending=new Set(), flashTimers=new Map(), directOpening=new Set();
 let rows=[], online=false, inflight=false, lastContact=null, skew=0, pipKey='';
 // What this viewer may do comes from the Hub (`viewer.can`), never from the address in the browser.
-let viewer=null, roster=null, remoteInfo=null, rosterKey='', reachKey='', reachBusy=false;
+let viewer=null, roster=null, remoteInfo=null, rosterKey='';
 const noteTimers=new Map();
 const can=name=>viewer?.can?.[name]!==false;
 // A Hub that manages several profiles says so with schemaVersion 2. Without it none of the newer controls are mounted.
 let recoveryRows=[], recoveryKey='';
 let v2=false, defaultProfile=null, unmanaged=false, unmanagedMessage=null, registry=null, atlas=null, dream=null, slowAt=0, shelfKey='', atlasKey='', dreamBusy=false;
-const plans=new Map(), shelves=new Map(), inventories=new Map(), busyProfiles=new Set();
+const shelves=new Map(), inventories=new Map(), busyProfiles=new Set();
 // The newer capabilities must be granted in so many words; a Hub that does not mention one has not granted it.
 const may=name=>v2&&viewer?.can?.[name]===true;
 
@@ -96,7 +96,6 @@ function unitFor(profile){
 
 const RUNNING=['STARTING','READY','UNHEALTHY','STOPPING'];
 // publish state -> the sentence under "Open from paired devices". The switch position alone never carries it.
-const PUBLISH={off:'Only this computer can open it',on:'Paired devices open it at',pending:'Applying…',unavailable:'Remote access is not available right now',conflict:'Another Tailscale rule uses its address'};
 // Why Open is greyed out, for the reasons the status word does not already give.
 const HINTS={NOT_PUBLISHED:'Not published to paired devices. Turn that on at the computer that runs the Hub.',UNAVAILABLE:'It cannot be opened from this device right now.'};
 const DIRECT_HINTS={RESTART_REQUIRED:'Available after the next restart of this instance',NOT_READY:'This instance is not ready to open directly.'};
@@ -138,27 +137,11 @@ function paintUnit(row){
   ref.openDirect.disabled=ref.direct.hidden||locked||directOpening.has(row.profile)||row.can.openDirect!==true;
   ref.directHint.hidden=!directHint;put(ref.directHint,directHint);
   if(directHint)ref.openDirect.setAttribute('aria-describedby',ref.directHint.id);else ref.openDirect.removeAttribute('aria-describedby');
-  const prefs=may('instanceSettings'), plan=prefs?plans.get(row.profile):null;
-  ref.prefs.hidden=!prefs;
+  const prefs=may('instanceSettings');ref.prefs.hidden=!prefs;
   if(prefs){
-    const state=row.publish?.state??'off', url=state==='on'?bare(row.publish?.url):'';
     ref.auto.setAttribute('aria-checked',String(row.autoStart===true));
     ref.auto.disabled=tied||row.can?.autoStart!==true;
     put(ref.autoLine,row.autoStart===true?'Starts when the Hub starts':'Stays stopped until you start it');
-    ref.publish.setAttribute('aria-checked',String(state==='on'));
-    ref.publish.disabled=tied||state==='pending'||!!plan||row.can?.publish!==true;
-    put(ref.publishLine,(PUBLISH[state]??PUBLISH.off)+(row.publish?.lastError&&state!=='on'?` · ${row.publish.lastError}`:''));
-    ref.publishUrl.hidden=!url;put(ref.publishUrl,url);
-  }
-  ref.plan.hidden=!plan;
-  if(plan){
-    const url=bare(plan.enabled?plan.proposed?.url:plan.current?.url);
-    put(ref.planText,plan.enabled?`Publish ${row.profile} to paired devices at`:`Stop publishing ${row.profile}?`);
-    ref.planUrl.hidden=!url;put(ref.planUrl,url);
-    put(ref.planWarn,plan.enabled?`${plan.willDisconnect?'Devices that use its current address are cut off. ':''}Any paired device can then open it. Nothing else that is published changes.`:plan.willDisconnect?'Paired devices that have it open are cut off at once.':'Paired devices can no longer open it.');
-    put(ref.planGo,plan.enabled?'Publish':'Stop publishing');
-    ref.planGo.classList.toggle('button-primary',!!plan.enabled);ref.planGo.classList.toggle('action-stop',!plan.enabled);
-    ref.planGo.disabled=ref.planNo.disabled=tied;
   }
   const port=row.publicPort??row.backendPort;
   put(ref.desired,String(row.desired??'—'));
@@ -195,9 +178,7 @@ const REFUSALS={
   NATIVE_BBFF_ARCHIVE_REQUIRED:'Use a compatible local BBFF package archive for this running profile.',
   PROFILE_EXISTS:'A profile with that name already exists. Nothing was created.',
   BASE_UNAVAILABLE:'The base profile is not available, so nothing was created.',
-  REMOTE_CONFLICT:'Another Tailscale rule uses that address. Nothing was changed.',
   PORT_ASSIGNED:'That port belongs to another address here. Nothing was changed.',
-  REMOTE_UNAVAILABLE:'Tailscale is not available on this computer. Nothing was changed.',
   LOCAL_ONLY:'This can only be changed on the computer that runs the Hub.',
   NOT_READY:'It is not ready to open yet.',
   NOT_PUBLISHED:'It is not published to paired devices.',
@@ -249,35 +230,6 @@ async function setAutoStart(profile){
   }catch{flash(profile,UNREACHED);}
   finally{busyProfiles.delete(profile);paint();void refresh();}
 }
-// Publishing is two steps: the Hub says exactly what it would do, and nothing is written until that is confirmed.
-async function previewPublish(profile){
-  const row=rows.find(item=>item.profile===profile);
-  if(!row||!online||busyProfiles.has(profile)||plans.has(profile))return;
-  busyProfiles.add(profile);paint();
-  try{
-    const sent=await call(`instances/${encodeURIComponent(profile)}/publish/preview`,{enabled:row.publish?.state!=='on',expectedRevision:row.settingsRevision});
-    if(sent.ok&&typeof sent.body?.planId==='string')plans.set(profile,sent.body);
-    else flash(profile,refusal(sent.body,'The Hub could not prepare that change.'));
-  }catch{flash(profile,'Unable to reach the Hub. Nothing was changed.');}
-  finally{
-    busyProfiles.delete(profile);paint();
-    // Focus lands on the way out, so Enter never publishes by accident.
-    if(plans.has(profile))units.get(profile)?.ref.planNo.focus();
-  }
-}
-async function confirmPublish(profile){
-  const plan=plans.get(profile);
-  if(!plan||!online||busyProfiles.has(profile))return;
-  busyProfiles.add(profile);paint();
-  await submit(`instances/${encodeURIComponent(profile)}/publish`,{planId:plan.planId},message=>flash(profile,message));
-  plans.delete(profile);busyProfiles.delete(profile);paint();
-  units.get(profile)?.ref.publish.focus();
-}
-function cancelPublish(profile){
-  plans.delete(profile);paint();
-  units.get(profile)?.ref.publish.focus();
-}
-
 function paintPips(){
   const key=rows.map(row=>`${row.profile}:${row.status}`).join('|');
   if(key===pipKey)return;
@@ -298,136 +250,57 @@ function note(id,message){
   put($(id),message);$(id).hidden=false;
   clearTimeout(noteTimers.get(id));noteTimers.set(id,setTimeout(()=>{$(id).hidden=true;},8000));
 }
-// state -> [tone, title, sentence]. The state word is always printed beside it.
-const REACH={
-  on:['ready','Remote access is on','Paired devices can reach this machine through Tailscale.'],
-  off:['stopped','Remote access is off','Nothing on this machine is published to other devices.'],
-  partial:['warning','Remote access is partly on','Only some of the addresses below are published.'],
-  conflict:['danger','Remote access is blocked','Another Tailscale rule already uses these addresses. The Hub will not overwrite it.'],
-  unavailable:['stopped','Tailscale is not available','Tailscale is not installed or not signed in on this computer.'],
-  unset:['stopped','Remote access is not set up','No Tailscale address is configured for this Hub.'],
-};
-const REACH_ERRORS={STALE_REMOTE_PLAN:'The addresses changed while you were looking. Check them and try again.',REMOTE_CONFLICT:'Another Tailscale rule uses these addresses. Nothing was changed.',REMOTE_UNAVAILABLE:'Tailscale is not available on this computer. Nothing was changed.',REMOTE_CHANGE_FAILED:'Tailscale did not accept the change.'};
+let connectionPlan=null, connectionRevision=null, connectionBusy=false;
+const connectionLine=message=>put($('connectionReviewLine'),message);
 function paintRemote(){
-  const view=app.dataset.view, plan=remoteInfo?.tailscale, shown=!!plan&&(view==='live'||view==='offline');
+  const plan=remoteInfo?.connections, shown=!!plan&&['live','offline'].includes(app.dataset.view);
   $('remote').hidden=!shown;
   if(!shown)return;
-  const state=plan.configured===false?'unset':Object.hasOwn(REACH,plan.state)?plan.state:'off', [tone,title,line]=REACH[state], card=$('reach');
-  card.dataset.state=state;card.dataset.tone=tone;card.toggleAttribute('data-stale',!online);
-  // With several profiles there is still one way in: the Hub address. Profiles are reached from it.
-  const entry=v2&&state==='on'?'Paired devices come in through the Hub address and open published profiles from there.':line;
-  put($('reachTitle'),title);put($('reachLine'),reachBusy?'Applying your request…':entry);
-  put($('reachState'),state==='unset'?'NOT SET UP':state.toUpperCase());
-  // For a conflict or a missing Tailscale the sentence above already is the error; the box is for anything else.
-  const extra=['conflict','unavailable'].includes(state)?'':plan.lastError??'';
-  $('reachError').hidden=!extra;put($('reachErrorText'),extra);
-  const apply=can('remote')&&plan.canApply===true, remove=can('remote')&&plan.canRemove===true;
-  const canCheck=can('remote')&&plan.configured!==false;
-  $('reachApply').hidden=!apply;$('reachRemove').hidden=!remove;$('reachCheck').hidden=!canCheck;$('reachActions').hidden=!apply&&!remove&&!canCheck;
-  $('reachApply').disabled=$('reachRemove').disabled=$('reachCheck').disabled=!online||reachBusy;
-  // The Hub address is listed first; the profiles published behind it follow.
-  const mappings=(Array.isArray(plan.mappings)?plan.mappings:[]).slice().sort((a,b)=>(a.role==='hub'?0:1)-(b.role==='hub'?0:1));
-  const movable=v2&&can('remote')?mappings.filter(row=>row.can?.changePort===true&&Number.isInteger(row.port)):[];
-  $('portHow').hidden=!movable.length;
-  if(movable.length)paintPorts(plan,movable);
-  const rows=mappings.map(row=>({role:nameOf(row),behind:v2&&row.role==='web',url:bare(row.url),mark:state==='unavailable'?'Not known':row.applied?'Published':'Not published',applied:!!row.applied}));
-  const key=JSON.stringify(rows);
-  $('reachRows').hidden=!rows.length;
-  if(key===reachKey)return;
-  reachKey=key;
-  $('reachRows').replaceChildren(...rows.map(row=>{
-    const item=$('linkTemplate').content.firstElementChild.cloneNode(true);
-    for(const name of ['role','url','mark'])item.querySelector(`[data-ref=${name}]`).textContent=row[name];
-    item.dataset.applied=String(row.applied);item.toggleAttribute('data-behind',row.behind);
-    return item;
+  const origin=plan.public?.map(row=>row.origin)??[];
+  put($('connectionSummary'),origin.length?`Reachable at: ${origin.join(' · ')}`:plan.listen==='lan'?`Local network · port ${plan.ports.hub}`:'Only on this computer');
+  $('connectionChange').hidden=!can('remote')||plan.canChange!==true;
+  $('connectionChange').disabled=!online||connectionBusy;
+}
+function editConnections(){
+  const data=remoteInfo?.connections;if(!data||data.canChange!==true||connectionBusy||!online)return;
+  connectionPlan=null;connectionRevision=data.revision;connectionLine('');
+  $('connectionListen').value=data.listen;$('connectionBrowserPort').value=String(data.ports.hub);
+  $('connectionAddresses').value=data.public.map(r=>`${r.role==='hub'?'hub':r.profile} ${r.origin}`).join('\n');
+  $('connectionInstancePorts').replaceChildren(...data.ports.instances.map(r=>{
+    const label=document.createElement('label'), input=document.createElement('input');input.className='field field-port';input.type='number';input.min=1;input.max=65535;input.required=true;input.dataset.profile=r.profile;
+    input.value=String(r.port??'');
+    label.append(document.createTextNode(`${r.profile} port `),input);return label;
   }));
+  $('connectionApply').hidden=true;$('connectionReview').hidden=false;$('connectionDialog').showModal();
 }
-
-// ---------- Ports of the published addresses (local owner only) ----------
-// Same two steps as publishing: the Hub lists every address that would change, and nothing moves until that is confirmed.
-
-let portBusy=false, portPlan=null, portAsk=null, portKey='';
-const nameOf=row=>row.role==='web'?(typeof row.profile==='string'&&row.profile?row.profile:'DSH'):'Hub';
-const targetOf=row=>row.role==='hub'?'hub':String(row.profile);
-const portRule=rules=>rules?`Choose a port from ${rules.min} to ${rules.max}${rules.reserved?.length?`, except ${rules.reserved.join(', ')}`:''}.`:'';
-function sayPort(message){put($('portFlash'),message);$('portFlash').hidden=!message;}
-function paintPorts(plan,movable){
-  const select=$('portTarget'), key=JSON.stringify(movable.map(row=>[targetOf(row),row.port]));
-  if(key!==portKey){
-    portKey=key;
-    const chosen=select.value;
-    select.replaceChildren(...movable.map(row=>{
-      const option=document.createElement('option');
-      option.value=targetOf(row);option.textContent=`${nameOf(row)} · now ${row.port}`;
-      return option;
-    }));
-    if(movable.some(row=>targetOf(row)===chosen))select.value=chosen;
-  }
-  put($('portLine'),`Each published address has its own port. ${portRule(plan.portRules)} Profiles keep running while a port changes.`.replace(/\s+/g,' '));
-  select.disabled=$('portValue').disabled=$('portReview').disabled=!online||portBusy||!!portPlan||!!portAsk;
-  $('portAsk').hidden=!portAsk;$('portPlan').hidden=!portPlan;
-  if(portAsk){
-    const holder=portAsk.holder?nameOf(portAsk.holder):'another address';
-    put($('portAskText'),`Port ${portAsk.port} belongs to ${holder==='Hub'?'the Hub':holder}. Swap the two?`);
-    $('portSwap').disabled=$('portAskNo').disabled=!online||portBusy;
-  }
-  if(portPlan){
-    const changes=Array.isArray(portPlan.changes)?portPlan.changes:[];
-    put($('portPlanText'),changes.length>1?'Change these addresses':'Change this address');
-    put($('portPlanWarn'),`${portPlan.hubMoves?'The Hub address itself changes. ':''}${portPlan.willDisconnect?'Devices on a changed address are cut off and have to open the new one. ':'No device is cut off. '}Paired devices stay paired. Bookmarks to an old address stop working, and a profile opened at a new address starts with fresh browser settings on each device.`);
-    put($('portGo'),changes.length>1?'Change ports':'Change port');
-    $('portGo').disabled=$('portNo').disabled=!online||portBusy;
-  }
-}
-async function previewPort(swap){
-  const plan=remoteInfo?.tailscale, target=$('portTarget').value, text=swap?String(portAsk?.port??''):$('portValue').value.trim(), port=Number(text), rules=plan?.portRules;
-  if(!plan||!online||portBusy)return;
-  sayPort('');
-  if(!/^\d{1,5}$/.test(text)||rules&&(port<rules.min||port>rules.max||rules.reserved?.includes(port))){sayPort(`That port cannot be used. ${portRule(rules)}`.trim());return;}
-  if(plan.mappings?.some(row=>targetOf(row)===target&&row.port===port)){sayPort('That is already its port.');return;}
-  portBusy=true;paintRemote();
+async function reviewConnections(){
+  if(connectionBusy||!online)return;
+  let selected;
   try{
-    const sent=await call('remote/tailscale/ports/preview',{target,port,swap,expectedRevision:plan.settingsRevision});
-    if(sent.ok&&typeof sent.body?.planId==='string'&&Array.isArray(sent.body.changes)){
-      $('portPlanRows').replaceChildren(...sent.body.changes.map(change=>{
-        const item=$('changeTemplate').content.firstElementChild.cloneNode(true);
-        item.querySelector('[data-ref=verb]').textContent=nameOf(change);
-        item.querySelector('[data-ref=what]').textContent=`${bare(change.current?.url)} → ${bare(change.proposed?.url)}`;
-        return item;
-      }));
-      portAsk=null;portPlan=sent.body;
-    }
-    // A port another of the Hub's own addresses holds can be traded for; that is offered, never done unasked.
-    else if(sent.body?.code==='PORT_ASSIGNED'&&!swap)portAsk={port,holder:sent.body.holder};
-    else{portAsk=null;sayPort(refusal(sent.body,'The Hub could not prepare that change.'));}
-  }catch{sayPort('Unable to reach the Hub. Nothing was changed.');}
-  finally{
-    portBusy=false;paintRemote();
-    // Focus lands on the way out, so Enter never moves an address by accident.
-    (portPlan?$('portNo'):portAsk?$('portAskNo'):$('portValue')).focus();
-  }
-}
-async function confirmPort(){
-  if(!portPlan||!online||portBusy)return;
-  portBusy=true;paintRemote();
-  const done=await submit('remote/tailscale/ports',{planId:portPlan.planId},sayPort);
-  portPlan=null;portBusy=false;
-  if(done)$('portValue').value='';
-  paintRemote();$('portValue').focus();
-}
-function cancelPort(){portPlan=null;portAsk=null;paintRemote();$('portValue').focus();}
-async function changeRemote(action){
-  const plan=remoteInfo?.tailscale;
-  if(!online||reachBusy||!plan)return;
-  if(action==='remove'&&!confirm('Turn off remote access? Paired devices cannot reach this machine until you turn it on again.'))return;
-  reachBusy=true;$('reachFlash').hidden=true;paintRemote();
+    const list=$('connectionAddresses').value.trim();
+    const publicRows=list?list.split(/\r?\n/).map(line=>{const m=/^([a-z0-9.-]+)\s+(https?:\/\/\S+)$/i.exec(line.trim());if(!m)throw Error('Enter a profile name and one address on each line.');return m[1]==='hub'?{role:'hub',origin:m[2]}:{role:'instance',profile:m[1],origin:m[2]};}):[];
+    selected={connections:{listen:$('connectionListen').value,browserPort:Number($('connectionBrowserPort').value),public:publicRows},ports:[...$('connectionInstancePorts').querySelectorAll('input')].map(input=>({profile:input.dataset.profile,port:Number(input.value)})),expectedRevision:connectionRevision};
+  }catch(e){connectionLine(e.message);return;}
+  connectionBusy=true;$('connectionReview').disabled=true;
   try{
-    const response=await fetch('./api/v1/remote/tailscale',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,revision:plan.revision}),signal:AbortSignal.timeout(20000)});
-    const body=await response.json().catch(()=>null);
-    if(response.ok&&body&&typeof body==='object')remoteInfo={...remoteInfo,tailscale:body.tailscale??body};
-    else note('reachFlash',REACH_ERRORS[body?.code]??'The Hub did not change remote access. Try again.');
-  }catch{note('reachFlash','Unable to reach the Hub. Remote access may or may not have changed; the state above will update.');}
-  finally{reachBusy=false;paintRemote();void refresh();}
+    const reply=await call('connections/preview',selected);
+    if(!reply.ok){connectionLine(refusal(reply.body,'The connection change could not be prepared.'));return;}
+    const p=connectionPlan=reply.body;
+    const dropped=[...(p.changedBrowser?['Hub']:[]),...p.dropped];
+    connectionLine(`${p.recycleDoor?'The Door restarts once to support these addresses. ':''}${dropped.length?`Connections on ${dropped.join(', ')} will drop once. `:''}Running DSH processes are not restarted. Update your own forwarding if needed.`);
+    $('connectionApply').hidden=false;$('connectionReview').hidden=true;$('connectionBack').focus();
+  }catch{connectionLine(UNREACHED);}
+  finally{connectionBusy=false;$('connectionReview').disabled=false;}
+}
+async function applyConnections(){
+  if(connectionBusy||!online||!connectionPlan)return;
+  const p=connectionPlan;connectionPlan=null;connectionBusy=true;$('connectionApply').disabled=true;
+  const say=message=>connectionLine(message);
+  try{
+    const applied=await submit('connections',{planId:p.planId,confirm:true},say);
+    if(applied){$('connectionDialog').close();note('connectionFlash','Connections updated.');void refresh();}
+    else{$('connectionApply').hidden=true;$('connectionReview').hidden=false;}
+  }finally{connectionBusy=false;$('connectionApply').disabled=false;}
 }
 
 function deviceRow({id,name,line,revocable,local,current}){
@@ -443,12 +316,12 @@ function paintDevices(){
   $('devices').hidden=!shown;
   if(!shown)return;
   const active=roster.filter(row=>row.revokedAt==null), gone=roster.filter(row=>row.revokedAt!=null);
-  const reachable=remoteInfo?.tailscale?.state==='on'||remoteInfo?.modeStates?.relay==='connected';
+  const reachable=!!remoteInfo?.pairingUrl;
   put($('deviceCount'),String(active.length));
   $('roster').toggleAttribute('data-stale',!online);
   $('rosterEmpty').hidden=active.length>0;
   // Pairing has no end date on the Hub. The one limit is the browser's own: it drops a sign-in it has not used for about 400 days.
-  put($('pairHowLine'),`${reachable?'':'Turn on remote access first. '}The command prints a one-time code and the address to open on the device. A paired device stays paired until you revoke it here. If its browser data is cleared, or it does not open this Hub for more than 400 days, pair it again.`);
+  put($('pairHowLine'),`${reachable?'':'Declare a public Hub address first. '}The command prints a one-time code and the address to open on the device. A paired device stays paired until you revoke it here. If its browser data is cleared, or it does not open this Hub for more than 400 days, pair it again.`);
   const deviceLine=row=>{
     const local=row.kind==='local-sign-in', seenLine=Number.isFinite(row.lastSeenAt)?seen(row.lastSeenAt):null;
     return {id:row.id,name:row.name,local,current:row.current===true,revocable:row.revokedAt==null,line:[local?(row.current?'This browser · local sign-in':'Local sign-in'):'Paired device',row.revokedAt==null?seenLine:`Revoked ${day(row.revokedAt)}`].filter(Boolean).join(' · ')};
@@ -1629,7 +1502,7 @@ async function revokeDevice(id,name,local,current){
 
 function paint(){
   const view=app.dataset.view, listed=rows.length>0&&(view==='live'||view==='offline');
-  for(const [profile,unit] of units)if(!rows.some(row=>row.profile===profile)){unit.root.remove();units.delete(profile);plans.delete(profile);}
+  for(const [profile,unit] of units)if(!rows.some(row=>row.profile===profile)){unit.root.remove();units.delete(profile);}
   for(const row of rows)paintUnit(row);
   rows.forEach((row,index)=>{const root=units.get(row.profile).root;if(unitsEl.children[index]!==root)unitsEl.insertBefore(root,unitsEl.children[index]??null);});
   $('unmanaged').hidden=!(unmanaged&&listed);
@@ -1689,7 +1562,7 @@ async function refresh(){
     if(response.status===401){
       // A paired device whose session ended goes back to pairing. Signing in with one click is for the machine itself.
       if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){location.replace('/_bbff/pair');return;}
-      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;registry=null;atlas=null;dream=null;slowAt=0;plans.clear();viewer=null;recoveryRows=[];paintOfflineRecovery();clearCutover();show('signin');return;
+      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;registry=null;atlas=null;dream=null;slowAt=0;viewer=null;recoveryRows=[];paintOfflineRecovery();clearCutover();show('signin');return;
     }
     if(!response.ok)throw Error('Hub unavailable');
     const body=await response.json(), stamp=Date.parse(response.headers.get('date')??''), drift=stamp-Date.now();
@@ -1778,12 +1651,10 @@ async function openDirectInstance(profile){
 unitsEl.addEventListener('click',event=>{
   const button=event.target.closest('button'), profile=button?.closest('.unit')?.dataset.profile;
   if(!button||button.disabled||!profile)return;
-  const {action,pref,plan}=button.dataset;
+  const {action,pref}=button.dataset;
   if(action==='open-direct')void openDirectInstance(profile);
   else if(action)void (action==='open'?openInstance(profile):act(profile,action));
-  else if(pref)void (pref==='auto'?setAutoStart(profile):previewPublish(profile));
-  else if(plan==='confirm')void confirmPublish(profile);
-  else if(plan==='cancel')cancelPublish(profile);
+  else if(pref==='auto')void setAutoStart(profile);
 });
 $('profileRows').addEventListener('click',event=>{
   const button=event.target.closest('button'), profile=button?.closest('[data-profile]')?.dataset.profile, shelf=shelves.get(profile);
@@ -1794,10 +1665,11 @@ $('profileRows').addEventListener('click',event=>{
   else if(button===shelf.ref.planNo){shelf.plan=null;paint();shelf.ref.syncGo.focus();}
 });
 $('profileForm').addEventListener('submit',event=>{event.preventDefault();if(bootFeature())createFromSource();else void createProfile();});
-$('portForm').addEventListener('submit',event=>{event.preventDefault();void previewPort(false);});
-$('portSwap').onclick=()=>void previewPort(true);
-$('portGo').onclick=()=>void confirmPort();
-$('portNo').onclick=$('portAskNo').onclick=cancelPort;
+$('connectionChange').onclick=editConnections;
+$('connectionForm').onsubmit=event=>{event.preventDefault();void reviewConnections();};
+$('connectionForm').oninput=()=>{connectionPlan=null;$('connectionApply').hidden=true;$('connectionReview').hidden=false;};
+$('connectionApply').onclick=()=>void applyConnections();
+$('connectionBack').onclick=()=>$('connectionDialog').close();
 $('dreamPause').onclick=()=>void changeDream('pause');
 $('dreamResume').onclick=()=>void changeDream('resume');
 $('cutoverPreview').onclick=()=>void sendCutover('preview');
@@ -1837,15 +1709,6 @@ $('signinGo').onclick=async()=>{
   finally{button.disabled=false;}
 };
 
-$('reachCheck').onclick=()=>void (async()=>{
-  if(!online||reachBusy||!can('remote'))return;
-  reachBusy=true;paintRemote();
-  try{const r=await get('remote?diagnostics=1');if(!r.ok)throw Error('Serve status unavailable');remoteInfo=await r.json();}
-  catch{$('reachFlash').hidden=false;put($('reachFlash'),'Could not check Serve status.');}
-  finally{reachBusy=false;paintRemote();}
-})();
-$('reachApply').onclick=()=>void changeRemote('apply');
-$('reachRemove').onclick=()=>void changeRemote('remove');
 $('pairCopy').onclick=async()=>{
   const button=$('pairCopy');
   try{await navigator.clipboard.writeText($('pairCmd').textContent);button.textContent='Copied';}

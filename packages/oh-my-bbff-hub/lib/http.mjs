@@ -13,7 +13,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -23,8 +23,8 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
     if(req.url==='/mcp'&&mcp){
       try{return await mcp({req,res});}catch(e){onError(e);if(!res.headersSent)return send(res,503,{code:'MCP_UNAVAILABLE'});return res.destroy();}
     }
-    const local=directLoopback(req,port());
-    const route=local?{authority:req.headers.host,scheme:'http'}:published?.(req.headers.host);
+    const control=directLoopback(req,port()), local=control||directLoopback(req,browserPort());
+    const route=local?{authority:req.headers.host,scheme:'http'}:req.socket.localPort===browserPort()?published?.(req.headers.host):null;
     const origin=route&&`${route.scheme}://${route.authority}`, method=req.method;
     if(!route||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(!['GET','HEAD','OPTIONS'].includes(method)&&(req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')))return send(res,403,{code:'ORIGIN'});
     if(!req.url?.startsWith('/')||req.url.startsWith('//'))return send(res,400,{code:'BAD_REQUEST'});
@@ -92,7 +92,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
         if(!revoke&&!stop)return send(res,409,{code:'ACTION_PENDING',message:'Profile setup is still being verified.'});
       }
       if(method==='POST'&&path==='/api/v1/hub/shutdown'){
-        if(!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
+        if(!control||!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
         send(res,202,{status:'draining'});void drain().catch(onError);return;
       }
       if(migration?.frozen()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'CUTOVER_IN_PROGRESS'});

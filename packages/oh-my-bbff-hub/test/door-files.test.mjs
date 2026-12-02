@@ -7,6 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {hubPaths} from '../lib/hub-paths.js';
 import {stageDoorFiles,verifyDoorFiles} from '../lib/door-files.mjs';
+import {stageDoorV2} from '../lib/door-files-v2.mjs';
 const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
 
 test('the versioned door runtime is self-contained, stable, and refuses changed bytes',{skip:process.platform!=='win32',timeout:12000},async()=>{
@@ -50,4 +51,14 @@ test('a counterfactual Hub-only release leaves the actual staged door hash uncha
   for(const relative of homeOnly){const f=join(release,relative);await writeFile(f,Buffer.concat([await readFile(f),Buffer.from('\n// independent management release\n')]));}
   const {stageDoorFiles:releaseStage}=await import(pathToFileURL(join(release,'lib','door-files.mjs')).href);
   const next=await releaseStage(paths);assert.equal(next.digest,first.digest);assert.equal(next.dir,first.dir);
+});
+
+
+test('LAN capability stages a distinct self-contained Door without changing the default digest',{skip:process.platform!=='win32'},async()=>{
+  await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'door-v2-')));await mkdir(paths.root,{recursive:true});
+  const v1=await stageDoorFiles(paths), v2=await stageDoorV2(paths);
+  assert.notEqual(v2.digest,v1.digest);assert.deepEqual(await stageDoorV2(paths),v2);assert.deepEqual(await stageDoorFiles(paths),v1);
+  await verifyDoorFiles(paths,v1.digest);await verifyDoorFiles(paths,v2.digest);
+  const {parseDoorRoutesV2}=await import(pathToFileURL(join(v2.dir,'lib','door-route-reader-v2.mjs')).href);
+  assert.equal(typeof parseDoorRoutesV2,'function');
 });

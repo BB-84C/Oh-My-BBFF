@@ -15,20 +15,21 @@ export function parsePublicOrigin(value){
 /** Public origins are declarations, not verified third-party routes. One Hub
  * entry and one origin per instance per hostname preserve host-only cookies. */
 export function normalizeConnections(value={listen:'local',public:[]}){
-  if(!object(value)||Object.keys(value).length!==2||!['local','lan'].includes(value.listen)||!Array.isArray(value.public)||value.public.length>128)throw bad();
-  const hubs=new Map(), identities=new Set(), authorities=new Set();
+  if(!object(value)||Object.keys(value).some(k=>!['listen','public','browserPort'].includes(k))||!['local','lan'].includes(value.listen)||!Array.isArray(value.public)||value.public.length>128||value.browserPort!==undefined&&!isPort(value.browserPort))throw bad();
+  const hubs=new Map(), identities=new Set(), authorities=new Set(), endpointCounts=new Map();
   const rows=value.public.map(r=>{
     if(!object(r)||!['hub','instance'].includes(r.role)||Object.keys(r).length!==(r.role==='hub'?2:3)||r.role==='hub'&&Object.hasOwn(r,'profile')||r.role==='instance'&&!isInstanceProfile(r.profile))throw bad();
     const route=parsePublicOrigin(r.origin), {origin,authority,hostname,scheme}=route, key=r.role==='hub'?`hub/${hostname}`:`instance/${r.profile}/${hostname}`;
     if(identities.has(key)||authorities.has(authority))throw bad();identities.add(key);authorities.add(authority);
     if(r.role==='hub')hubs.set(hostname,scheme);
+    else{const count=(endpointCounts.get(r.profile)??0)+1;if(count>16)throw bad();endpointCounts.set(r.profile,count);}
     return {role:r.role,...(r.role==='instance'?{profile:r.profile}:{}),origin};
   });
   for(const row of rows)if(row.role==='instance'){
     const route=parsePublicOrigin(row.origin);
     if(hubs.get(route.hostname)!==route.scheme)throw Object.assign(Error('Each instance address needs a Hub address with the same hostname and scheme so pairing can work.'),{code:'BAD_CONNECTIONS',status:400});
   }
-  return {listen:value.listen,public:rows};
+  return {listen:value.listen,public:rows,...(value.browserPort!==undefined?{browserPort:value.browserPort}:{})};
 }
 
 /** Decode already-saved legacy configuration only. Never ask a proxy for state. */
@@ -62,3 +63,9 @@ export function connectionRoutes(connections,instances={}){
   return {hub,instance,endpoint,primary:hubs[0]??null,authorities:key=>[...new Set(instancesAt(key).map(r=>r.hostname))],publicRows:rows};
 }
 export const requiresDoorV2=c=>c.listen==='lan'||c.public.filter(r=>r.role==='hub').length>1||c.public.some(r=>r.origin.startsWith('http:'));
+
+export function browserBinding(connections,controlPort){
+  const port=connections.browserPort??controlPort, host=connections.listen==='lan'?'0.0.0.0':'127.0.0.1';
+  if(host==='0.0.0.0'&&port===controlPort)throw Object.assign(Error('Choose a browser port different from the private control port for LAN access.'),{code:'BROWSER_PORT_REQUIRED',status:400});
+  return {host,port,separate:port!==controlPort};
+}

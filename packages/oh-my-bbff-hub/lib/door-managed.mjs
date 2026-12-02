@@ -11,6 +11,8 @@ import {doorRegistrationPath,doorReleasePaths,doorTaskName,readDoorRegistration}
 import {stageDoorFiles,verifyDoorFiles} from './door-files.mjs';
 import {publishDoorRoutes} from './door-routes.mjs';
 import {portIsFree} from './service.mjs';
+import {effectiveConnections,requiresDoorV2} from './remote/connections.mjs';
+import {stageDoorV2} from './door-files-v2.mjs';
 
 export function nativeDoorService(paths,reg){
   const {script,entry}=doorReleasePaths(paths,reg.digest,reg.directoryLayout??'full',reg.schedulerScript??'service.ps1');
@@ -30,9 +32,9 @@ async function freeControl(excluded){
   throw Error('No free door control port');
 }
 
-export function doorManagement(home,adapter,{service=nativeDoorService,stage=stageDoorFiles,verify=verifyDoorFiles,publish=publishDoorRoutes}={}){
+export function doorManagement(home,adapter,{service=nativeDoorService,stage=stageDoorFiles,stageV2=stageDoorV2,verify=verifyDoorFiles,publish=publishDoorRoutes}={}){
   const paths=hubPaths(home), file=doorRegistrationPath(paths);
-  async function configure(saved,state){
+  async function configure(saved,state,{rollbackState}={}){
     const proposed=doorReleasePaths(paths,'0'.repeat(64));
     const longest=Math.max(...[proposed.wrapper,proposed.script,proposed.entry,doorRegistrationPath(paths),paths.home,saved.exe,saved.entry].filter(p=>typeof p==='string').map(p=>p.length));
     if(longest>=260)throw Object.assign(Error(`Door Scheduler paths require a shorter DSH_HOME or DSH/Node installation path (longest path is ${longest} characters; limit is 259). The existing door was not stopped.`),{code:'DOOR_PATH_TOO_LONG'});
@@ -41,9 +43,12 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
     // the actual reader will accept their committed grants before any drain.
     const fresh=!state&&!current&&await lstat(paths.deviceState).then(()=>false,e=>e.code==='ENOENT');
     if(!fresh&&!await privateSnapshot(paths.deviceState,{parse:raw=>parseDoorLedger(raw,{allowEmpty:true})}).refresh())throw Error('Invalid or unreadable device ledger; door activation refused. The existing Hub was not stopped.');
-    const staged=await stage(paths), old=current&&service(paths,current);
+    const cfg={connections:saved.config.connections,legacy:saved.config.legacyExposure,profile:saved.config.profile};
+    const advanced=requiresDoorV2(effectiveConnections(cfg,state));
+    const version=advanced||current?.runtime===2?2:1;
+    const staged=await (version===2?stageV2:stage)(paths), old=current&&service(paths,current);
     const excludes=[saved.config.hubPort,...(Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort])),state?.worker?.backendPort];
-    const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,directoryLayout:'short',schedulerScript:'door-service.ps1',home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,token:randomBytes(32).toString('base64url')};
+    const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.dshEntry===saved.entry?current:{schema:1,directoryLayout:'short',schedulerScript:'door-service.ps1',home,taskName:doorTaskName(home),digest:staged.digest,port:current?.port??await freeControl(excludes),exe:saved.exe,dshEntry:saved.entry,...(version===2?{runtime:2}:{}),token:randomBytes(32).toString('base64url')};
     const persist=r=>writeFileAtomic(file,JSON.stringify(r)+'\n');
     const launch=async r=>{
       const ctl=service(paths,r), installed=await ctl('install');if(installed.installed!==true)throw Error('Door task not installed');
@@ -52,7 +57,7 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
     };
     if(current){await verify(paths,current.digest,current.directoryLayout??'full');await old('status');}
     else if((await service(paths,next)('check-empty')).installed!==false)throw Error('Door task name is not available');
-    if(state)await publish(paths,state,{connections:saved.config.connections,legacy:saved.config.legacyExposure,profile:saved.config.profile});
+    if(state)await publish(paths,state,{...cfg,doorVersion:version});
     return {
       async activate(){
         if(next===current){const status=await old('status');return status.runtime?.running?status.runtime:await launch(current);}
@@ -62,7 +67,7 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
         catch(e){
           // Preserve the verifiable task binding on any ambiguous failure.
           const removed=await service(paths,next)('uninstall').catch(()=>null);
-          if(removed?.installed===false){if(current){await persist(current);await launch(current);}else await unlink(file);}
+          if(removed?.installed===false){if(current){if(rollbackState)await publish(paths,rollbackState,{...cfg,doorVersion:current.runtime??1});await persist(current);await launch(current);}else await unlink(file);}
           throw e;
         }
       }

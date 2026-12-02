@@ -1,7 +1,8 @@
 import {lstat,readFile} from 'node:fs/promises';
 import {hubPaths} from './hub-paths.js';
 import {isPort} from './door-contract.mjs';
-import {connectionRoutes,effectiveConnections,requiresDoorV2} from './remote/connections.mjs';
+import {browserBinding,connectionRoutes,effectiveConnections,requiresDoorV2} from './remote/connections.mjs';
+import {parseDoorRoutesV2} from './door-route-reader-v2.mjs';
 import {persistedGenerationBirth} from './generation-handle.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {doorRoutesPath,parseDoorRoutes,doorRouteLimit as limit,doorRouteSchema as schema,doorIdentityKeys as identityKeys,invalidDoorRoutes as invalid} from './door-route-reader.mjs';
@@ -13,17 +14,22 @@ export async function publishDoorRoutes(paths,state,config={}){
   const file=doorRoutesPath(paths);
   return withFileLock(file,async()=>{
     let prior=null;
-    try{const s=await lstat(file);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>limit)throw invalid();prior=parseDoorRoutes(JSON.parse(await readFile(file,'utf8')),paths);}
+    try{const s=await lstat(file);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>limit)throw invalid();prior=parseDoorRoutesV2(JSON.parse(await readFile(file,'utf8')),paths);}
     catch(e){if(e.code!=='ENOENT')throw e;}
     const settings=effectiveConnections(config,state);
-    if(requiresDoorV2(settings))throw Error('This connection setup needs the opt-in Door runtime.');
-    const declared=connectionRoutes(settings,state.instances), remoteEntry=declared.primary?.entryUrl??null, routes=[];
+    const v2=requiresDoorV2(settings);
+    if(v2&&config.doorVersion!==2)throw Error('This connection setup needs the opt-in Door runtime.');
+    const declared=connectionRoutes(settings,state.instances), remoteEntry=v2?null:declared.primary?.entryUrl??null, routes=[];
+    const bind=browserBinding(settings,state.hubPort), bindHost=bind.host;
     const allocated=new Set([state.hubPort,...Object.values(state.instances).flatMap(r=>[r.publicPort,r.backendPort])]);
     let pendingBirth=false;
     for(const [profile,r] of Object.entries(state.instances).sort(([a],[b])=>a.localeCompare(b))){
       if(r.publicPort===null)continue;
-      const p=hubPaths(paths.home,profile), slot={profile,publicBind:r.publicPort,authorities:[],entryUrl:`http://127.0.0.1:${state.hubPort}/`,pid:null,generation:null,filetime:null,logPath:null,backendPort:null};
-      const external=declared.instance(profile);if(external)slot.authorities.push(external.authority);
+      const p=hubPaths(paths.home,profile), slot={profile,publicBind:r.publicPort,authorities:[],entryUrl:`http://127.0.0.1:${bind.port}/`,pid:null,generation:null,filetime:null,logPath:null,backendPort:null};
+      if(v2)slot.endpoints=declared.publicRows.filter(r=>r.role==='instance'&&r.profile===profile).map(r=>{
+        const {scheme,authority,entryUrl}=declared.endpoint(profile,r.authority);return {scheme,authority,entryUrl};
+      });
+      else{const external=declared.instance(profile);if(external)slot.authorities.push(external.authority);}
       if(r.launch&&r.process){
         const filetime=await persistedGenerationBirth(p,r).catch(()=>null);
         if(filetime)Object.assign(slot,{pid:r.process.pid,generation:r.launch.generation,filetime,backendPort:r.backendPort,logPath:p.generation(r.launch.generation).log});
@@ -38,9 +44,9 @@ export async function publishDoorRoutes(paths,state,config={}){
       }
       routes.push(slot);
     }
-    const next={schema,revision:(prior?.revision??0)+1,hubPort:state.hubPort,remoteEntry,routes};
-    parseDoorRoutes(next,paths);
-    const result=prior&&prior.hubPort===next.hubPort&&prior.remoteEntry===remoteEntry&&JSON.stringify(prior.routes)===JSON.stringify(routes)?prior:next;
+    const next={schema:v2?2:schema,revision:(prior?.revision??0)+1,hubPort:bind.port,remoteEntry,routes,...(v2?{bindHost}:{})};
+    parseDoorRoutesV2(next,paths);
+    const result=prior&&JSON.stringify({...prior,revision:next.revision})===JSON.stringify(next)?prior:next;
     if(result===next)await writeFileAtomic(file,JSON.stringify(next)+'\n');
     return pendingBirth?{...result,pendingBirth}:result;
   });

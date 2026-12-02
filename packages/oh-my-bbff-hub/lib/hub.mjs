@@ -1,3 +1,4 @@
+import {createServer as httpServer} from 'node:http';
 import {competingWritersMessage} from './writer-diagnostics.mjs';
 import {once} from 'node:events';
 import manifest from '../package.json' with {type:'json'};
@@ -6,6 +7,7 @@ import {bootstrapTopology} from './bootstrap-topology.mjs';
 import {createServer as reserveSocket} from 'node:net';
 import {readDoorRegistration} from './door-control.mjs';
 import {doorLink} from './door-link.mjs';
+import {doorManagement} from './door-managed.mjs';
 import {optionalLaunchRouting} from './foreign-routing.mjs';
 import {containsPath} from './workspace-routing.js';
 import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
@@ -27,7 +29,8 @@ import {writeFileAtomic} from './atomic.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {createGate,listenPublic,pairPath} from './remote/gate.mjs';
 import {registerRelay,startRelayRoutes} from './remote/transports.mjs';
-import {connectionRoutes,effectiveConnections,normalizeConnections} from './remote/connections.mjs';
+import {browserBinding,connectionRoutes,effectiveConnections} from './remote/connections.mjs';
+import {connectionSettings} from './remote/connection-settings.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
 import {nativePluginManager,installLiveBundle,verifyLiveBundle} from './live-plugin-manager.mjs';
@@ -301,9 +304,39 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     return remoteCache={revision:s.revision,config,routes};
   };
   const hubRoute=()=>declared().routes.primary;
+  const netSettings=options.door&&options.stageBrowser&&connectionSettings({snapshot,config:connectionConfig,doorVersion:options.door.version,controlPort:port,
+    prepareBrowser:options.stageBrowser,
+    async portAvailable(p,host){
+      if(p===options.door.controlPort)return false;
+      const socket=reserveSocket();try{const ready=once(socket,'listening');socket.listen({port:p,host,exclusive:true});await ready;return true;}
+      catch(e){if(['EADDRINUSE','EACCES','EADDRNOTAVAIL'].includes(e.code))return false;throw e;}
+      finally{if(socket.listening)await new Promise(done=>socket.close(done));}
+    },
+    async commit(next,expected,stamp){
+      await store.mutate(s=>{
+        if(expected&&stamp(s)!==expected)throw failure('STALE_PLAN');
+        s.connections=next.settings;
+        if(next.ports[s.escapeProfile]===3080)delete s.escapePort;else s.escapePort=next.ports[s.escapeProfile];
+        for(const [profile,p] of Object.entries(next.ports)){if(!s.instances[profile])throw failure('STALE_PLAN');s.instances[profile].publicPort=p;}
+      });
+    },
+    async waitForRoutes(next,{recycleDoor,previous}){
+      const state=snapshot();
+      if(recycleDoor){
+        const old={...state,connections:previous.settings,instances:Object.fromEntries(Object.entries(state.instances).map(([key,r])=>[key,{...r,publicPort:previous.ports[key]}]))};
+        await options.activateOptInDoor(state,old);
+      }
+      const expected=Object.values(next.ports), end=Date.now()+12000;
+      do{
+        const wanted=await options.door.sync(state), current=options.door.status();
+        if(wanted!==null&&current.routeRevision===wanted&&expected.filter(isPort).every(p=>options.door.has(p)))return;
+        await delay(200);
+      }while(!closed&&Date.now()<end);
+      throw Object.assign(failure('CONNECTION_UNVERIFIED'),{message:'The Door did not verify the new listening configuration.'});
+    }});
   const remote=()=>{
     const {config,routes,revision}=declared(), pairingUrls=routes.publicRows.filter(r=>r.role==='hub').map(r=>r.origin+pairPath);
-    return {pairingUrl:pairingUrls[0]??null,pairingUrls,connections:{...config,revision:String(revision),ports:{hub:port,instances:Object.entries(snapshot().instances).map(([profile,r])=>({profile,port:r.publicPort}))}}};
+    return {pairingUrl:pairingUrls[0]??null,pairingUrls,connections:{...(netSettings?.view()??{...config,revision:String(revision),ports:{hub:browserBinding(config,port).port,instances:Object.entries(snapshot().instances).map(([profile,r])=>({profile,port:r.publicPort}))}}),canChange:!!netSettings,escapeProfile:snapshot().escapeProfile}};
   };
   const externalGate=(key,host)=>commissioningHold?null:declared().routes.endpoint(key,host);
   const publishView=key=>{
@@ -334,7 +367,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     if(receipts.size>=256)throw failure('ACTION_PENDING');
     const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:hubActor(viewer)};
     for(const key of resources)pending.set(key,className);receipts.set(operationId,value);
-    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&e.startIssue?{message:e.startIssue.message,startIssue:e.startIssue}:{}),...(viewer.local&&!e.startIssue&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
+    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&e.startIssue?{message:e.startIssue.message,startIssue:e.startIssue}:{}),...(viewer.local&&!e.startIssue&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
@@ -482,6 +515,16 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   ];
   async function call({method,path,u,viewer,body}){
     try{
+      if(method==='POST'&&['/api/v1/connections','/api/v1/connections/preview'].includes(path)){
+        if(!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
+        if(!netSettings)return [503,{code:'CONNECTION_UNAVAILABLE',message:'A managed Door is required for live listener changes.'}];
+        if(pending.size||[...supervisors.values()].some(ctl=>ctl.isActionPending()))throw failure('ACTION_PENDING');
+        const input=await body();if(!input)throw failure('BAD_REQUEST',400);
+        if(path.endsWith('/preview'))try{return [200,await netSettings.preview(input,viewer.session)];}catch(e){if(e.status)return [e.status,{code:e.code,message:e.message}];throw e;}
+        if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
+        const job=netSettings.take(input,viewer.session);
+        return queue('connections','hub',viewer,()=>exclusive(job),{resource:'connection-settings',also:[...supervisors.keys()]});
+      }
       const recoveryRoute=path.match(/^\/api\/v1\/offline-recovery\/(workspace-move|profile-escrow)\/([a-f0-9-]{36})$/);
       if(recoveryRoute){
         if(!viewer.local||!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
@@ -794,7 +837,8 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         return authenticateAdminGrant(JSON.parse(await readFile(file,'utf8')),token);
       }catch{return null;}
     }});
-  const api=makeHttpServer({mcp,port:()=>port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
+  let browserServer=null,browser={host:'127.0.0.1',port,separate:false};
+  const api=makeHttpServer({mcp,port:()=>port,browserPort:()=>browser.port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
     devices:()=>devices,remote:()=>fleet?.remote()??({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),connections:store?{...effectiveConnections(connectionConfig,store.snapshot()),revision:String(store.snapshot().revision),ports:{hub:port,instances:[{profile,port:gatePort??null}]}}:null}),
     multi:()=>fleet,cutover:()=>cutover,profileSetup:()=>profileSetup,
     published:host=>fleet?fleet.published(host):(()=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};})(),
@@ -812,9 +856,18 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
   api.listen({port,host:'127.0.0.1',exclusive:true});
   await once(api,'listening'); // singleton acquired before any directory write
+  async function stageBrowser(bind){
+    if(bind.port===browser.port&&bind.host===browser.host)return {activate:async()=>{},discard:async()=>{}};
+    const prior=browserServer, candidate=bind.separate?httpServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},api.listeners('request')[0]):null;
+    if(candidate){const listening=once(candidate,'listening');candidate.listen({port:bind.port,host:bind.host,exclusive:true});await listening;}
+    return {
+      async activate(){browser=bind;browserServer=candidate;if(prior){prior.closeAllConnections();await new Promise(resolve=>prior.close(resolve));}},
+      async discard(){if(candidate){candidate.closeAllConnections();await new Promise(resolve=>candidate.close(resolve));}}
+    };
+  }
   let timer,startLegacy,legacyRoutes,legacyRouteTimer,legacyHandleTimer;
   let closing;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearInterval(legacyRouteTimer);clearInterval(legacyHandleTimer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();void legacyProof?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;await legacyRefresh;await rescue?.close();})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearInterval(legacyRouteTimer);clearInterval(legacyHandleTimer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();void legacyProof?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;if(browserServer){browserServer.closeAllConnections();await new Promise(done=>browserServer.close(done));}await legacyRefresh;await rescue?.close();})();
   try{
     const requested=hubPaths(home,profile);
     let actualHome;
@@ -869,16 +922,22 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     }
     if(!isV2(store.snapshot())&&pendingPartition.phase==='armed'&&!maintenance)throw Error('Partition is committed but Hub v2 state has not been activated');
     if(!maintenance&&(connectionConfig.legacy||connectionConfig.connections)&&store.snapshot().connections===undefined)await store.mutate(next=>{next.connections=effectiveConnections(connectionConfig,next);});
+    const network=effectiveConnections(connectionConfig,store.snapshot());
+    await (await stageBrowser(browserBinding(network,port))).activate();
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
     const installedDoor=options.registration&&serviceId?await readDoorRegistration(paths):null;
     if(installedDoor){if(relay)throw Error('The independent door does not support relay mode');door=doorLink(paths,{registration:installedDoor,connectionConfig,devices,onError});}
+    const activateOptInDoor=async(state,rollbackState)=>{
+      if(!door||!options.registration)throw failure('CONNECTION_UNAVAILABLE');
+      const staged=await doorManagement(actualHome,adapter).configure(options.registration,state,{rollbackState});await staged.activate();door.use(await readDoorRegistration(paths));
+    };
     if(maintenance){
       const view=()=>({profile,desired:'stopped',status:'STOPPED',pid:null,publicPort:null,lastError:'A local cutover is holding DSH offline.'});
       supervisor={view,logs:async()=>({lines:[],truncated:false}),isActionPending:()=>true,close:async()=>{}};
     }else if(isV2(store.snapshot())){
       if(relay)throw Error('Relay is not supported by the multi-profile Hub');
-      fleet=await makeFleet({paths,store,adapter,devices,port,connectionConfig,onError,...options,door,preserveRuntime:!!adoptionStamp,templateProfile:()=>profileSetup?.templateProfile()});
+      fleet=await makeFleet({paths,store,adapter,devices,port,connectionConfig,onError,...options,door,stageBrowser,activateOptInDoor,preserveRuntime:!!adoptionStamp,templateProfile:()=>profileSetup?.templateProfile()});
       supervisor=fleet.supervisors.get(profile);
     } else {
     const saved=store.snapshot().instances[profile];

@@ -22,7 +22,7 @@ Approved design; finish Phase 1 before implementation. Implement and gate indivi
 
 ## 9. Edit the remote port
 
-Keep the existing Tailscale port preview/apply, which does not restart DSH. Hostname change is not supported in Hub. Rename in Tailscale, then rerun setup with the new configured name; phones must pair again.
+Only Hub and Door listening ports and declared public addresses are configurable here. Hub never discovers or edits routes in a proxy. Existing callers keep their configured origin and pairing.
 
 ## 12. Undo after the escape hatch has been used
 

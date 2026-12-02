@@ -174,7 +174,6 @@
                 <div class="cutover-progress-head"><h4>Progress</h4><span id="cutoverStepCount" aria-hidden="true"></span></div>
                 <ol id="cutoverSteps" class="cutover-steps"></ol>
               </div>
-              <div id="cutoverServe" hidden></div>
               </details>
             </div>
           </article>
@@ -194,61 +193,26 @@
 
         <!-- The next two sections appear only when the Hub says this viewer may manage them (the local owner). -->
         <section id="remote" class="section" hidden aria-labelledby="remoteTitle">
-          <header class="section-head">
-            <h2 id="remoteTitle">Remote access</h2>
-            <span class="section-rule" aria-hidden="true"></span>
-          </header>
-          <article id="reach" class="card reach" data-state="off" data-tone="stopped" aria-labelledby="reachTitle">
-            <header class="card-head">
-              <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-remote"/></svg></span>
-              <div class="card-id">
-                <h3 id="reachTitle"></h3>
-                <p id="reachLine"></p>
-              </div>
-              <p class="state"><span class="sr-only">Status: </span><span id="reachState"></span></p>
-            </header>
-            <ul id="reachRows" class="links"></ul>
-            <div id="reachError" class="unit-error" role="alert" hidden>
-              <span class="unit-error-label">Last error</span>
-              <p id="reachErrorText"></p>
-            </div>
-            <p id="reachFlash" class="unit-flash" role="alert" hidden></p>
-            <div id="reachActions" class="actions">
-              <button id="reachCheck" class="button" type="button">Check Serve status</button>
-              <button id="reachApply" class="button button-primary" type="button">Turn on</button>
-              <button id="reachRemove" class="button action-stop" type="button">Turn off</button>
-            </div>
-            <!-- A rare change, kept folded. The Hub lists every address that would move before anything does. -->
-            <details id="portHow" class="more" hidden>
-              <summary><span class="more-label">Change a port</span></summary>
-              <div class="more-body">
-                <p id="portLine" class="shelf-line"></p>
-                <form id="portForm" class="inline-form">
-                  <select id="portTarget" class="field field-select" aria-label="Address to change"></select>
-                  <input id="portValue" class="field field-port" name="port" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" aria-label="New port" placeholder="New port" autocomplete="off" required>
-                  <button id="portReview" class="button" type="submit">Review</button>
-                </form>
-                <p id="portFlash" class="unit-flash" role="alert" hidden></p>
-                <div id="portAsk" class="plan" role="group" aria-label="Swap two ports" hidden>
-                  <p id="portAskText" class="plan-text"></p>
-                  <p class="plan-warn">Nothing changes yet. You review both addresses first.</p>
-                  <div class="plan-actions">
-                    <button id="portSwap" class="button" type="button">Swap them</button>
-                    <button id="portAskNo" class="button" type="button">Cancel</button>
-                  </div>
-                </div>
-                <div id="portPlan" class="plan" role="group" aria-label="Confirm the port change" hidden>
-                  <p id="portPlanText" class="plan-text"></p>
-                  <ul id="portPlanRows" class="changes"></ul>
-                  <p id="portPlanWarn" class="plan-warn"></p>
-                  <div class="plan-actions">
-                    <button id="portGo" class="button button-primary" type="button">Change port</button>
-                    <button id="portNo" class="button" type="button">Cancel</button>
-                  </div>
-                </div>
-              </div>
-            </details>
+          <header class="section-head"><h2 id="remoteTitle">Connections</h2><span class="section-rule" aria-hidden="true"></span></header>
+          <article class="card more-body">
+            <p id="connectionSummary"></p>
+            <button id="connectionChange" class="button" type="button" hidden>Change</button>
+            <p id="connectionFlash" class="unit-flash" role="alert" hidden></p>
           </article>
+          <dialog id="connectionDialog" class="cutover-dialog" aria-labelledby="connectionTitle">
+            <form id="connectionForm" class="cutover-dialog-body">
+              <h4 id="connectionTitle">Change connections</h4>
+              <label for="connectionListen">Listen on</label>
+              <select id="connectionListen" class="field"><option value="local">This computer</option><option value="lan">Local network</option></select>
+              <label for="connectionBrowserPort">Hub browser port</label><input id="connectionBrowserPort" class="field field-port" type="number" min="1" max="65535" required>
+              <div id="connectionInstancePorts"></div>
+              <label for="connectionAddresses">Public addresses</label>
+              <textarea id="connectionAddresses" class="field" rows="5" maxlength="16384" placeholder="hub https://hub.example.net"></textarea>
+              <p>Enter one address per line, starting with <code>hub</code> or the profile name. Configure forwarding and HTTPS in your own network. Plain HTTP does not encrypt traffic.</p>
+              <p id="connectionReviewLine" role="status"></p>
+              <div class="cutover-actions"><button id="connectionBack" class="button" type="button">Cancel</button><button id="connectionReview" class="button button-primary" type="submit">Review</button><button id="connectionApply" class="button button-primary" type="button" hidden>Apply</button></div>
+            </form>
+          </dialog>
         </section>
 
         <section id="devices" class="section" hidden aria-labelledby="devicesTitle">
@@ -451,7 +415,6 @@
                 <li><p>Delete a profile</p><p>A workspace, a running instance or a scheduled task may still depend on it.</p></li>
                 <li><p>Change Dreaming settings here</p><p>From this page it can only be paused and resumed.</p></li>
                 <li><p>Open DSH straight into a workspace</p><p>Open takes you to the profile. You choose the workspace there.</p></li>
-                <li><p>Change the Tailscale name</p><p>The Hub keeps the name it was set up with.</p></li>
               </ul>
             </details>
           </article>
@@ -618,7 +581,7 @@
         <p data-ref="directHint" hidden></p>
       </div>
 
-      <!-- Two standing choices per profile. They are separate from Start and Stop, which act now. -->
+      <!-- This preference is separate from Start and Stop, which act now. -->
       <ul class="prefs" data-ref="prefs" hidden>
         <li class="pref">
           <div class="pref-id">
@@ -627,24 +590,7 @@
           </div>
           <button class="switch" type="button" role="switch" aria-checked="false" data-pref="auto" data-ref="auto"><span class="switch-thumb" aria-hidden="true"></span></button>
         </li>
-        <li class="pref">
-          <div class="pref-id">
-            <p class="pref-name" data-ref="publishName">Open from paired devices</p>
-            <p class="pref-line" data-ref="publishLine"></p>
-          </div>
-          <button class="switch" type="button" role="switch" aria-checked="false" data-pref="publish" data-ref="publish"><span class="switch-thumb" aria-hidden="true"></span></button>
-          <code class="pref-url" data-ref="publishUrl" hidden></code>
-        </li>
       </ul>
-      <div class="plan" data-ref="plan" role="group" aria-label="Confirm the change" hidden>
-        <p class="plan-text" data-ref="planText"></p>
-        <code class="plan-url" data-ref="planUrl" hidden></code>
-        <p class="plan-warn" data-ref="planWarn"></p>
-        <div class="plan-actions">
-          <button class="button" type="button" data-plan="confirm" data-ref="planGo"></button>
-          <button class="button" type="button" data-plan="cancel" data-ref="planNo">Cancel</button>
-        </div>
-      </div>
 
       <details class="more" data-ref="more">
         <summary>

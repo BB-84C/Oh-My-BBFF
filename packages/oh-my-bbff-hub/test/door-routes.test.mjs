@@ -35,6 +35,17 @@ test('door publisher is revision-stable across Hub restart and proof unavailabil
   assert.deepEqual(updated.routes.find(r=>r.profile==='web').authorities,['example.invalid:2083']);
   Object.assign(f.state.instances.base,{launch:null,process:null});const two=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});assert.equal(two.revision,updated.revision+1);assert.equal(two.routes.find(r=>r.profile==='base').filetime,null);
 });
+test('only opt-in Door v2 publishes LAN endpoints without changing the managed actor',async()=>{
+  const f=await fixture(), prior=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});
+  const connections={listen:'lan',browserPort:40001,public:[{role:'hub',origin:'http://192.0.2.7:40001'},{role:'instance',profile:'base',origin:'http://192.0.2.7:40500'}]};
+  const next={...f.state,connections};
+  await assert.rejects(publishDoorRoutes(f.paths,next),/opt-in Door runtime/);
+  const actual=await publishDoorRoutes(f.paths,next,{doorVersion:2});assert.equal(actual.schema,2);assert.equal(actual.hubPort,40001);assert.equal(actual.bindHost,'0.0.0.0');
+  const row=actual.routes.find(r=>r.profile==='base');assert.equal(row.filetime,birth);assert.equal(row.generation,prior.routes.find(r=>r.profile==='base').generation);
+  assert.deepEqual(row.endpoints,[{scheme:'http',authority:'192.0.2.7:40500',entryUrl:'http://192.0.2.7:40001/'}]);
+  assert.equal((await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy,doorVersion:2})).schema,1,'v2 supports returning to the original route with no second recycle');
+});
+
 test('door keeps its last good snapshot on schema, revision, location or parse errors',async t=>{
   const f=await fixture(), good=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});assert.ok(good);
   const cache=openDoorRoutes(f.paths);t.after(()=>cache.close());await cache.refresh();assert.deepEqual(cache.current(),good);

@@ -10,7 +10,6 @@ These are **not yet implemented** in the first multi-profile acceptance. The Hub
 | Select a workspace automatically when opening DSH | A stock instance has no supported workspace deep link. The existing BBFF bridge accepts a session ID, not a workspace selection. | A supported native navigation contract, reviewed session ownership checks and real browser proof across profiles. |
 | Undo after stock escape has populated the legacy workspace root | A real isolated Apply, access check and Resident review passed; Undo Prepare then refused to overwrite workspace records in the stock escape root. The records' provenance was not established. | Distinguish reconstructed session metadata from independent stock writes, then verify a non-overwriting merge that preserves both. Do not weaken the existing guard. Rehearse committed Undo, re-plan, injected failure, and real repair-agent handoff afterward. |
 
-**Tailscale:** Hostname change is not supported in Hub. Rename in Tailscale, then rerun setup with the new configured name; phones must pair again. Port editing remains available.
 
 ## Addressed in 0.3.1: preserve native storage sidecars
 
