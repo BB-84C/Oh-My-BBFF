@@ -4,7 +4,7 @@ import {join,resolve} from 'node:path';
 import {mkdir,mkdtemp,realpath,readFile,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
-import {managedCommand,managementPath,validateHubConfig,refuseForeignDsh,attestUpgradeEndpoint} from '../lib/managed.mjs';
+import {managedCommand,managementPath,validateHubConfig,refuseForeignDsh,attestUpgradeEndpoint,setupProofBudget} from '../lib/managed.mjs';
 import {buildArgv} from '../lib/launch.mjs';
 import manifest from '../package.json' with {type:'json'};
 import {hubPaths} from '../lib/hub-paths.js';
@@ -38,6 +38,26 @@ test('upgrade stops on contradiction or changed generation, and reports a bounde
   assert.equal(attempts,3);attempts=0;let checks=0;
   await assert.rejects(attestUpgradeEndpoint('base',{check:async()=>{if(++checks===2)throw Error('changed generation');},probe:async()=>{attempts++;return {state:'retry',reason:'timeout'};},pause:async()=>assert.fail('changed generation retried')}),/changed generation/);
   assert.equal(attempts,1);
+});
+
+test('upgrade retries report the profile and cap each request at its shared deadline',async()=>{
+  let time=0;const calls=[], marks=[];
+  await assert.rejects(attestUpgradeEndpoint('work',{check:async()=>{},now:()=>time,deadline:17_000,progress:v=>marks.push(v),
+    probe:async({timeoutMs})=>{calls.push(timeoutMs);time+=timeoutMs;return {state:'retry',reason:'timeout'};},pause:async ms=>{time+=ms;}}),
+  e=>e.code==='DSH_ENDPOINT_RETRY_EXHAUSTED'&&/2 attempts/.test(e.message));
+  assert.equal(calls[0],15_000);assert.ok(calls[1]>0&&calls[1]<2_000);assert.equal(time,17_000);
+  assert.deepEqual(marks.map(({profile,attempt,attempts})=>[profile,attempt,attempts]),[['work',1,3],['work',2,3]]);
+});
+
+test('the three proof rounds reserve time after drain and after adoption',async()=>{
+  for(const [seconds,expected] of [[90,[36000,12000,12000]],[5,[3000,1000,1000]]]){
+    let time=0;const spend=setupProofBudget(seconds,()=>time), shares=[];
+    for(let n=0;n<3;n++){
+      await spend(async deadline=>{shares.push(deadline-time);time=deadline;});
+      time+=7_000; // Scheduler and adoption time do not consume endpoint shares.
+    }
+    assert.deepEqual(shares,expected);
+  }
 });
 
 test('setup independently refuses any competing process but never echoes its command line',async()=>{

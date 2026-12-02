@@ -432,17 +432,35 @@ async function openDoorRoot(home,adapter,port,profile,prior){
   }
 }
 const upgradeProofReasons=new Set(['launch-log','launch-token','launch-token-rejected','signing-key','timeout','transport','backend-unavailable','freshness','signed-response']);
-export async function attestUpgradeEndpoint(profile,{check,probe,pause=sleep,now=()=>performance.now()}){
-  const start=now();
-  for(let n=1;n<=3;n++){
-    await check();const proof=await probe();await check();
-    if(proof?.state==='verified')return;
-    const retry=proof?.state==='retry';
-    if(retry&&n<3){await pause(150*n);continue;}
-    const kind=retry?'retry-exhausted':'contradiction', reason=upgradeProofReasons.has(proof?.reason)?proof.reason:'unavailable';
-    const elapsed=Math.max(0,Math.round(now()-start)), code=retry?'DSH_ENDPOINT_RETRY_EXHAUSTED':'DSH_ENDPOINT_CONTRADICTION';
-    throw Object.assign(Error(`The saved DSH generation's endpoint could not be verified (${profile}): ${code}; ${kind}/${reason}, ${n} attempt${n===1?'':'s'} in ${elapsed} ms.`),{code});
+export async function attestUpgradeEndpoint(profile,{check,probe,pause=sleep,now=()=>performance.now(),deadline=now()+60_000,progress=()=>{},signal}){
+  const start=now(), attempts=3;
+  let n=0, proof={state:'retry',reason:'timeout'};
+  while(n<attempts&&now()<deadline&&!signal?.aborted){
+    await check();
+    const timeoutMs=Math.min(15_000,Math.floor(deadline-now()));
+    if(timeoutMs<1||signal?.aborted)break;
+    progress({profile,attempt:++n,attempts});
+    proof=await probe({timeoutMs,signal});await check();
+    if(proof?.state==='verified'&&now()<=deadline&&!signal?.aborted)return;
+    if(proof?.state!=='retry')break;
+    if(n<attempts&&deadline-now()>2)await pause(Math.min(500*n,Math.floor(deadline-now())-1));
   }
+  const retry=proof?.state==='retry'||proof?.state==='verified';
+  const kind=retry?'retry-exhausted':'contradiction', reason=upgradeProofReasons.has(proof?.reason)?proof.reason:retry?'timeout':'unavailable';
+  const elapsed=Math.max(0,Math.round(now()-start)), code=retry?'DSH_ENDPOINT_RETRY_EXHAUSTED':'DSH_ENDPOINT_CONTRADICTION';
+  throw Object.assign(Error(`The saved DSH generation's endpoint could not be verified (${profile}): ${code}; ${kind}/${reason}, ${n} attempt${n===1?'':'s'} in ${elapsed} ms.`),{code});
+}
+
+// Charge only endpoint proof time, not Task Scheduler or adoption time.
+// Every round gets some of the original budget even if an earlier peer stalls.
+export function setupProofBudget(seconds,now=()=>performance.now()){
+  const total=Math.min(60_000,seconds*1000), reserved=Math.min(12_000,Math.floor(total/5));
+  let spent=0, round=0;
+  return async fn=>{
+    const start=now(), after=2-round++;
+    try{return await fn(start+Math.max(0,total-spent-after*reserved));}
+    finally{spent+=Math.max(0,now()-start);}
+  };
 }
 
 async function restartHub(saved,service,adapter,web,task,door){
@@ -456,10 +474,11 @@ async function restartHub(saved,service,adapter,web,task,door){
     return state;
   };
   const before=await readRow(), primary=before.instances[profile];
-  const attest=async(state)=>{
+  const spendProof=setupProofBudget(config.setupTimeoutSeconds);
+  const attest=state=>spendProof(async deadline=>{
     if(runtimeStamp(before)!==runtimeStamp(state))throw Error('The saved DSH generation changed during the Hub restart');
-    for(const [name,row] of managedRows(state)){
-      if(!row.process)continue;
+    const abort=new AbortController();let first;
+    const peers=managedRows(state).filter(([,row])=>row.process).map(async([name,row])=>{
       const ops=createLaunchOps({paths:hubPaths(home,name),adapter});
       const check=async()=>{
         if(runtimeStamp(await readRow())!==runtimeStamp(before))throw Error('The saved DSH generation changed during the Hub restart');
@@ -468,10 +487,13 @@ async function restartHub(saved,service,adapter,web,task,door){
       };
       try{
         if(name===DREAMING_PROFILE)await check();
-        else await attestUpgradeEndpoint(name,{check,probe:()=>ops.handshake(row,{diagnose:true})});
-      }finally{ops.close();}
-    }
-  };
+        else await attestUpgradeEndpoint(name,{check,deadline,signal:abort.signal,
+          progress:({attempt,attempts})=>console.error(`Waiting for ${name} to answer… ${attempt}/${attempts}`),
+          probe:({timeoutMs,signal})=>ops.handshake(row,{diagnose:true,timeoutMs,signal})});
+      }catch(e){if(!first){first=e;abort.abort();}}finally{ops.close();}
+    });
+    await Promise.all(peers);if(first)throw first;
+  });
   await attest(before);
   const stagedDoor=await door?.configure(saved,before);
   let stopAttempted=false,startAttempted=false;
