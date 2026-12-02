@@ -280,7 +280,8 @@ function paintRemote(){
   $('remote').hidden=!shown;
   if(!shown){if($('connectionDialog').open&&!connectionApplying)$('connectionDialog').close();return;}
   const addresses=plan.public??[], count=addresses.length;
-  put($('connectionSummary'),`Listens on: ${listenScope(plan.listen).toLowerCase()}${count?` · ${count} declared ${count===1?'address':'addresses'}`:''}.`);
+  put($('connectionSummary'),plan.listen==='lan'?'Listening on your local network.':
+    `Listening on this computer.${count?` Remote access uses ${count===1?'the address':`the ${count} addresses`} below.`:''}`);
   $('connectionCard').toggleAttribute('data-stale',!online);
   const key=JSON.stringify(addresses);
   if(key!==connectionKey){connectionKey=key;connectionRows('connectionRows',addresses,true);}
