@@ -1,13 +1,13 @@
 # Oh-My-BBFF
 DSH's native subagents and team answer "can an agent manage a team." Oh-My-BBFF answers "how an agent manages a team."
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](https://github.com/BB-84C/Oh-My-BBFF/blob/main/README.md) | [简体中文](https://github.com/BB-84C/Oh-My-BBFF/blob/main/README.zh-CN.md)
 
-![Oh-My-BBFF wordmark](docs/media/wordmark.png)
+![Oh-My-BBFF wordmark](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/wordmark.png)
 
 Building a team is open to anyone, but running one well is a craft. Oh-My-BBFF makes one mature way of running a team reproducible so every new session's team starts from the same method. Anyone can start a company and hire people, but not everyone can build an organisation that runs well.
 
-[![Watch the 2-minute Oh-My-BBFF video](docs/media/video-poster.png)](https://www.bilibili.com/video/BV1DKsJ6TE49/)
+[![Watch the 2-minute Oh-My-BBFF video](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/video-poster.png)](https://www.bilibili.com/video/BV1DKsJ6TE49/)
 
 ▶ Watch the 2-minute video on Bilibili: [bilibili.com/video/BV1DKsJ6TE49](https://www.bilibili.com/video/BV1DKsJ6TE49/)
 
@@ -16,63 +16,101 @@ Building a team is open to anyone, but running one well is a craft. Oh-My-BBFF m
 ### The Lead is a Manager, not an Executor
 The Lead orchestrates, decomposes work, picks a role for each task, briefs members, reviews results, and reports to you. It does not do the work itself.
 
-![The Lead plans the work and briefs the team](docs/media/lead-planning.gif)
+![The Lead plans the work and briefs the team](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/lead-planning.gif)
 
 ### The Lead knows its people
-The built-in roles are inspired by [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim). Of these, explorer, librarian, oracle, designer and fixer follow its role division, and Oh-My-BBFF adds writer and laborer. The Lead knows who to call for a job. Each role brief defines its deliverable and boundaries, and permissions are enforced at the tool level (e.g., explorer and oracle cannot write files). Each role's model tiers come from the models you have configured in DSH, with notes on when to use each (e.g., `deepseek-v4.1-flash`, `gpt-6.1-sol`, `claude-opus-5-5`, `gemini-4-argon-high`). The Lead picks a tier explicitly and never switches automatically. You can edit roles, prompts, and tiers in BBFF settings without a restart, and changes are recorded.
+The built-in roles are inspired by [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) and [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim). Of these, explorer, librarian, oracle, designer and fixer follow that role division, and Oh-My-BBFF adds writer and laborer. The Lead knows who to call for a job. Each role brief defines its deliverable and boundaries, and permissions are enforced at the tool level (e.g., explorer and oracle cannot write files). Each role's model tiers come from the models you have configured in DSH, with notes on when to use each (e.g., `deepseek-v4.1-flash`, `gpt-6.1-sol`, `claude-opus-5-5`, `gemini-4-argon-high`). The Lead picks a tier explicitly and never switches automatically. You can edit roles, prompts, and tiers in BBFF settings without a restart, and changes are recorded.
 
-For example, a cautious reviewer model might tend to over-defend its findings. The Lead recognizes this trait and weighs its output, filtering out unnecessary defensiveness before passing the findings to the implementer, rather than forwarding them verbatim.
+For example, a cautious reviewer model might tend to over-defend its findings. The Lead recognizes this trait and weighs its output, filtering out unnecessary defensiveness before passing the findings to the implementer, instead of forwarding them verbatim.
 
-![Role and model configuration in BBFF settings](docs/media/role-model.gif)
+![Role and model configuration in BBFF settings](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/role-model.gif)
 
 ### The Lead sees what each member is doing
 The Lead reads a roster with every member's role, model, running/idle status, context usage, and last report. It also checks a member's recent tool calls and outputs with timestamps, so it catches rabbit holes or commands that never return. Because the Lead knows what each member knows, it writes better briefs.
 
-![Activity monitoring: the Lead catches a stuck member](docs/media/activity.gif)
+![Activity monitoring: the Lead catches a stuck member](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/activity.gif)
 
 ### The team evolves with the project
 The Lead maintains core seats—long-lived members with standing responsibility (e.g., architecture, engine, levels in a game team)—and dispatches outsourced agents for bounded tasks, which are reusable for follow-ups. The Lead also compacts a member's context, changes its model (effective from its next turn), or rebinds its role as the project's needs change.
 
-![The Lead compacts context and rebinds a role](docs/media/context-rebinding.gif)
+![The Lead compacts context and rebinds a role](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/context-rebinding.gif)
 
 ## What a good team also needs
 
 ### Memory
 Two modes (resident vs. routed): resident keeps all memory in context, while routed injects only files matching the recent conversation (using an index and tools as fallback). The Dreaming Resident is a dedicated session that reviews what the user said, rewriting, merging, or archiving entries instead of only appending. Every change is archived and revertible, a no-change review is normal, and only the main session writes. The budget is a share of the context window (default 10%) counted with a real tokenizer.
 
-![Memory card](docs/media/memory-card.png)
+![Memory card](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/memory-card.png)
 
-![Dreaming Resident card](docs/media/dreaming-card.png)
+![Dreaming Resident card](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/dreaming-card.png)
 
 ### Superpowers
 Method-based skills: brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion, independent-review, bbff-team-leading, bbff-team-member.
 
-![Method skills and the evidence-before-done gate](docs/media/superpowers.gif)
+![Method skills and the evidence-before-done gate](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/superpowers.gif)
 
 ## You stay in charge
-Everything comes back to the human. The BBFF panel gives you a clear view of the team's state and progress. Cards cover exposed skills, tools and MCP servers, the goal and its history, the Team, team tasks, agent todos, Memory, Dreaming, and team reports. Settings show the few most important first. Notes are never injected. The UI follows DSH's language, and a new language is one copied file.
+Everything comes back to the human. The BBFF panel gives you a clear view of the team's state and progress. Cards cover exposed skills, tools and MCP servers, the goal and its history, the Team, team tasks, the decision inbox, agent todos, Memory, Dreaming, and team reports. Settings show the few most important first. Notes are never injected. The UI follows DSH's language, and a new language is one copied file.
 
-![The BBFF status panel shows the team card](docs/media/team-card.png)
+![The BBFF status panel shows the team card](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/team-card.png)
 
-![The Team card and the team tasks in the BBFF panel](docs/media/panel-team-tasks.png)
+![The Team card and the team tasks in the BBFF panel](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/panel-team-tasks.png)
 
 ## The family
+
 | Package | What it is |
 |---|---|
-| `oh-my-bbff-widgets` | Family root, dockable cards, BBFF settings, and Notes. |
-| `oh-my-bbff-team` | Team management, roles, and Lead tools. |
+| `oh-my-bbff` | Family bundle (`1.1.0`) that installs Widgets, Team, Memory, and Superpowers together. |
+| `oh-my-bbff-widgets` | Family root, dockable BBFF panel cards, BBFF settings, and Notes. |
+| `oh-my-bbff-team` | Team management, roles, Lead tools, team task board, and decision inbox. |
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
-| `oh-my-bbff-superpowers` | Method-based skills for teams. |
-| `oh-my-bbff-sdk` | Plugin contract for third-party extensions. |
+| `oh-my-bbff-superpowers` | Eight method-based skills for teams. |
+| `oh-my-bbff-sdk` | Public plugin contract library for third-party extensions. |
+| `oh-my-bbff-hub` | Optional Windows supervisor for multiple DSH profiles, workspace assignment, and device pairing. |
+| `oh-my-bbff-hub-admin` | Optional removable local MCP bundle for the Hub's clean escape hatch profile. |
 
-`oh-my-bbff` is the family bundle. Installing it installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory` and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is only for third-party plugin developers.
+`oh-my-bbff` (`1.1.0`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is retired in `1.1.0` and is removed from the profile when upgrading `oh-my-bbff` from `1.0.4`.
 
-![Oh-My-BBFF family: Widgets as the family root, Team, Memory and Superpowers, with the SDK contract used by the modules](docs/media/family-diagram.svg)
+![Oh-My-BBFF family: Widgets as the family root, Team, Memory and Superpowers, with the SDK contract used by the modules](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/family-diagram.svg)
+
+## Oh-My-BBFF Hub
+
+DeepSeek Harness loads plugins, tools, and MCP servers per **profile**, not per workspace.
+**Oh-My-BBFF Hub** (`oh-my-bbff-hub`, optional, Windows only) runs multiple DSH profiles as separate processes from one DSH home and assigns each workspace to one profile, so each workspace loads only that profile's tools.
+Every other Oh-My-BBFF plugin runs **without** the Hub inside a single profile if you prefer a zero-setup route.
+
+### Hub in one picture
+
+Think of the Hub as `profiles × workspaces`:
+
+```text
+Hub page (default http://127.0.0.1:3079)
+ ├── Work profile A (own DSH process) ──► Assigned workspaces (only Profile A's plugins, tools, MCP)
+ ├── Work profile B (own DSH process) ──► Assigned workspaces (only Profile B's plugins, tools, MCP)
+ ├── Escape hatch   (own DSH process) ──► Clean stock DSH + removable Hub admin tool (for repair)
+ └── Private worker (own DSH process) ──► Dreaming Resident (background memory review)
+```
+
+- **One control page (`http://127.0.0.1:3079`).** Create profiles (from an existing profile or from clean DSH), add or update plugins with an impact preview (applied live when the running DSH instance supports it), assign and move workspaces with their scheduled tasks, start or stop DSH instances, check and configure Dreaming, pair or revoke devices, and declare how you reach the Hub. Work profiles share your DSH sessions, Markdown memory, Notes, and Team settings safely under file locks.
+- **Always-available escape hatch and private Dreaming.** A clean stock DSH profile (with only the removable `oh-my-bbff-hub-admin` local MCP tool) stays available on its own port to repair things even if a work profile's plugin set breaks. Dreaming runs in its own private background process instead of inside an interactive profile.
+- **Your network stays yours.** The Hub listens locally by default and never edits your network routes, firewall, or reverse proxy. Expose it over Tailscale, LAN, your own reverse proxy, or keep it on `127.0.0.1`, and list the URLs you use in the **Connections** card. It works with no Tailscale at all.
+- **Four CLI commands.** Everything on the command line fits into `dsh bbff-hub setup`, `dsh bbff-hub status`, `dsh bbff-hub pair`, and `dsh bbff-hub uninstall`. Pairing codes are issued only from the local command line, and a paired phone or browser stays valid until you click **Revoke** on the Hub page.
+
+### With Hub vs. Without Hub
+
+| | Without Hub (low-effort route) | With Hub (`oh-my-bbff-hub`) |
+|---|---|---|
+| **What you get** | Widgets, Team, Memory, Dreaming, and Superpowers running together inside one DSH profile and one process. | Everything in `oh-my-bbff`, plus `profiles × workspaces` tool isolation, live plugin impact previews, a private Dreaming process, a clean escape hatch, and phone/browser pairing. |
+| **What it costs** | No per-workspace scoping. Every session in every workspace loads every installed plugin, tool, and MCP server, so unrelated tools and MCP definitions take up context in workspaces that do not use them. | One DSH process per running profile (more memory when several profiles run at once) and **Windows only** (`win32`, Node.js 22+). |
+| **Effort** | Install `oh-my-bbff` into your profile. No DSH restart and no extra service. Works on every OS that DSH supports. | Stop DSH once, run `dsh bbff-hub setup`, set up profiles on the Hub page, and assign workspaces. |
 
 ## Install
-Requires DeepSeek Harness >= 0.2.2 and pnpm. DSH installs plugins with pnpm, so pnpm must be on the PATH that DSH runs with. If `pnpm -v` fails in your terminal, run `npm install -g pnpm`, then restart DSH.
 
-Each of the four ways below installs the whole family (`oh-my-bbff`). No restart is needed.
+Requires DeepSeek Harness `>= 0.2.2` (`engines.dsh >= 0.2.2-rc.2`) and `pnpm`. DSH installs plugins with `pnpm`, so `pnpm` must be on the `PATH` that DSH runs with. If `pnpm -v` fails in your terminal, run `npm install -g pnpm`, then restart DSH.
+
+### Quick start: Without Hub (single profile, any OS)
+
+Each of the four ways below installs the whole family (`oh-my-bbff`) into your single profile. Everything, including the Dreaming Resident, runs in that one DSH process. No restart is needed.
 
 **1. Package name (recommended)**
 - In the DSH Web UI, go to **Plugins → Add plugin**, enter `oh-my-bbff`, then click **Install** and **Enable now**.
@@ -99,24 +137,50 @@ dsh plugin --profile web add "file:/absolute/path/to/Oh-My-BBFF"
 ```
 Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BBFF`. A plain directory path installs in development link mode, which needs `pnpm install` inside the clone first.
 
-**Single plugins.** Every plugin can also be installed on its own: by package name (`oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, `oh-my-bbff-superpowers`), from GitHub with a path (`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`), or from a local clone (`file:<clone>/packages/oh-my-bbff-widgets`). Install `oh-my-bbff-widgets` first, since it is the family root. Use either the bundle or single plugins, not both.
+**Single plugins.** Every module can also be installed on its own: by package name (`oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, `oh-my-bbff-superpowers`), from GitHub with a path (`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`), or from a local clone (`file:<clone>/packages/oh-my-bbff-widgets`). Install `oh-my-bbff-widgets` first, since it is the family root. Use either the bundle or single plugins, not both.
 
 **First run:**
 1. Choose a workspace folder (a fresh DSH install has none selected).
-2. Turn on Agent Teams in the conversation before hiring core seats.
+2. Turn on **Agent Teams** in the conversation before hiring core seats.
 3. Open the BBFF panel and BBFF settings.
 
+### Quick start: With Hub (Windows only)
+
+Requires **Windows** (`win32`), **Node.js >= 22**, and DeepSeek Harness `>= 0.2.2`.
+
+<!-- HUB-BOOTSTRAP-VIDEO -->
+
+1. Install the Hub command bundle into its dedicated `bbff-hub` profile (do not install application plugins into `bbff-hub`):
+   ```bash
+   dsh plugin --profile bbff-hub add oh-my-bbff-hub
+   ```
+2. Stop your existing DSH process and any launcher that would restart it, then run:
+   ```bash
+   dsh bbff-hub setup
+   ```
+   `setup` registers a per-user Windows scheduled task and refuses to start if another DSH process is running or an expected port is occupied.
+3. Open the complete one-time sign-in link printed in the terminal within **60 seconds** (default local Hub address: `http://127.0.0.1:3079`). On later local visits, open `http://127.0.0.1:3079` directly and click **Continue**. Never paste a sign-in link or pairing code into logs or chat.
+4. Pick a bootstrap option on the Hub page. On an existing customized `web` profile, the default **Keep Web** (`Keep my current Web`) leaves your `web` profile untouched as the template and creates a separate clean recovery profile. On a fresh DSH home, `setup` starts the stock `web` escape hatch on port `3080`.
+5. Create work profiles under **Profiles → Create a profile** (from an existing profile or from **Clean DSH**), complete **Switch to multi-profile** so work profiles and the private Dreaming worker run with isolated profile storage (copied profiles stay stopped until storage isolation is active), add `oh-my-bbff` and each profile's plugins, and assign workspaces under **Workspaces**.
+6. Day-to-day commands:
+   ```bash
+   dsh bbff-hub status
+   dsh bbff-hub pair "My phone"
+   dsh bbff-hub uninstall
+   ```
+   `uninstall` stops the Hub-managed processes and removes the scheduled task while keeping your DSH sessions, workspaces, and configuration intact. See the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md) for optional `$DSH_HOME/hub.config.json` settings, upgrades, and recovery.
+
 ## Compatibility and known limitations
-Compatible with DSH >= 0.2.2. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md).
+Compatible with DSH `>= 0.2.2` (`engines.dsh >= 0.2.2-rc.2`). See [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md).
 
 ## Acknowledgements
-Thank you to the following projects, their creators, and their contributors. Oh-My-BBFF follows and has learned from their spirit in many places — from specialist agent roles and permission boundaries to disciplined planning, debugging, and evidence-based verification:
+Thank you to the following projects, their creators, and their contributors. Oh-My-BBFF follows and has learned from their spirit in many places — from specialist agent roles and permission boundaries to disciplined planning, debugging, and evidence-based verification. Built-in roles are inspired by [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) and [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim):
 
 - [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim) — created by Alvin ([@alvinunreal](https://github.com/alvinunreal))
 - [Superpowers](https://github.com/obra/superpowers) — created by Jesse Vincent ([@obra](https://github.com/obra))
 - **[GaugeForge PTE LTD](https://gauge-forge.com/)** — for supporting technical resources
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the MIT notice covering the adapted Superpowers skill texts.
+See [THIRD_PARTY_NOTICES.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/THIRD_PARTY_NOTICES.md) for the MIT notice covering the adapted Superpowers skill texts.
 
 ## License
 MIT, Copyright (c) 2026 Siyu Cheng.

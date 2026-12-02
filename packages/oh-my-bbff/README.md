@@ -54,7 +54,7 @@ member packages from the profile. Nothing of the family stays loaded.
 
 ## See also
 
-- [Oh-My-BBFF root README](../../README.md) — the family, screenshots and the full install matrix.
-- [Known limitations](../../docs/KNOWN-LIMITATIONS.md) — what does not work yet, and why.
-- [Changelog](CHANGELOG.md) — release history.
-- License: MIT, see [LICENSE](LICENSE).
+- [Oh-My-BBFF root README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/README.md) — the family, screenshots and the full install matrix.
+- [Known limitations](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md) — what does not work yet, and why.
+- [Changelog](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff/CHANGELOG.md) — release history.
+- License: MIT, see [LICENSE](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff/LICENSE).

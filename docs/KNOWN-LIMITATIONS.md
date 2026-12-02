@@ -48,6 +48,10 @@ future release.
    profile's package store was created with different package manager settings, the install can
    fail with an unexpected-store error. Install from the same DSH installation that will run the
    plugins, or use the terminal command.
+6. **`oh-my-bbff` 1.1.0 retires `oh-my-bbff-scope` and does not install `oh-my-bbff-hub`.**
+   Upgrading the bundle from 1.0.4 removes `oh-my-bbff-scope` from the profile. Install
+   `oh-my-bbff-hub` separately in its own `bbff-hub` command profile if you want multi-profile
+   supervision.
 
 ## Agent Teams
 
@@ -98,6 +102,26 @@ future release.
    metadata or inventory changes need a provider reload.
 2. **SDK consumers must feature-detect.** An incompatible module is reported and its cards do not
    render. It does not throw. Vendored contract files must match byte-for-byte.
+
+## Oh-My-BBFF Hub
+
+1. **Lifecycle installation is supported on Windows only (`win32`) and requires Node.js 22+.**
+   Other platforms can run `oh-my-bbff` in single-profile mode without the Hub.
+2. **Initial `dsh bbff-hub setup` requires no other DSH process to be running.** Stop your existing
+   DSH process and any launcher that restarts it before running `setup`. Setup also refuses to
+   start if an expected port is occupied.
+3. **New copied work profiles stay stopped until multi-profile storage isolation is active.** On
+   the Hub page, **Keep Web** keeps your existing `web` profile unchanged as the template and adds
+   a separate clean recovery profile. **Copy and reset Web** is disabled until backup and restore
+   are verified, and the **Clean DSH + BBFF** source is disabled until a compatible umbrella is
+   pinned.
+4. **Hub-managed work profiles hide the Dreaming card in the DSH Web UI.** Check and configure the
+   private Dreaming worker from the Hub page instead. Each Dreaming wake is limited to 120
+   main-loop model request admissions by default.
+5. **The Hub does not configure networks, firewalls, or reverse proxies.** Declare external URLs in
+   the **Connections** card and configure forwarding and HTTPS on your own network or proxy. See
+   the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md)
+   and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md).
 
 ## From DeepSeek Harness itself
 
