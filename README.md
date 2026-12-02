@@ -148,7 +148,7 @@ Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BB
 
 Requires **Windows** (`win32`), **Node.js >= 22**, and DeepSeek Harness `>= 0.2.2`.
 
-<!-- HUB-BOOTSTRAP-VIDEO -->
+A two-minute walkthrough of these steps (no audio): [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4) · [中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4)
 
 1. Install the Hub command bundle into its dedicated `bbff-hub` profile (do not install application plugins into `bbff-hub`):
    ```bash
