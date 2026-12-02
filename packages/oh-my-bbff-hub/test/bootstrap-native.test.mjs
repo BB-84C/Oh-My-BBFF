@@ -5,7 +5,7 @@ import {randomInt,randomUUID} from 'node:crypto';
 import {execFile,spawn} from 'node:child_process';
 import {waitProcessExit} from '../lib/native-handle.mjs';
 import {createServer} from 'node:net';
-import {access,cp,lstat,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
+import {access,cp,lstat,mkdir,mkdtemp,readFile,realpath,rename,symlink,unlink,writeFile} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
@@ -131,8 +131,13 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
   assert.match(persisted.toString('utf8'),/root: !!js ctx\.get\('profileContext'\)\.dir \+ '\/storages'/);
   await assert.rejects(access(join(copy,'storages','owner-fixture.txt')),{code:'ENOENT'});
   // Reproduce a pre-0.8.9 A copy: same Hub metadata, source patch only.
-  await writeFile(copyPatch,web.patch);await f.reopen();
-  assert.deepEqual(await readFile(copyPatch),persisted);
+  // Inject a junction first. Repair must not persist a path into Web's store.
+  await writeFile(copyPatch,web.patch);
+  const root=join(copy,'storages'), parked=join(copy,'parked-fixture-store'), webRoot=join(f.home,'storages');
+  await mkdir(webRoot,{recursive:true});await rename(root,parked);await symlink(webRoot,root,'junction');
+  try{await f.reopen();assert.deepEqual(await readFile(copyPatch),web.patch);}
+  finally{assert.ok((await lstat(root)).isSymbolicLink());assert.equal(await realpath(root),await realpath(webRoot));await unlink(root);await rename(parked,root);}
+  await f.reopen();assert.deepEqual(await readFile(copyPatch),persisted);
   const repaired=await lstat(copyPatch,{bigint:true});
   await f.reopen();
   assert.deepEqual(await readFile(copyPatch),persisted);

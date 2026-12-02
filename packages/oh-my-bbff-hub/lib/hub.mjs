@@ -139,7 +139,10 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const check=JSON.parse(await profileRunner(['profiles','copy-patch',key,'check']));
     if(!check.ready){
       const writable=()=>copy(key)&&!row(key).launch&&!row(key).process&&!row(key).operation;
-      if(!writable()||!await inventoryOffline(key)||!writable())throw failure('COPY_STORAGE_REPAIR_STOP_REQUIRED');
+      if(!writable())throw failure('COPY_STORAGE_REPAIR_STOP_REQUIRED');
+      const before=await copyBinding(key);
+      if(!await inventoryOffline(key)||!writable())throw failure('COPY_STORAGE_REPAIR_STOP_REQUIRED');
+      if((await copyBinding(key)).activationDigest!==before.activationDigest)throw failure('COPY_STORAGE_UNVERIFIED');
       await profileRunner(['profiles','copy-patch',key,'repair',check.stamp]);
     }
     copyPatchIssues.delete(key);
