@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { createForeignSessions, parseRouting } from './lib/foreign-sessions.js'
 import { createNavigationRoute, parseHubNavigation } from './lib/deep-link.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage, resolveForeignPolicyStorage } from './lib/storage.js'
+import { committedJson, decodeDocument, isMalformed, resetMalformed, resolveWidgetsStorage } from './lib/storage.js'
 import { transactShared } from './lib/storage-ownership.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -66,9 +66,8 @@ export function apply(ctx,config={}) {
     },'oh-my-bbff-widgets: authenticated Hub navigation')
   })
   if(foreignPolicy){
-    const stateFile=resolveForeignPolicyStorage(profileContext).path
     const activate=scope=>{
-      const active=createForeignSessions(scope,{profile:profileContext.name,policy:foreignPolicy,root:join(home(),'sessions'),stateFile})
+      const active=createForeignSessions(scope,{profile:profileContext.name,policy:foreignPolicy,root:join(home(),'sessions')})
       foreignSessions=active;active.start()
       scope.effect?.(()=>()=>{if(foreignSessions===active)foreignSessions=undefined;return active.dispose()})
     }
@@ -340,7 +339,7 @@ export function apply(ctx,config={}) {
             }
             // 0.14.0 — family diagnostics (registered modules, no session needed).
             if (action === 'family') {
-              sendJson(res, {...familyPayload(family),foreignSessionsEnabled:!!foreignPolicy,hubNavigationEnabled:navigationScope!==undefined})
+              sendJson(res, {...familyPayload(family),foreignSessionsEnabled:!!foreignPolicy,foreignSessionRoutingNoRevisionRestore:ROOT_PACKAGE['oh-my-bbff']?.foreignSessionRoutingNoRevisionRestore===1,hubNavigationEnabled:navigationScope!==undefined})
               return
             }
             if (action === 'foreign-sessions') {

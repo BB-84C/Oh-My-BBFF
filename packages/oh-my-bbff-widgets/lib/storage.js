@@ -22,7 +22,6 @@ export function resolveWidgetsStorage(profileContext){
  return Object.fromEntries(inventoryStorage({home:profileContext?.home,profileContext,declarations}).map(handle=>[handle.storeId,handle]))
 }
 export function resolveWidgetsSettings(home){return resolveStorage({home,scope:'global',storeId:'settings',declarations})}
-export function resolveForeignPolicyStorage(profileContext){return resolveStorage({home:profileContext.home,profileContext,scope:'profile',storeId:'policy',declarations:{policy:profile('foreign-session-policy.json')}})}
 
 /** Read-side cache only: writes must use the bytes read inside the SDK transaction.
  * Atomic replacement changes file identity even for equal-sized commits at the same time. */

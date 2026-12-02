@@ -1,7 +1,5 @@
 import {watch as watchDirectory} from 'node:fs'
-import {mkdir,readFile} from 'node:fs/promises'
-import {basename,dirname} from 'node:path'
-import {writeFileAtomic} from './storage-ownership.js'
+import {basename} from 'node:path'
 import {pathKey,workspaceOwner} from './workspace-routing.js'
 
 // Local Session events cannot observe another profile's writes. If the
@@ -36,13 +34,13 @@ export const ownProfile=(policy,cwd)=>policy?workspaceOwner(policy,cwd):null
 const headerOf=session=>session?.header
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 
-/** Standalone instances do not create a watcher, state file or listener. */
-export function createForeignSessions(ctx,{profile,policy,root,stateFile,watch=watchDirectory}={}){
+/** Standalone instances do not create a watcher or listener. */
+export function createForeignSessions(ctx,{profile,policy,root,watch=watchDirectory}={}){
  if(!policy)return null
  const get=key=>{try{return ctx.get(key)}catch{return undefined}}
  const log=error=>{try{ctx.logger?.warn?.('Widgets foreign-session reconciliation: '+String(error?.message||error))}catch{}}
  const headers=new Map(),busy=new Set(),working=new Set(),subscriptions=[],lifecycle=new AbortController()
- let fileWatcher,timer,debounce,disposed=false,queued=false,flight,previous,initialized=false,ready=false
+ let fileWatcher,timer,debounce,disposed=false,queued=false,flight,ready=false
  const idOf=header=>typeof header?.id==='string'&&header.id?header.id:null
  const destination=header=>ownProfile(policy,header?.cwd)
  const foreign=header=>{const owner=destination(header);return !!owner&&owner!==profile}
@@ -75,7 +73,7 @@ export function createForeignSessions(ctx,{profile,policy,root,stateFile,watch=w
   if(disposed||debounce)return
   debounce=setTimeout(()=>{debounce=undefined;void reconcile().catch(log)},PATH_DEBOUNCE_MS);debounce.unref?.()
  }
- async function applyHeader(id,{archive,restoring=false}={}){
+ async function applyHeader(id,{archive}={}){
   if(disposed||working.has(id))return
   const header=headers.get(id),owner=destination(header)
   if(!owner)return
@@ -84,21 +82,13 @@ export function createForeignSessions(ctx,{profile,policy,root,stateFile,watch=w
   try{
    const present=archive?.has(id)??registry.archivedSessionIds.includes(id)
    if(owner!==profile&&!present){await registry.archiveSession(id);archive?.add(id)}
-   if(owner===profile&&restoring&&present&&previous&&previous.revision!==policy.revision){
-    const before=ownProfile(previous,header.cwd)
-    if(before&&before!==profile){await registry.unarchiveSession(id);archive?.delete(id)}
-   }
    busy.delete(id)
   }catch(error){if(error?.name==='WorkspaceActiveSessionError'){busy.add(id);return}throw error}
   finally{working.delete(id)}
  }
  async function pass(){
   const registry=get('workspaceRegistry'),persist=get('sessionPersistence')
-  if(!registry?.archiveSession||!registry?.unarchiveSession||!persist?.list)throw Error('Native workspace archive or session metadata service unavailable')
-  if(!initialized){
-   try{previous=parseRouting(JSON.parse(await readFile(stateFile,'utf8')),profile)}catch(error){if(error.code!=='ENOENT')log(error)}
-   initialized=true
-  }
+  if(!registry?.archiveSession||!persist?.list)throw Error('Native workspace archive or session metadata service unavailable')
   if(disposed)return
   const inventory=await persist.list({signal:lifecycle.signal})
   if(disposed)return
@@ -107,11 +97,10 @@ export function createForeignSessions(ctx,{profile,policy,root,stateFile,watch=w
   let count=0
   for(const id of headers.keys()){
    if(disposed)return
-   await applyHeader(id,{archive,restoring:true})
+   await applyHeader(id,{archive})
    if(++count%16===0)await tick()
   }
   if(disposed)return
-  if(!previous||previous.revision!==policy.revision){await mkdir(dirname(stateFile),{recursive:true});await writeFileAtomic(stateFile,JSON.stringify(policy,null,2)+'\n');previous=policy}
   ready=true;watchRoot()
  }
  function reconcile(){

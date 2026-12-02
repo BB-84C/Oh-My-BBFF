@@ -35,7 +35,7 @@ test('policy matching uses exact Hub path primitives and longest prefix, no suff
  }
 })
 
-test('old policy persists across restart; only changed-to-own archives restore; native busy rows defer',async t=>{
+test('routing revisions never restore archived sessions, leave the old file untouched, and defer native busy rows',async t=>{
  const {parseRouting,createForeignSessions}=required()
  const area=path.join(scratch,'.dsh','artifacts','foreign-session-tests');await mkdir(area,{recursive:true})
  const dir=await mkdtemp(path.join(area,'run-'));assert.equal(path.dirname(dir),area);t.after(()=>rm(dir,{recursive:true,force:true}))
@@ -49,6 +49,8 @@ test('old policy persists across restart; only changed-to-own archives restore; 
  try{await a.reconcile();assert.deepEqual(actions,[['archive','moved']]);assert.deepEqual(a.snapshot().owners,{moved:'base'});assert.equal(a.snapshot().pending,1)
  const guard=handlers.get('agent/pre-step');assert.deepEqual(await guard({agent:{id:'busy',session:{header:headers[2]}}},()=>({kind:'enter'})),{kind:'reject'})
  }finally{await a.dispose()}
+ await writeFile(options.stateFile,JSON.stringify(raw)+'\n')
+ const oldBytes=await readFile(options.stateFile)
  const b=createForeignSessions(ctx,{...options,policy:parseRouting({...raw,revision:'r2',workspaceRules:[...raw.workspaceRules,{path:path.join(dir,'else'),profile}]},profile)})
- try{await b.reconcile();assert.deepEqual(actions,[['archive','moved'],['restore','moved']]);assert.deepEqual([...archive],['manual']);assert.deepEqual(b.snapshot().owners,{})}finally{await b.dispose()}
+ try{await b.reconcile();assert.deepEqual(actions,[['archive','moved']]);assert.deepEqual([...archive],['manual','moved']);assert.deepEqual(b.snapshot().owners,{});assert.deepEqual(await readFile(options.stateFile),oldBytes)}finally{await b.dispose()}
 })
