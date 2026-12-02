@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.11
+
+- A starting Hub reports that it is not ready rather than asking a signed-in browser to sign in again before its grant store has loaded.
+- Keep Web and clean-profile setup use the same fast Scheduler handoff as the profile switch, without waiting for the next minute trigger.
+
 ## 0.8.10
 
 - After an approved switch or Undo, the existing Scheduler wrapper can start the next Hub as soon as the old process exits. The minute trigger remains the fallback. Ordinary stops, uninstalls and crashes do not use the immediate handoff.
