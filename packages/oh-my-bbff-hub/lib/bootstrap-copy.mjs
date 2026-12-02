@@ -103,6 +103,8 @@ export async function readBootstrapSource(dir,patchName){
   try{raw=JSON.parse(manifest);}catch{throw sourceBlocked('The source profile manifest could not be parsed.');}
   const deps=raw.dependencies??{};
   if(!deps||typeof deps!=='object'||Array.isArray(deps))throw sourceBlocked('Invalid native dependency declarations.');
+  const bundles=raw.dsh?.profile?.bundles;
+  if(!Array.isArray(bundles)||bundles.some(id=>typeof id!=='string'||!pkg.test(id))||new Set(bundles).size!==bundles.length)throw sourceBlocked('Invalid native bundle declarations.');
   const specs=[], ids=[], hazards=[];
   for(const [id,value] of Object.entries(deps)){
     if(!pkg.test(id)||typeof value!=='string'||!value||value!==value.trim()||value.length>1024||/[\0\r\n]/.test(value))throw sourceBlocked('The source has an unsupported dependency declaration.',[rowName(id)??'dependency']);
@@ -114,5 +116,5 @@ export async function readBootstrapSource(dir,patchName){
   const rowIds=[...hazards,...hazardousRows(patch,dir)];
   if(rowIds.length)throw sourceBlocked('Fix the listed relative, linked, or source-local dependencies and patch paths before copying.',rowIds);
   const seal=createHash('sha256').update(manifest).update('\0').update(patch??'').digest('hex');
-  return {specs,ids,patch,seal};
+  return {specs,ids,bundles,patch,seal};
 }

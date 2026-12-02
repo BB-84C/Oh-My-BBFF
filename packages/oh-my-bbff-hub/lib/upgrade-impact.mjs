@@ -82,7 +82,7 @@ export function targetResolver({registry='https://registry.npmjs.org/',request=f
 
 /** Preview never executes install/apply. A short-lived plan binds the caller,
  * exact version, source fact, profile revision and ready generation. */
-export function upgradeImpact({profile,profiles,resolve,describeBundle,describeDsh,generation,now=Date.now}){
+export function upgradeImpact({profile,profiles,resolve,describeBundle,describeDsh,generation,resolveLocalBundle,now=Date.now}){
   const plans=new Map();
   async function preview(input,session){
     if(!input||!session)throw fail('BAD_REQUEST',400);
@@ -90,26 +90,30 @@ export function upgradeImpact({profile,profiles,resolve,describeBundle,describeD
       const t=await resolve('dsh',input.version);
       return {planId:null,kind:'dsh',target:{name:t.name,version:t.version},profiles:await describeDsh(t,await profiles()),canApply:false};
     }
-    if(input.kind!=='bundle'||Object.keys(input).length!==4||!Object.hasOwn(input,'spec')||typeof input.profile!=='string'||typeof input.expectedRevision!=='string')throw fail('BAD_REQUEST',400);
+    const local=Object.hasOwn(input,'sourceId');
+    if(input.kind!=='bundle'||Object.keys(input).length!==4||(local?Object.hasOwn(input,'spec')||!resolveLocalBundle:!Object.hasOwn(input,'spec'))||typeof input.profile!=='string'||typeof input.expectedRevision!=='string')throw fail('BAD_REQUEST',400);
+    const spec=local?await resolveLocalBundle(input.sourceId):input.spec;
     const p=await profile(input.profile);
     if(p.revision!==input.expectedRevision)throw fail('STALE_REVISION');
     if(p.role==='escape')throw fail('PROTECTED_PROFILE');
-    const gen=generation(input.profile), t=await resolve('bundle',input.spec), info=await describeBundle(p,t,gen);
+    const gen=generation(input.profile), t=await resolve('bundle',spec), info=await describeBundle(p,t,gen);
     const canApply=!!p.can.editBundles&&!info.blocked;
     const planId=canApply?randomUUID():null;
     for(const [id,r] of plans)if(now()>=r.expires)plans.delete(id);
     if(canApply){
       if(plans.size>=128)throw fail('ACTION_PENDING');
-      plans.set(planId,{input,session:hash(session),gen,t,expires:now()+120_000});
+      plans.set(planId,{input,spec,session:hash(session),gen,t,expires:now()+120_000});
     }
     return {planId,kind:'bundle',target:{name:t.name,version:t.version},profiles:[{profile:input.profile,application:info.application,reason:info.reason}],canApply};
   }
-  async function consume(key,{spec,expectedRevision,planId},session){
+  async function consume(key,{spec,sourceId,expectedRevision,planId},session){
     const plan=plans.get(planId);
-    if(!plan||plan.session!==hash(session)||plan.input.profile!==key||plan.input.spec!==spec||plan.input.expectedRevision!==expectedRevision||plan.expires<=now()||plan.gen!==generation(key))throw fail('STALE_PLAN');
+    if(!plan||plan.session!==hash(session)||plan.input.profile!==key||plan.input.spec!==spec||plan.input.sourceId!==sourceId||plan.input.expectedRevision!==expectedRevision||plan.expires<=now()||plan.gen!==generation(key))throw fail('STALE_PLAN');
     plans.delete(planId);
     // Registry tags were resolved live at review. Apply the pinned version,
     // not the moving tag. A local archive must still be the reviewed bytes.
+    if(sourceId!==undefined)try{if(await resolveLocalBundle(sourceId)!==plan.spec)throw fail('STALE_PLAN');}catch{throw fail('STALE_PLAN');}
+    spec=plan.spec;
     if(spec.startsWith('file:')&&(await resolve('bundle',spec)).seal!==plan.t.seal)throw fail('STALE_PLAN');
     const p=await profile(key);
     if(p.revision!==expectedRevision||plan.gen!==generation(key))throw fail('STALE_PLAN');

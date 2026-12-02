@@ -9,12 +9,25 @@ const aip=row('aip',[...base.bundles,bundle('@gaugeforge/dsh-aip-plugin')]);
 function manager(meta,root=base){
   return profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:meta}),mutate:()=>assert.fail('inspection must not write')},run:async()=>JSON.stringify({names:['base','re','aip'],profiles:[root,re,aip]}),stopped:()=>true});
 }
-test('an untracked production-shaped derivative cannot preview removing its extra bundles',async()=>{
-  const m=manager({re:{derivedFrom:'base'},aip:{derivedFrom:'base',baseRevision:'a'.repeat(64)}});
+test('legacy base comparison proposes additions and updates, never removals',async()=>{
+  const root=row('base',[bundle('cost-fixture','0.3.2'),bundle('oh-my-bbff-team','1.0.8')]);
+  const legacy={derivedFrom:'base',baseRevision:'a'.repeat(64),baseBundles:['oh-my-bbff-team','cost-fixture'],delta:{add:[],remove:['cost-fixture'],replace:[]}};
+  const m=manager({re:legacy,aip:{derivedFrom:'base'}},root);
   for(const id of ['re','aip']){
-    const v=await m.inspect(id);assert.equal(v.sync,'untracked');assert.equal(v.can.previewSync,false);
-    await assert.rejects(m.previewSync(id,v.revision),{code:'BASELINE_UNAVAILABLE'});
+    const v=await m.inspect(id);assert.equal(v.sync,'available');assert.equal(v.can.previewSync,true);
+    const plan=await m.previewSync(id,v.revision);
+    assert.equal(plan.baseline,'conservative');assert.match(plan.notice,/No .*removed/i);
+    assert.deepEqual(plan.add,['cost-fixture']);assert.deepEqual(plan.remove,[]);
+    assert.deepEqual(plan.replace,[{id:'oh-my-bbff-team',fromVersion:'1.0.7',toVersion:'1.0.8'}]);
   }
+});
+
+test('reordering source declarations does not create drift or an empty available update',async()=>{
+  const before=row('base',[bundle('oh-my-bbff-team'),bundle('tool-fixture')]), after=row('base',before.bundles.slice().reverse());
+  const derivative=row('work',[...before.bundles,bundle('personal-fixture')]);
+  const metadata=profiles.recordProfileLineage(before,derivative,{trackInheritance:true});
+  const m=profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:{work:metadata}}),mutate:()=>assert.fail()},run:async()=>JSON.stringify({names:['base','work'],profiles:[after,derivative]}),stopped:()=>true});
+  const d=await m.inspect('work');assert.equal(d.sync,'current');assert.equal(d.can.previewSync,false);
 });
 test('private worker edits require a stopped worker and do not inspect or mark work profiles',async()=>{
   const worker='bbff-dreaming', id='oh-my-bbff-memory';let status='READY', version='1.0.7';const calls=[];
@@ -57,9 +70,33 @@ test('existing work profiles seed once and official DSH upgrade is not local dri
 });
 test('a staged derivative has a current baseline and retains personal bundles after a real base change',async()=>{
   const meta={re:profiles.recordProfileLineage(base,re),aip:profiles.recordProfileLineage(base,aip)};
-  assert.deepEqual(meta.re.delta,{add:['@local/rea-mcp','@local/bgs-modding-superpowers-dsh'],remove:[],replace:[]});
+  assert.deepEqual(meta.re.delta,{add:['@local/bgs-modding-superpowers-dsh','@local/rea-mcp'],remove:[],replace:[]});
   assert.deepEqual(meta.aip.delta,{add:['@gaugeforge/dsh-aip-plugin'],remove:[],replace:[]});
   const old=manager(meta);assert.equal((await old.inspect('re')).sync,'current');
   const next=manager(meta,row('base',[bundle('oh-my-bbff-team','1.0.8')]));
   for(const id of ['re','aip']){const v=await next.inspect(id),p=await next.previewSync(id,v.revision);assert.equal(v.sync,'available');assert.deepEqual(p.remove,[]);assert.deepEqual(p.replace,[{id:'oh-my-bbff-team',fromVersion:'1.0.7',toVersion:'1.0.8'}]);}
+});
+
+
+test('a tracked removal only removes unchanged inherited plugins, never extras or local overrides',async()=>{
+ const origin=row('base',[bundle('inherited'),bundle('changed-local'),bundle('common')]);
+ const copy=row('work',[...origin.bundles,bundle('personal')]);
+ const meta=profiles.recordProfileLineage(origin,copy,{trackInheritance:true});
+ const current=row('work',[bundle('inherited'),bundle('changed-local','2.0.0'),bundle('common'),bundle('personal')]);
+ const root=row('base',[bundle('common'),bundle('new-fixture','2.0.1')]);
+ const m=profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:{work:meta}}),mutate:()=>assert.fail()},run:async()=>JSON.stringify({names:['base','work'],profiles:[root,current]}),stopped:()=>true});
+ const v=await m.inspect('work'), preview=await m.previewSync('work',v.revision);
+ assert.equal(preview.baseline,'tracked');assert.deepEqual(preview.remove,['inherited']);assert.deepEqual(preview.add,['new-fixture']);
+ assert.deepEqual(preview.details,[{action:'add',id:'new-fixture',fromVersion:null,toVersion:'2.0.1'},{action:'remove',id:'inherited',fromVersion:'1.0.7',toVersion:null}]);
+});
+
+
+test('labels update only owner metadata and local bundle discovery exposes opaque reusable sources',async()=>{
+  const s={defaultWorkProfile:'base',escapeProfile:'web',instances:{base:{},re:{},web:{}},profiles:{re:{derivedFrom:'base'}}};
+  const local={id:'local-fixture',version:'3.0.0',enabled:true,spec:'file:C:/not-a-real-fixture/local.tgz'};
+  const m=profiles.profileManager({store:{snapshot:()=>s,mutate:async fn=>fn(s)},run:async argv=>{assert.deepEqual(argv,['profiles','list']);return JSON.stringify({names:['base','re','web'],profiles:[row('base',[local]),row('re',[]),row('web',[])]});},stopped:()=>true});
+  const before=await m.inspect('re');assert.ok(before.can.renameLabel);const result=await m.setLabel('re',{label:'Research',expectedRevision:before.revision});
+  assert.equal(result.profile.profile,'re');assert.equal(result.profile.label,'Research');assert.deepEqual(s.instances.re,{});
+  await assert.rejects(m.setLabel('re',{label:'Stale',expectedRevision:before.revision}),{code:'STALE_REVISION'});
+  const {items:[item]}=await m.localBundles('re');assert.equal(item.id,local.id);assert.deepEqual(item.profiles,['base']);assert.equal(item.spec,undefined);assert.equal(await m.resolveLocalBundle(item.sourceId),local.spec);
 });

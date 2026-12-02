@@ -11,15 +11,16 @@ const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootst
 async function fixture(){
   await mkdir(base,{recursive:true});const root=await realpath(await mkdtemp(join(base,'source-'))), dir=join(root,'web');await mkdir(dir);
   const manifest=join(dir,'package.json'), patch=join(dir,'cordis.patch.yml');
-  const write=dependencies=>writeFile(manifest,JSON.stringify({dependencies}));
-  await write({});return {root,dir,manifest,patch,write};
+  const bundles=['@deepseek-ai/dsh-web-app','@deepseek-ai/dsh-base','@deepseek-ai/dsh-experimental-plugin-market-bundle'];
+  const write=dependencies=>writeFile(manifest,JSON.stringify({dependencies,dsh:{profile:{bundles}}}));
+  await write({});return {root,dir,manifest,patch,bundles,write};
 }
 test('native source plan keeps patch bytes and re-adds original registry and absolute tarball specs',async()=>{
   const f=await fixture(), tarball=join(f.root,'plugin.tgz');await writeFile(tarball,'fixture only, not installed');
   const exact=Buffer.from('# original order and CRLF\r\n- id: ui-theme\r\n  config:\r\n    theme: dark\r\n- id: prefix-sibling\r\n  config:\r\n    path: '+JSON.stringify(f.dir+'-sibling')+'\r\n');
   await writeFile(f.patch,exact);
   await f.write({'fixture-plugin':'^1.2.3','fixture-local':'file:'+tarball});
-  const p=await readBootstrapSource(f.dir,'cordis.patch.yml');assert.ok(p,'must plan a native executable copy');assert.deepEqual(p.patch,exact);
+  const p=await readBootstrapSource(f.dir,'cordis.patch.yml');assert.ok(p,'must plan a native executable copy');assert.deepEqual(p.patch,exact);assert.deepEqual(p.bundles,f.bundles);
   assert.deepEqual(p.specs,['fixture-plugin@^1.2.3','file:'+tarball]);assert.match(p.seal,/^[a-f0-9]{64}$/);
   await writeFile(f.patch,Buffer.concat([exact,Buffer.from('# one byte change to the preimage\r\n')]));
   assert.notEqual((await readBootstrapSource(f.dir,'cordis.patch.yml')).seal,p.seal);

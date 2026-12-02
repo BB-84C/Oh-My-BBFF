@@ -59,7 +59,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
   }
   async function get(){
     const f=await facts(), ready=f.state==='ready'&&!pending, available=f.choices.some(c=>c.canPreview), receipt=f.record.undo;
-    return {revision:f.revision,state:f.state,existingWeb:f.existingWeb,templateProfile:f.templateProfile,escapeProfile:f.escapeProfile,recommendedChoice:f.recommendedChoice,choices:f.choices,
+    return {revision:f.revision,state:f.state,multiProfile:f.s.topology?.phase==='partitioned',existingWeb:f.existingWeb,templateProfile:f.templateProfile,escapeProfile:f.escapeProfile,recommendedChoice:f.recommendedChoice,choices:f.choices,
       profiles:f.profiles.map(({seal,...p})=>p),cleanSources:{dsh:true,'dsh-bbff':!!bbffVersion,bbffVersion},
       can:{preview:available,create:ready,setTemplate:ready},undo:receipt?{receiptId:receipt.receiptId,backupVerified:true,canPreview:ready}:null,
       lastOperation:pending??newest??f.record.lastOperation};
@@ -161,7 +161,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       const original=input.source.kind==='profile'?eligible(live,input.source.profile):null;stale(live,input.expectedRevision);
       await save({...record,lastOperation:value});
       const result=JSON.parse(await run(['profiles','bootstrap-create',input.profile,input.source.kind,input.source.profile??'',original?.seal??'',bbffVersion??'']));
-      try{if(result.name!==input.profile)throw err('PROFILE_READBACK_FAILED');await created(input.profile,input.source);if(result.drift)value.warning={code:'SOURCE_COMPOSITION_DRIFT',message:'Native readback resolved a different bundle version or order than the source.',...result.drift};}
+      try{if(result.name!==input.profile)throw err('PROFILE_READBACK_FAILED');await created(input.profile,input.source);if(result.drift)value.warning={code:'SOURCE_COMPOSITION_DRIFT',message:'The new profile resolved a different plugin set or version than the source.',...result.drift};}
       catch(error){error.partial=true;throw error;}
       return record;
     },input.profile);

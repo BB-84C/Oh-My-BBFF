@@ -1,5 +1,5 @@
 import {createServer as httpServer} from 'node:http';
-import {competingWritersMessage} from './writer-diagnostics.mjs';
+import {competingWritersMessage,writerHint} from './writer-diagnostics.mjs';
 import {once} from 'node:events';
 import manifest from '../package.json' with {type:'json'};
 import {makeProfileSetup} from './profile-setup.mjs';
@@ -33,7 +33,7 @@ import {browserBinding,connectionRoutes,effectiveConnections} from './remote/con
 import {connectionSettings} from './remote/connection-settings.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {nativeProfileRunner,profileManager} from './profiles.mjs';
-import {nativePluginManager,installLiveBundle,verifyLiveBundle} from './live-plugin-manager.mjs';
+import {nativePluginManager,installLiveBundle,removeLiveBundle,verifyLiveBundle} from './live-plugin-manager.mjs';
 import {targetResolver,upgradeImpact} from './upgrade-impact.mjs';
 import {ADMIN_GRANT_FILE,authenticateAdminGrant,createHubMcp} from './mcp/index.mjs';
 import {hubActor,makeMcpOperations} from './mcp-operations.mjs';
@@ -62,6 +62,15 @@ async function selectPublicPort(wanted,excluded){
   await new Promise((resolve,reject)=>socket.close(e=>e?reject(e):resolve()));
   return port;
 }
+const actionReasons={
+  BAD_REQUEST:'Review the supplied values and try again.',ACTION_PENDING:'Wait for the current operation to finish.',STALE_REVISION:'The profile or workspace changed; reload and review it again.',STALE_PLAN:'This review is no longer current; review the change again.',PROFILE_MUST_STOP:'Stop the profile and make sure no other process can write to it.',
+  PROFILE_READBACK_FAILED:'Hub could not verify the installed plugin set; review the profile before applying another change.',PROFILE_UNAVAILABLE:'Hub could not read the native profile list.',PROFILE_EXISTS:'That native profile name is already in use.',PROFILE_WRITER_UNVERIFIED:'Hub could not confirm that every possible writer was stopped.',
+  PROTECTED_PROFILE:'This action is not allowed on a protected profile.',LOCAL_ONLY:'Open Hub directly on this computer to make this change.',NOT_FOUND:'That item no longer exists in Hub.',INVALID_LABEL:'Enter a display name of 1–64 characters, or clear it.',INVALID_SPEC:'Choose a supported npm bundle or local archive.',LOCAL_BUNDLE_CHANGED:'The installed source changed; pick it again from the local list.',
+  WORKSPACE_KEEP_REQUIRED:'Keep the current setup before assigning folders to a profile created after the switch, so an older Undo cannot miss the new profile.',CONFIRMATION_REQUIRED:'Review and explicitly confirm this change.',PROFILE_PINNED:'Keep the current setup before deleting this profile.',PROFILE_ESCROW_UNVERIFIED:'Hub could not verify the profile’s directory or recovery storage.',WORKSPACE_MOVE_UNVERIFIED:'Hub could not verify the native storage for this folder.',NATIVE_PROFILE_CHANGED:'The running profile changed; open a new review.',PARTITION_UNVERIFIED:'Hub could not verify a separate storage root for this profile.',
+  NATIVE_PLUGIN_REFUSED:'DSH refused this plugin change; check the bundle and review again.',NATIVE_PLUGIN_UNAVAILABLE:'Hub could not verify the running profile’s plugin manager.',NATIVE_PLUGIN_RESTART_PENDING:'Restart this profile to finish its pending plugin change.',NATIVE_PLUGIN_OUTCOME_UNKNOWN:'DSH did not confirm the result; reload the installed plugins before retrying.',NATIVE_BBFF_ARCHIVE_REQUIRED:'Use a verified local BBFF archive for this live change.',NATIVE_ARCHIVE_UNVERIFIED:'Hub could not verify the selected local archive.',BASE_UNAVAILABLE:'The recorded base profile is unavailable.'
+};
+const trustedReasonCodes=new Set(['PROFILE_WRITER_UNVERIFIED','PROFILE_MAPPED','PROFILE_TEMPLATE','PROFILE_RUNNING','PROFILE_PENDING','PROFILE_STORAGE_UNVERIFIED','PROFILE_ESCROW_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','WORKSPACE_DIRECTORY_UNVERIFIED','WORKSPACE_ALREADY_ASSIGNED','WORKSPACE_MOVE_UNVERIFIED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED']);
+const actionReason=(e,kind,local)=>local&&e.startIssue?.message||local&&trustedReasonCodes.has(e.code)&&e.message!==e.code&&e.message||actionReasons[e.code]||({['profile-delete']:'Hub could not move this profile to recovery storage; check its current status and recovery details.', ['profile-restore']:'Hub could not restore this profile; check its name and recovery receipt.', ['workspace-add']:'Hub could not register this folder; check the target profile and reopen the review.', ['base-sync']:'Hub could not finish the base update; review what is now installed in the target profile.', bundles:'Hub could not verify the plugin change; reload its installed plugin list before retrying.'})[kind]||'Hub could not verify the result; reload the affected item before retrying.';
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local,profileEscrow:local,moveWorkspaces:local,openIntent:true});
 
 function fleetWriters(sample,rows,hasHandle){
@@ -188,7 +197,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
     const p=partition.verifyMemoryRole(partitionRow(key),installed);
     const rules=workspaceMoves?.committedRules(snapshot());
-    const routingProof=rules?{...proof,routingOwnership:{...proof.routingOwnership,workspaceRules:rules}}:proof;
+    let routingProof=proof;
+    if(rules){
+      const routeProfiles=new Set(proof.routingOwnership.workProfiles), extra=[];
+      for(const {profile:name} of rules){
+        if(routeProfiles.has(name))continue;
+        await authorized(name);const r=partitionRow(name);
+        if(r?.role!=='interactive')throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+        routeProfiles.add(name);extra.push(r);
+      }
+      routingProof={...proof,profiles:[...proof.profiles,...extra],routingOwnership:{...proof.routingOwnership,workProfiles:[...routeProfiles],workspaceRules:rules}};
+    }
     const foreignSessionRouting=optionalLaunchRouting(p,routingProof,{widgetsAvailable:installed.widgetsRouting===true,onWarning:onError});
     const hubNavigation=foreignSessionRouting?navigationForHub(hubRoute(),port):undefined;
     const overlayOptions={armSchedules:true,foreignSessionRouting,hubNavigation};
@@ -235,7 +254,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     await bindInstanceGate(key,base,verify);
     const ops={...base,async preflight(r){
       if(!hasGate(key))throw Error('The assigned public port is not available');
-      if(pending.has(key)&&!['lifecycle','workspace-move'].includes(pending.get(key)))throw failure('ACTION_PENDING');
+      if(pending.has(key)&&!['lifecycle','workspace-move','workspace-add'].includes(pending.get(key)))throw failure('ACTION_PENDING');
       await authorized(key,{start:true});
       await assertConcurrency(key);
       if(isEscape&&!authorizeTopology)await profileRunner(['profiles',recovery(key)?'bootstrap-recovery':'stock',key]);
@@ -355,7 +374,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+    return {...safe,label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
       ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&!catalogHeld&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&!catalogHeld&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
@@ -367,7 +386,11 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     if(receipts.size>=256)throw failure('ACTION_PENDING');
     const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:hubActor(viewer)};
     for(const key of resources)pending.set(key,className);receipts.set(operationId,value);
-    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&e.startIssue?{message:e.startIssue.message,startIssue:e.startIssue}:{}),...(viewer.local&&!e.startIssue&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
+    value.work=Promise.resolve().then(fn).then(result=>{
+      value.state='succeeded';if(['bundles','base-sync'].includes(kind)&&result?.application)value.bundleResult=result;
+    },e=>{
+      value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',message:actionReason(e,kind,viewer.local),...(viewer.local&&e.startIssue?{startIssue:e.startIssue}:{})};onError(e);
+    }).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
@@ -382,18 +405,25 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const marker=snapshot().profiles[key]?.pendingActivation, generation=row(key)?.launch?.generation;
     if(marker&&generation&&generation!==marker.generation)await profiles.clearActivation(key,marker.generation);
   };
-  const inventoryOffline=async key=>{
+  const offlineWriters=async key=>{
     try{
       const found=await adapter.inventory();
-      if(found.uninspectablePids?.length)return false;
+      if(found.uninspectablePids?.length)return {pid:found.uninspectablePids[0],profile:null,started:null};
       for(const candidate of found.processes){
         if(candidate.ownerId&&candidate.ownerId!==found.ownerId||await options.peer?.(candidate))continue;
         let peer=false;
         for(const [name,ops] of opsByName)if(name!==key&&await ops.attestPeer?.(row(name),candidate)){peer=true;break;}
-        if(!peer)return false;
+        if(!peer)return writerHint(candidate);
       }
-      return true;
-    }catch{return false;}
+      return null;
+    }catch{return {pid:null,profile:null,started:null};}
+  };
+  const inventoryOffline=async key=>!(await offlineWriters(key));
+  const escrowOffline=async key=>{
+    const writer=await offlineWriters(key);if(!writer)return true;
+    const details=[Number.isInteger(writer.pid)?`PID ${writer.pid}`:null,writer.profile?`profile ${writer.profile}`:null,writer.started?`started ${writer.started}`:null].filter(Boolean);
+    const message=details.length?`Hub cannot confirm that another DSH process (${details.join(', ')}) is separate from this profile; try again when it ends.`:'Hub cannot verify which processes can write to this profile; try again after checking active DSH instances.';
+    throw Object.assign(failure('PROFILE_WRITER_UNVERIFIED'),{message});
   };
   function liveGeneration(key){
     const r=exactReady(key), ctl=supervisors.get(key), ops=opsByName.get(key);
@@ -407,20 +437,22 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     return nativePluginManager({port:r.backendPort,cookie:auth.cookie,current});
   }
   const profiles=profileManager({store,run:profileRunner,stopped,verifyOffline:inventoryOffline,attach,exclusive,workerStatus:()=>workerSupervisor?.view()??null,
-    liveGeneration,editLive:async(key,{spec,onSaved},generation)=>{
+    liveGeneration,editLive:async(key,{spec,remove,onSaved},generation)=>{
       await authorized(key);await assertConcurrency(key);
-      return installLiveBundle(await liveManager(key,generation),spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'?key:null});
+      const client=await liveManager(key,generation);
+      if(remove)return removeLiveBundle(client,remove);
+      return installLiveBundle(client,spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'?key:null});
     },
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
   try{profileEscrow=await openProfileEscrow({paths,store,inspect:key=>profiles.inspect(key),
     template:()=>options.templateProfile?.(),pinned:key=>topology().phase==='partitioned'&&!topology().kept&&(!proof||proof.profiles.some(p=>p.name===key)),
-    busy:key=>pending.has(key)&&pending.get(key)!=='profile-escrow'||!!supervisors.get(key)?.isActionPending(),verifyOffline:inventoryOffline,attach,
+    busy:key=>pending.has(key)&&pending.get(key)!=='profile-escrow'||!!supervisors.get(key)?.isActionPending(),verifyOffline:escrowOffline,attach,
     async detach(key){
       const owned=[supervisors.get(key),routes.get(key),gates.get(key),opsByName.get(key)];
       supervisors.delete(key);routes.delete(key);gates.delete(key);opsByName.delete(key);derivatives.delete(key);
       await Promise.allSettled(owned.map(x=>x?.close?.()));await options.door?.sync(snapshot());
     }});}catch(e){recoveryCatalogHold=true;onError(e);}
-  const impact=upgradeImpact({profile:k=>profiles.inspect(k),profiles:()=>profiles.list(),generation:k=>row(k)?.launch?.generation??null,
+  const impact=upgradeImpact({profile:k=>profiles.inspect(k),profiles:()=>profiles.list(),resolveLocalBundle:profiles.resolveLocalBundle,generation:k=>row(k)?.launch?.generation??null,
     resolve:options.impactResolver??targetResolver({registry:options.env?.npm_config_registry??process.env.npm_config_registry}),
     describeBundle:async(p,t,generation)=>{
       try{
@@ -471,15 +503,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(typeof id!=='string'||seen.has(id)||typeof r?.path!=='string'||!isAbsolute(r.path))throw failure('WORKSPACES_UNAVAILABLE',503);
         seen.add(id);
         const explicit=rules.find(x=>containsPath(x.path,r.path));
-        items.push({workspaceId:id,name:typeof r.name==='string'?r.name:r.path,path:r.path,profile:key,source:explicit?.profile===key?'explicit':'default'});
+        items.push({workspaceId:id,name:typeof r.title==='string'?r.title:typeof r.name==='string'?r.name:r.path,path:r.path,profile:key,source:explicit?.profile===key?'explicit':'default'});
       }
     }
     return {revision:createHash('sha256').update(JSON.stringify([s.defaultWorkProfile,items])).digest('hex'),defaultProfile:s.defaultWorkProfile,items};
   }
+  const supportedMoveRoot=key=>topology().kept||!!proof?.profiles.some(p=>p.name===key&&p.role==='interactive');
+  const canRegisterFolder=key=>!recoveryCatalogHold&&topology().phase==='partitioned'&&!!proof&&key!==snapshot().escapeProfile&&!!row(key)&&!snapshot().profiles[key]?.awaitingIsolation&&!snapshot().profiles[key]?.unverified;
   try{workspaceMoves=await openWorkspaceMoves({paths,store,catalog:workspaces,
     // Only the safe roots already sealed in the active partition can move
     // native workspace storage. This action never creates a storage binding.
-    binding:key=>proof?.profiles.find(p=>p.name===key),verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,
+    binding:partitionRow,verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,
     busy:key=>pending.has(key)||!!supervisors.get(key)?.isActionPending(),
     async readSessionCwds(_path,source,target){
       const a=readStorages(source), b=readStorages(target), sessionCwds=Object.create(null), missing=new Set();
@@ -556,12 +590,30 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         return [200,await impact.preview(await body(),viewer.session)];
       }
+      if(method==='POST'&&['/api/v1/workspaces/add','/api/v1/workspaces/add/preview'].includes(path)){
+        if(!viewer.local||!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
+        if(recoveryCatalogHold||!workspaceMoves)return recoveryUnavailable();
+        const input=await body();
+        if(path.endsWith('/preview')){
+          if(!keys(input,'profile','path','expectedRevision')||!isInstanceProfile(input.profile))throw failure('BAD_REQUEST',400);
+          if(!canRegisterFolder(input.profile))throw failure('PARTITION_UNVERIFIED');
+          if(!supportedMoveRoot(input.profile))throw failure('WORKSPACE_KEEP_REQUIRED');
+          await authorized(input.profile);
+          return [200,await workspaceMoves.previewAdd(input,viewer.session)];
+        }
+        if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
+        const job=workspaceMoves.prepareAdd(input,viewer.session);
+        if(!canRegisterFolder(job.to))throw failure('PARTITION_UNVERIFIED');
+        if(!supportedMoveRoot(job.to))throw failure('WORKSPACE_KEEP_REQUIRED');
+        return queue('workspace-add',job.to,viewer,job.run,{also:['workspace-move-catalog']});
+      }
       if(method==='POST'&&['/api/v1/workspaces/move','/api/v1/workspaces/move/preview'].includes(path)){
         if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
         if(recoveryCatalogHold||!workspaceMoves)return recoveryUnavailable();
         const input=await body();
         if(path.endsWith('/preview')){
           if(!keys(input,'workspaceId','from','to','expectedRevision'))throw failure('BAD_REQUEST',400);
+          for(const key of [input.from,input.to])if(canRegisterFolder(key)){if(!supportedMoveRoot(key))throw failure('WORKSPACE_KEEP_REQUIRED');await authorized(key);}
           return [200,await workspaceMoves.preview(input,viewer.session)];
         }
         if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
@@ -599,14 +651,19 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
           catch(e){if(current.commissioning?.armed===false&&['PARTITION_RECOVERY_REQUIRED','DREAMING_OUTCOME_UNKNOWN'].includes(e.code))commissioningHold=true;throw failure(typeof e.code==='string'&&/^[A-Z_]{3,64}$/.test(e.code)?e.code:'DREAMING_OUTCOME_UNKNOWN');}
         });
       }
-      const registry=path.match(/^\/api\/v1\/profiles(?:\/([\w.-]{1,64})(?:\/(bundles|base-sync|actions|delete)(\/preview)?)?)?$/);
+      const registry=path.match(/^\/api\/v1\/profiles(?:\/([\w.-]{1,64})(?:\/(bundles|base-sync|actions|delete|label|local-bundles)(\/preview)?)?)?$/);
       if(registry){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
         const [,key,command,preview]=registry;
         const privateWorker=key===DREAMING_PROFILE;
         if(key&&!isInstanceProfile(key)&&!(privateWorker&&workerSupervisor))throw failure('NOT_FOUND',404);
         if(privateWorker&&command==='base-sync')throw failure('PROTECTED_PROFILE');
-        if(method==='GET'&&!command)return [200,key?await profiles.inspect(key):await profiles.list()];
+        if(method==='GET'&&!command){
+          if(!key)return [200,await profiles.list()];
+          const detail=await profiles.inspect(key);
+          return [200,{...detail,can:{...detail.can,addWorkspace:!!viewer.browserOwner&&canRegisterFolder(key)}}];
+        }
+        if(method==='GET'&&command==='local-bundles'&&!preview){if(!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);return [200,await profiles.localBundles(key)];}
         if(method!=='POST')return null;
         if(key&&pending.has(key))throw failure('ACTION_PENDING');
         const input=await body();
@@ -614,6 +671,11 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
           if(!keys(input,'profile','fromBase','expectedRevision')||typeof input.fromBase!=='string'||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
           const create=await profiles.prepareCreate(input);
           return queue('create-profile',input.profile,viewer,create,{resource:'profiles'});
+        }
+        if(command==='label'&&!preview){
+          if(!viewer.browserOwner||viewer.managementGrant||privateWorker)throw failure('LOCAL_ONLY',403);
+          if(!keys(input,'label','expectedRevision')||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
+          return [200,await profiles.setLabel(key,input)];
         }
         if(command==='delete'){
           if(viewer.managementGrant||privateWorker)throw failure('LOCAL_ONLY',403);
@@ -647,7 +709,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         }
         if(command==='bundles'&&!preview){
           if(privateWorker&&pending.has('dreaming'))throw failure('ACTION_PENDING');
-          if((input?.action==='add'?!keys(input,'action','spec','expectedRevision','planId')||typeof input.planId!=='string':input?.action==='remove'?!keys(input,'action','bundleId','expectedRevision'):true)||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
+          if((input?.action==='add'?!keys(input,'action','spec','expectedRevision','planId')&&!keys(input,'action','sourceId','expectedRevision','planId')||typeof input.planId!=='string':input?.action==='remove'?!keys(input,'action','bundleId','expectedRevision'):true)||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
           const next=input.action==='add'?{...input,spec:await impact.consume(key,input,viewer.session)}:input;
           const edit=await profiles.prepareBundle(key,{...next,liveOnly:!!viewer.managementGrant});
           return queue('bundles',key,viewer,edit);
@@ -718,7 +780,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         }
         await rejectStart(ctl);
       },{className:'lifecycle'});
-    }catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
+    }catch(e){if(e.status)return [e.status,{code:e.code,message:actionReason(e,null,viewer.local),...e.details}];throw e;}
   }
   const refresh=async()=>{
     if(!pending.has('connection-settings'))await options.door?.sync(snapshot());
@@ -783,7 +845,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},...(viewer.browserOwner&&recoveryRows().length?{offlineRecovery:recoveryRows()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
+    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:{...viewerCaps(viewer.local),addWorkspace:!!viewer.browserOwner&&!viewer.managementGrant&&viewer.local&&topology().phase==='partitioned'&&!!proof&&!recoveryCatalogHold}},...(viewer.browserOwner&&recoveryRows().length?{offlineRecovery:recoveryRows()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,localCredential){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};

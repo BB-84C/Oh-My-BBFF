@@ -69,7 +69,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       }catch{}
       let spec=manifest.dependencies?.[id];
       if(typeof spec==='string'&&spec.startsWith('file:'))spec='file:'+resolve(dir,spec.slice(5));
-      rows.push({id,version:release.test(info?.version??'')?info.version:null,enabled,sharedHome:info?.['oh-my-bbff']?.sharedHome===1,spec:officialBundle(id)?null:spec??(info?.version?`${id}@${info.version}`:null)});
+      rows.push({id,version:release.test(info?.version??'')?info.version:null,enabled,sharedHome:info?.['oh-my-bbff']?.sharedHome===1,spec:typeof spec==='string'?spec:null});
     }
     return {name,isWeb:fixed.every(x=>bundles.includes(x)),bundles:rows};
   }
@@ -151,6 +151,10 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         await direct(dest,'dir');n.boot.initProfile(dest,n.templates.web.bundles);
         if(plan?.patch||kind==='recovery')await writeFileAtomic(join(dest,n.boot.PROFILE_PATCH_FILENAME),plan?.patch??recoveryPatch);
         for(const spec of plan?.specs??(kind==='clean-dsh-bbff'?[`oh-my-bbff@${pin}`]:[]))await n.launcher(['plugin','--profile',name,'add',spec]);
+        // Native install writes the package graph, but also reorders the
+        // profile layer list. Preserve the verified source order and shipped
+        // layers that have no separate dependency declaration.
+        if(plan){const copied=n.boot.readProfileManifest('Hub',dest);n.boot.writeProfileManifest(dest,{...copied,dsh:{...copied.dsh,profile:{...copied.dsh.profile,bundles:plan.bundles}}});}
         await mkdir(join(dest,'storages'),{mode:0o700});await direct(join(dest,'storages'),'dir');
         const effective=await n.launcher(['--profile',name,'--dump-config']);
         if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_READBACK_FAILED');
@@ -158,11 +162,9 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_READBACK_FAILED');
         if(plan?.patch&&!plan.patch.equals(await readFile(join(dest,n.boot.PROFILE_PATCH_FILENAME))))throw error('PROFILE_READBACK_FAILED');
         const seal=kind==='recovery'||kind==='clean-dsh-bbff'?await bootstrapEscrowSeal(dest):(await readBootstrapSource(dest,n.boot.PROFILE_PATCH_FILENAME)).seal;
-        const drift=original?{
-          versions:original.bundles.filter(x=>verified.bundles.find(y=>x.id===y.id)?.version!==x.version).map(x=>x.id),
-          order:JSON.stringify(original.bundles.map(x=>x.id))!==JSON.stringify(verified.bundles.map(x=>x.id))
-        }:null;
-        return JSON.stringify({name,seal,...(drift&&(drift.versions.length||drift.order)?{drift}:{})});
+        const delta=original?compareBundles(verified.bundles,original.bundles):null;
+        const drift=delta&&(delta.add.length||delta.remove.length||delta.replace.length)?{...delta,versions:delta.replace,order:false}:null;
+        return JSON.stringify({name,seal,...(drift?{drift}:{})});
       }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true});}
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-clean-host'&&argv.length===2){
@@ -260,32 +262,55 @@ function normalized(value){
   }
   return value;
 }
-const signature=rows=>rows.map(({id,version,enabled,spec})=>[id,version,enabled,spec]);
 const specFor=r=>r.spec?.startsWith('file:')?r.spec:r.version?`${r.id}@${r.version}`:r.spec;
-const same=(a,b)=>a&&b&&a.version===b.version&&a.enabled===b.enabled&&specFor(a)===specFor(b);
+// Compare the installed version together with its normalised dependency
+// source. Registry version selectors with the same resolved pin are equal;
+// local tarball paths and aliases remain distinct sources.
+const bundleIdentity=r=>[r.version,r.enabled,r.spec===null?null:r.spec?.startsWith('npm:')?r.spec:specFor(r)];
+const same=(a,b)=>!!a&&!!b&&hash(bundleIdentity(a))===hash(bundleIdentity(b));
 const byId=rows=>new Map(rows.map(x=>[x.id,x]));
-const deltaOf=(actual,base)=>{
-  const a=byId(actual), b=byId(base);
-  return {add:actual.filter(x=>!b.has(x.id)).map(x=>x.id),remove:base.filter(x=>!a.has(x.id)).map(x=>x.id),replace:actual.filter(x=>b.has(x.id)&&!same(x,b.get(x.id))).map(x=>x.id)};
-};
+function diffFacts(actual,baseline){
+  const ids=Object.keys(actual).sort(), prior=Object.keys(baseline).sort();
+  return {add:ids.filter(id=>!Object.hasOwn(baseline,id)),remove:prior.filter(id=>!Object.hasOwn(actual,id)),replace:ids.filter(id=>Object.hasOwn(baseline,id)&&actual[id]!==baseline[id])};
+}
+const changed=d=>d.add.length+d.remove.length+d.replace.length>0;
+const bundleFacts=(rows,{excludeCore=false}={})=>Object.fromEntries(rows.filter(r=>!excludeCore||!officialBundle(r.id)).map(r=>[r.id,hash(bundleIdentity(r))]).sort(([a],[b])=>a.localeCompare(b)));
+export const compareBundles=(actual,baseline)=>diffFacts(bundleFacts(actual),bundleFacts(baseline));
+const deltaOf=compareBundles;
 const blankDelta=()=>({add:[],remove:[],replace:[]});
 const deltaFor=meta=>meta?.delta??blankDelta();
-const revision=p=>hash(signature(p.bundles));
-// Store hashes, not package sources or local archive paths, in Hub lineage.
-const bundleFacts=rows=>Object.fromEntries(rows.filter(r=>!officialBundle(r.id)).map(r=>[r.id,hash([r.version,r.enabled,specFor(r)])]));
+const revision=p=>hash(bundleFacts(p.bundles));
+const compositionFacts=rows=>bundleFacts(rows,{excludeCore:true});
+const validFacts=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.entries(value).every(([id,digest])=>isBundle(id)&&/^[a-f0-9]{64}$/.test(digest));
 function driftFor(p,meta){
   const expected=meta.compositionFacts;
-  if(!expected||typeof expected!=='object'||Array.isArray(expected)||Object.entries(expected).some(([id,digest])=>!isBundle(id)||!/^[a-f0-9]{64}$/.test(digest)))
-    return {state:'untracked',added:[],removed:[],changed:[]};
-  const actual=bundleFacts(p.bundles), added=Object.keys(actual).filter(id=>!Object.hasOwn(expected,id)).sort(),
-    removed=Object.keys(expected).filter(id=>!officialBundle(id)&&!Object.hasOwn(actual,id)).sort(),
-    changed=Object.keys(actual).filter(id=>Object.hasOwn(expected,id)&&actual[id]!==expected[id]).sort();
-  return {state:added.length||removed.length||changed.length?'changed':'clean',added,removed,changed};
+  if(!validFacts(expected))return {state:'untracked',added:[],removed:[],changed:[]};
+  const d=diffFacts(compositionFacts(p.bundles),Object.fromEntries(Object.entries(expected).filter(([id])=>!officialBundle(id))));
+  return {state:changed(d)?'changed':'clean',added:d.add,removed:d.remove,changed:d.replace};
 }
-
-export function recordProfileLineage(base,derived){
+function templateDifference(profile,base,meta){
+  const before=byId(profile.bundles), source=byId(base.bundles), next=new Map(before), tracked=validFacts(meta.inheritedFacts);
+  const raw=deltaFor(meta), overrides=Object.fromEntries(['add','remove','replace'].map(k=>[k,Array.isArray(raw[k])?raw[k]:[]]));
+  for(const [id,b] of source){
+    if(officialBundle(id)||id===ADMIN_BUNDLE)continue;
+    const actual=before.get(id);
+    if(tracked&&overrides.remove.includes(id))continue;
+    if(actual&&[...overrides.add,...overrides.replace].includes(id))continue;
+    if(tracked&&actual&&Object.hasOwn(meta.inheritedFacts,id)&&hash(bundleIdentity(actual))!==meta.inheritedFacts[id])continue;
+    next.set(id,b);
+  }
+  if(tracked)for(const [id,b] of before){
+    if(officialBundle(id)||id===ADMIN_BUNDLE||id==='oh-my-bbff-memory'||source.has(id)||[...overrides.add,...overrides.replace].includes(id))continue;
+    if(Object.hasOwn(meta.inheritedFacts,id)&&hash(bundleIdentity(b))===meta.inheritedFacts[id])next.delete(id);
+  }
+  const d=compareBundles([...next.values()],profile.bundles), replace=d.replace.map(id=>({id,fromVersion:before.get(id).version,toVersion:next.get(id).version}));
+  const details=[...d.add.map(id=>({action:'add',id,fromVersion:null,toVersion:next.get(id).version})),...replace.map(x=>({action:'update',...x})),...d.remove.map(id=>({action:'remove',id,fromVersion:before.get(id).version,toVersion:null}))];
+  return {next,add:d.add,remove:d.remove,replace,details,baseline:tracked?'tracked':'conservative',...(tracked?{}:{notice:'No plugins will be removed because an original inheritance record is unavailable.'})};
+}
+export function recordProfileLineage(base,derived,{trackInheritance=false}={}){
   if(!base?.isWeb||!derived?.isWeb||base.name===derived.name)throw error('BASE_UNAVAILABLE');
-  return {derivedFrom:base.name,baseRevision:revision(base),baseBundles:base.bundles.map(b=>b.id),delta:deltaOf(derived.bundles,base.bundles),compositionFacts:bundleFacts(derived.bundles)};
+  const d=deltaOf(derived.bundles,base.bundles), inherited=base.bundles.filter(b=>same(b,byId(derived.bundles).get(b.id)));
+  return {derivedFrom:base.name,baseRevision:revision(base),baseBundles:base.bundles.map(b=>b.id),delta:d,compositionFacts:compositionFacts(derived.bundles),...(trackInheritance?{inheritedFacts:bundleFacts(inherited)}:{})};
 }
 
 export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},workerStatus=()=>null,busy=()=>false,exclusive=fn=>fn(),liveGeneration=()=>null,editLive}){
@@ -300,10 +325,10 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   const publicRecord=(p,base)=>{
     const meta=metaOf(p.name), ownRevision=revision(p), role=p.name===DREAMING_PROFILE?'dreaming':p.name===snapshot().escapeProfile?'escape':'work';
     const derived=base&&meta.derivedFrom===base.name&&p.name!==base.name?base:null;
-    const tracked=derived&&typeof meta.baseRevision==='string'&&/^[a-f0-9]{64}$/.test(meta.baseRevision)&&['add','remove','replace'].every(k=>Array.isArray(meta.delta?.[k]));
-    const baseRevision=tracked?meta.baseRevision:null, delta=derived?(tracked?meta.delta:deltaOf(p.bundles,derived.bundles)):blankDelta();
-    const sync=!derived?'not-applicable':!tracked?'untracked':baseRevision===revision(derived)?'current':'available';
-    return {profile:p.name,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync,busy:busy(p.name),delta};
+    const diff=derived?templateDifference(p,derived,meta):null;
+    const baseRevision=meta.baseRevision??null, delta=derived?(meta.delta??deltaOf(p.bundles,derived.bundles)):blankDelta();
+    const sync=!diff?'not-applicable':diff.details.length?'available':'current';
+    return {profile:p.name,label:typeof meta.label==='string'?meta.label:null,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync,busy:busy(p.name),delta};
   };
   const existing=(inv,key)=>{const p=current(inv,key);if(!p)throw error('NOT_FOUND',404);return p;};
   async function selected(inv,key){
@@ -314,6 +339,17 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     return p;
   }
   const base=(inv)=>current(inv,baseName());
+  function localSources(inv){
+    const rows=new Map();
+    for(const p of inv.profiles)for(const r of p.bundles){
+      if(r.id===ADMIN_BUNDLE||!r.enabled||!r.version||!r.spec)continue;
+      const spec=specFor(r);if(!validatedSpec(spec))continue;
+      const sourceId=hash([r.id,r.version,spec]);
+      if(!rows.has(sourceId))rows.set(sourceId,{id:r.id,version:r.version,spec,sourceId,profiles:[]});
+      rows.get(sourceId).profiles.push(p.name);
+    }
+    return [...rows.values()].sort((a,b)=>a.id.localeCompare(b.id)||a.version.localeCompare(b.version)||a.sourceId.localeCompare(b.sourceId));
+  }
   const registry=(inv)=>({revision:hash([baseName(),inv.names.slice().sort(),inv.profiles.map(p=>[p.name,revision(p),metaOf(p.name)])]),baseProfile:base(inv)?.name??null,profiles:inv.profiles.filter(p=>p.isWeb).map(p=>{
     const {delta,...record}=publicRecord(p,base(inv));return record;
   })});
@@ -346,15 +382,10 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   function planChanges(inv,key,expected){
     const b=base(inv), {native:p,record:r}=check(inv,key,expected);
     if(!b||r.derivedFrom!==b.name)throw error('BASE_UNAVAILABLE');
-    if(r.sync==='untracked')throw error('BASELINE_UNAVAILABLE');
-    const {delta}=r, a=byId(p.bundles), source=byId(b.bundles), mine=new Set([...delta.add,...delta.replace]), tombstones=new Set(delta.remove);
-    const next=new Map([...source].filter(([id])=>!tombstones.has(id)&&!mine.has(id)));
-    const conflicts=[];
-    for(const id of mine){if(a.has(id))next.set(id,a.get(id));else conflicts.push({id,code:'DELTA_MISSING'});}
-    for(const id of delta.add)if(source.has(id)&&!same(source.get(id),a.get(id)))conflicts.push({id,code:'BASE_DELTA_CONFLICT'});
-    for(const r of next.values())if(!officialBundle(r.id)&&!same(r,a.get(r.id))&&!validatedSpec(specFor(r)))conflicts.push({id:r.id,code:'PROFILE_SPEC_UNAVAILABLE'});
-    const add=[...next.keys()].filter(id=>!a.has(id)), remove=[...a.keys()].filter(id=>!next.has(id)), replace=[...next].filter(([id,x])=>a.has(id)&&!same(x,a.get(id))).map(([id,x])=>({id,fromVersion:a.get(id).version,toVersion:x.version}));
-    return {changes:{fromBaseRevision:r.baseRevision,toBaseRevision:revision(b),add,remove,replace,conflicts,canApply:!conflicts.length&&stopped(key)},next};
+    const {next,...changes}=templateDifference(p,b,metaOf(key)), a=byId(p.bundles), conflicts=[];
+    for(const x of next.values())if(!officialBundle(x.id)&&!same(x,a.get(x.id))&&!validatedSpec(specFor(x)))conflicts.push({id:x.id,code:'PROFILE_SPEC_UNAVAILABLE'});
+    const generation=editLive&&!stopped(key)?liveGeneration(key):null;
+    return {changes:{...changes,fromBaseRevision:r.baseRevision,toBaseRevision:revision(b),conflicts,canApply:!!changes.details.length&&!conflicts.length&&(stopped(key)||!!generation)},next,generation};
   }
   return {
     clearActivation,
@@ -362,16 +393,37 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
       const before=snapshot(), missing=(s,k)=>Object.hasOwn(s.instances??{},k)&&k!==s.escapeProfile&&!s.profiles[k]?.compositionFacts&&!s.profiles[k]?.unverified&&!s.profiles[k]?.awaitingIsolation;
       if(!Object.keys(before.instances??{}).some(k=>missing(before,k)))return;
       const discovered=(await inventory()).profiles.filter(p=>p.isWeb&&missing(before,p.name)&&p.bundles.every(b=>b.version&&b.enabled));
-      if(discovered.length)await store.mutate(s=>{for(const p of discovered)if(missing(s,p.name))s.profiles[p.name]={...s.profiles[p.name],compositionFacts:bundleFacts(p.bundles)};});
+      if(discovered.length)await store.mutate(s=>{for(const p of discovered)if(missing(s,p.name))s.profiles[p.name]={...s.profiles[p.name],compositionFacts:compositionFacts(p.bundles)};});
     },
     async list(){
       const list=registry(await inventory()), worker=workerStatus();
       if(worker)list.profiles.push({profile:DREAMING_PROFILE,role:'dreaming',status:worker.status,desired:worker.desired,busy:busy(DREAMING_PROFILE),lastError:worker.lastError});
       return list;
     },
+    async localBundles(key){
+      const inv=await inventory();const p=await selected(inv,key);if(p.name===snapshot().escapeProfile)throw error('PROTECTED_PROFILE');
+      return {items:localSources(inv).map(({spec,...row})=>row)};
+    },
+    async resolveLocalBundle(sourceId){
+      if(typeof sourceId!=='string'||!/^[a-f0-9]{64}$/.test(sourceId))throw error('INVALID_SPEC',400);
+      const selected=localSources(await inventory()).find(r=>r.sourceId===sourceId);
+      if(!selected)throw error('LOCAL_BUNDLE_CHANGED');return selected.spec;
+    },
+    async setLabel(key,{label,expectedRevision}){
+      if(label!==null&&(typeof label!=='string'||!label.trim()||label.length>64||/[\x00-\x1f\x7f]/.test(label)))throw error('INVALID_LABEL',400);
+      return exclusive(async()=>{
+        const inv=await inventory(), {record}=check(inv,key,expectedRevision);
+        if(record.role!=='work'||!Object.hasOwn(snapshot().instances??{},key))throw error('PROTECTED_PROFILE');
+        await store.mutate(s=>{
+          if(!Object.hasOwn(s.instances,key))throw error('NOT_FOUND',404);
+          const meta=s.profiles[key]??={};if(label===null)delete meta.label;else meta.label=label.trim();
+        });
+        return {profile:await this.inspect(key)};
+      });
+    },
     async inspect(key){
       const privateWorker=key===DREAMING_PROFILE, inv=privateWorker?null:await inventory(), p=await selected(inv,key), r=publicRecord(p,inv?base(inv):null);
-      return {...r,drift:driftFor(p,metaOf(key)),pendingActivation:shownMarker(metaOf(key).pendingActivation,key,p),pendingRestart:shownMarker(metaOf(key).pendingRestart,key,p),bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{editBundles:r.role!=='escape'&&!r.busy&&(stopped(key)||!privateWorker&&!!editLive&&!!liveGeneration(key)),removeBundles:r.role!=='escape'&&!r.busy&&stopped(key),previewSync:r.sync==='available'&&!r.busy}};
+      return {...r,drift:driftFor(p,metaOf(key)),pendingActivation:shownMarker(metaOf(key).pendingActivation,key,p),pendingRestart:shownMarker(metaOf(key).pendingRestart,key,p),bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{renameLabel:r.role==='work'&&Object.hasOwn(snapshot().instances??{},key),reuseLocalBundle:r.role!=='escape',editBundles:r.role!=='escape'&&!r.busy&&(stopped(key)||!privateWorker&&!!editLive&&!!liveGeneration(key)),removeBundles:r.role!=='escape'&&!r.busy&&stopped(key),previewSync:r.sync==='available'&&!r.busy}};
     },
     async prepareCreate({profile,fromBase,expectedRevision}){
       if(!isInstanceProfile(profile)||profile.toLowerCase()==='hub')throw error('INVALID_PROFILE',400);
@@ -417,7 +469,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
         for(const id of changedIds){if(!current.has(id)){added.delete(id);replaced.delete(id);if(inherited.has(id))removed.add(id);}else{removed.delete(id);(inherited.has(id)?replaced:added).add(id);}}
         if(!worker&&live?.application!=='unchanged'){
           const marker=live?{bundle:requestedId,version:live.version,generation}:null;
-          const recorded=metaOf(key).compositionFacts??bundleFacts(p.bundles), facts=bundleFacts(changed.bundles);
+          const recorded=metaOf(key).compositionFacts??compositionFacts(p.bundles), facts=compositionFacts(changed.bundles);
           const nextFacts={...recorded};for(const id of changedIds){if(Object.hasOwn(facts,id))nextFacts[id]=facts[id];else delete nextFacts[id];}
           await setMeta(key,{unverified:false,compositionFacts:nextFacts,...(metaOf(key).derivedFrom?{delta:{add:[...added],remove:[...removed],replace:[...replaced]}}:{}),
             pendingActivation:marker,pendingRestart:live?.application==='restart-required'?marker:null});
@@ -455,27 +507,65 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
       };
     },
     async previewSync(key,expected){
-      const inv=await inventory(), {changes}=planChanges(inv,key,expected), planId=randomUUID(), expiresAt=Date.now()+120_000;
+      const inv=await inventory(), {changes,generation}=planChanges(inv,key,expected), planId=randomUUID(), expiresAt=Date.now()+120_000;
       for(const [id,p] of plans)if(p.expiresAt<Date.now())plans.delete(id);
       if(plans.size>=128)throw error('ACTION_PENDING');
-      plans.set(planId,{key,expected,expiresAt,changes});return {planId,expiresAt,...changes};
+      plans.set(planId,{key,expected,expiresAt,changes,generation});return {planId,expiresAt,...changes};
     },
     async prepareSync(key,planId){
-      const plan=plans.get(planId);if(!plan||plan.key!==key||plan.expiresAt<Date.now())throw error('STALE_PLAN');
-      await proveStopped(key);
-      return ()=>exclusive(async()=>{
+      const plan=plans.get(planId);if(!plan||plan.key!==key||plan.expiresAt<Date.now()||!plan.changes.canApply)throw error('STALE_PLAN');
+      if(!plan.generation)await proveStopped(key);
+      const admit=async()=>{
         plans.delete(planId);if(plan.expiresAt<Date.now())throw error('STALE_PLAN');
         const inv=await inventory();let trial;
         try{trial=planChanges(inv,key,plan.expected);}catch(e){if(e.code==='STALE_REVISION')throw error('STALE_PLAN');throw e;}
-        if(hash(trial.changes)!==hash(plan.changes)||!trial.changes.canApply)throw error('STALE_PLAN');
-        await proveStopped(key);await setMeta(key,{unverified:true});
-        const {changes,next}=trial;
+        if(trial.generation!==plan.generation||hash(trial.changes)!==hash(plan.changes)||!trial.changes.canApply)throw error('STALE_PLAN');
+        return {inv,trial};
+      };
+      const readSyncBack=async(p,inv,changes)=>{
+        const b=base(inv);
+        const old=metaOf(key), next={baseRevision:changes.toBaseRevision,baseBundles:b.bundles.map(x=>x.id),compositionFacts:compositionFacts(p.bundles)};
+        // An old "base contained id" hint is not evidence of inheritance.
+        if(validFacts(old.inheritedFacts)){
+          const facts={...old.inheritedFacts}, by=byId(p.bundles);
+          for(const x of changes.details){if(x.action==='remove')delete facts[x.id];else if(by.has(x.id))facts[x.id]=hash(bundleIdentity(by.get(x.id)));}
+          next.inheritedFacts=facts;
+        }
+        await setMeta(key,{...next,unverified:false});
+      };
+      if(!plan.generation)return ()=>exclusive(async()=>{
+        const {inv,trial:{changes,next}}=await admit();await proveStopped(key);await setMeta(key,{unverified:true});
         for(const id of changes.remove)await run(['plugin','--profile',key,'remove',id]);
         for(const id of [...changes.add,...changes.replace.map(x=>x.id)])await install(key,next.get(id));
-        const p=await composition(key), have=byId(p.bundles);
-        if(have.size!==next.size||[...next].some(([id,b])=>!same(b,have.get(id))))throw error('PROFILE_READBACK_FAILED');
-        await setMeta(key,{unverified:false,baseRevision:changes.toBaseRevision,baseBundles:base(inv).bundles.map(x=>x.id),compositionFacts:bundleFacts(p.bundles)});
+        const p=await composition(key);if(changed(compareBundles(p.bundles,[...next.values()])))throw error('PROFILE_READBACK_FAILED');
+        await readSyncBack(p,inv,changes);
       });
+      return async()=>{
+        const {inv,trial:{changes,next,generation}}=await exclusive(admit);
+        if(metaOf(key).pendingRestart?.generation===generation)throw error('NATIVE_PLUGIN_RESTART_PENDING');
+        let expected=byId(existing(inv,key).bundles), last=null;
+        for(const change of changes.details){
+          if(generation!==liveGeneration(key))throw error('NATIVE_PROFILE_CHANGED');
+          const isRemove=change.action==='remove', target=next.get(change.id), candidate=new Map(expected);
+          if(isRemove)candidate.delete(change.id);else candidate.set(change.id,target);
+          const observed=await inventory();
+          if(changed(compareBundles(existing(observed,key).bundles,[...expected.values()]))||revision(base(observed))!==changes.toBaseRevision)throw error('STALE_PLAN');
+          const onSaved=async saved=>await exclusive(async()=>{
+            if(generation!==liveGeneration(key))throw error('NATIVE_PROFILE_CHANGED');
+            const p=existing(await inventory(),key);
+            if(changed(compareBundles(p.bundles,[...candidate.values()])))throw error('PROFILE_READBACK_FAILED');
+            await readSyncBack(p,inv,{...changes,details:[change]});
+            const marker=isRemove?null:{bundle:change.id,version:target.version,generation};
+            await setMeta(key,{pendingActivation:marker,pendingRestart:saved.application==='restart-required'?marker:null});
+            expected=candidate;
+          });
+          last=await editLive(key,isRemove?{remove:change.id,onSaved}:{spec:specFor(target),onSaved},generation);
+          if(expected!==candidate)await onSaved(last);
+          if(last.application==='restart-required')return last; // a new preview is required for any remaining edit
+          if(last.application==='applied')await clearActivation(key,generation);
+        }
+        return last;
+      };
     }
   };
 }

@@ -66,3 +66,7 @@ Only if the original exact inputs and no-writer proof still hold, repeat the ord
 ## Finish and verify
 
 Use the deterministic installed arming and state steps with the original exact facts. Do not handcraft activation, arming, rollback, or worker commissioning receipts. Re-run `dsh bbff-hub status` for the target home. Preserve the full checklist evidence and note any check that remains unverified. Leave ordinary instances stopped unless the whole target check passes. Finish the repair session before the next normal Hub boot. A successful repair is evidence that the normal target is safe to boot, not that every instance has already started.
+
+### Interrupted Add folder
+
+An Add folder receipt is a workspace-move receipt with `kind: "add"`, one `to` profile, and no `from` profile. Its only native file is `workspace.json` below the target’s partitioned root. Keep that profile stopped. The receipt records the before and after workspace hashes and routing-rule hashes; `0-before-workspace.json` is absent if the native file did not exist. Preserve both receipts and any current bytes. Restore one complete saved side only after checking the canonical root and all writer identities. If the before-side file was absent, park a partial replacement by a same-volume rename, not deletion. Do not copy a schedule or move a session for this repair. The read-only offline-recovery check must admit one complete side before clearing the hold.

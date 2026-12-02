@@ -11,6 +11,7 @@ import {createRequire} from 'node:module';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {serveHub} from '../lib/hub.mjs';
+import manifest from '../package.json' with {type:'json'};
 import {hubPaths} from '../lib/hub-paths.js';
 import {newInstance,openState} from '../lib/state.mjs';
 import {openAuth} from '../lib/auth.mjs';
@@ -33,10 +34,11 @@ async function port(){
   }
   throw Error('No browser-safe test port');
 }
-async function fixture(t){
+async function fixture(t,{registry}={}){
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'native-'))), tmp=join(home,'tmp');await mkdir(tmp);
   assert.match(home,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]bootstrap-ui[\\/]backend[\\/]/i);
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(SYSTEMROOT|WINDIR|PATH|PATHEXT|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|USERNAME|USERDOMAIN|NUMBER_OF_PROCESSORS)$/i.test(key))), DSH_HOME:home,HOME:home,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(home,'store'),npm_config_cache:join(home,'npm-cache'),DSH_TELEMETRY_DISABLED:'1',NO_COLOR:'1'};
+  if(registry){assert.match(registry,/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/);env.npm_config_registry=registry;}
   const hubPort=await port(), escapePort=await port(), paths=hubPaths(home), origin=`http://127.0.0.1:${hubPort}`;
   const raw=windowsAdapter(), actors=nativeFixtureActors(raw), owned=x=>actors.owns(x)||x.commandLine?.toLowerCase().includes(home.toLowerCase());
   const adapter={...raw,async inventory(reason){const s=await raw.inventory(reason);return {...s,processes:s.processes.filter(owned),uninspectablePids:[]};}};
@@ -79,7 +81,7 @@ async function stageWeb(f){
 test('native configured Web: preview writes nothing; keep Web and safely clone profile setup',{...settings},async t=>{
   const f=await fixture(t), web=await stageWeb(f);await f.start();
   const s=await f.get();assert.equal(s.state,'first-run');assert.equal(s.recommendedChoice,'keep-web');
-  assert.equal(s.choices.find(x=>x.id==='copy-reset-web').canPreview,false);assert.equal(s.choices.find(x=>x.id==='clean-bbff').canPreview,false);
+  assert.equal(s.choices.find(x=>x.id==='copy-reset-web').canPreview,false);assert.equal(s.choices.find(x=>x.id==='clean-bbff').canPreview,!!manifest.bootstrapBbffVersion);
   const preview=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:s.revision});assert.equal(preview.status,200);assert.equal(preview.value.canApply,true);
   await assert.rejects(access(join(f.home,'profiles',preview.value.escape)),{code:'ENOENT'});
   const result=await f.result(await f.req('/api/v1/profile-setup/apply',{planId:preview.value.planId,confirm:true}),{reload:true});
@@ -101,6 +103,7 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
   assert.equal(clone.state,'succeeded',JSON.stringify(clone));const copy=join(f.home,'profiles','work-copy');
   assert.deepEqual(await readFile(join(copy,'cordis.patch.yml')),web.patch);await assert.rejects(access(join(copy,'storages','owner-fixture.txt')),{code:'ENOENT'});
   assert.deepEqual((await read(join(copy,'package.json'))).dependencies,(await read(join(web.dir,'package.json'))).dependencies);
+  assert.deepEqual((await read(join(copy,'package.json'))).dsh.profile.bundles,(await read(join(web.dir,'package.json'))).dsh.profile.bundles);
   const state=await read(f.paths.state);assert.equal(state.instances['work-copy'].desired,'stopped');assert.equal(state.instances['work-copy'].launch,null);assert.deepEqual(state.workspaceRules,[]);
   const marked=await f.get(), op=await f.result(await f.req('/api/v1/profile-setup/template',{profile:'work-copy',expectedRevision:marked.revision}));
   assert.equal(op.state,'succeeded');assert.equal((await f.get()).templateProfile,'work-copy');assert.deepEqual(await readFile(join(copy,'cordis.patch.yml')),web.patch);
@@ -129,13 +132,20 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
   assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
 });
 
-test('native home without Web: no fabricated configured profile or unlocked umbrella plan',settings,async t=>{
-  const f=await fixture(t);await f.start();const s=await f.get();assert.equal(s.existingWeb,null);assert.deepEqual(s.choices.map(x=>[x.id,x.canPreview]),[['clean-bbff',false]]);
-  assert.equal(s.cleanSources.bbffVersion,null);assert.equal(s.can.preview,false);assert.equal(s.can.create,false);
-  const declined=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'clean-bbff',expectedRevision:s.revision});
-  assert.equal(declined.status,200);assert.equal(declined.value.canApply,false);
-  assert.equal((await f.req('/api/v1/profile-setup/apply',{planId:declined.value.planId,confirm:true})).status,409);
-  await assert.rejects(access(join(f.home,'profiles')),{code:'ENOENT'});
+test('native clean template installs the configured umbrella pin from a loopback registry',settings,async t=>{
+  const registry=process.env.DSH_HUB_BOOTSTRAP_TEST_REGISTRY;
+  assert.ok(registry,'Set DSH_HUB_BOOTSTRAP_TEST_REGISTRY to the isolated registry with the pinned BBFF release.');
+  const f=await fixture(t,{registry});await f.start();const s=await f.get();
+  assert.equal(s.existingWeb,null);assert.deepEqual(s.choices.map(x=>[x.id,x.canPreview]),[['clean-bbff',true]]);
+  assert.equal(s.cleanSources.bbffVersion,manifest.bootstrapBbffVersion);assert.equal(s.can.preview,true);assert.equal(s.can.create,false);
+  const review=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'clean-bbff',expectedRevision:s.revision});
+  assert.equal(review.status,200,JSON.stringify(review.value));assert.equal(review.value.canApply,true);await assert.rejects(access(join(f.home,'profiles')),{code:'ENOENT'});
+  const created=await f.result(await f.req('/api/v1/profile-setup/apply',{planId:review.value.planId,confirm:true}),{reload:true});
+  assert.equal(created.state,'succeeded',JSON.stringify(created));
+  const done=await f.get(), inventory=JSON.parse(await f.run(['profiles','list'])), b=inventory.profiles.find(p=>p.name===done.templateProfile)?.bundles.find(x=>x.id==='oh-my-bbff');
+  assert.equal(b?.version,manifest.bootstrapBbffVersion);assert.equal(b.enabled,true);assert.ok(done.undo.backupVerified);
+  assert.equal((await read(f.paths.state)).instances[done.escapeProfile].process,null);
+  await f.run(['profiles','bootstrap-recovery',done.escapeProfile]);
 });
 
 test('native already-partitioned state is not re-bootstrapped; clean Create remains stopped',settings,async t=>{

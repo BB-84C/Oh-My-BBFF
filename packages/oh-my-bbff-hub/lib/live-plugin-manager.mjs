@@ -12,7 +12,7 @@ const bundleName=/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const exactVersion=/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
 const pin=/^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@([^\s]+))?$/;
 const official=new Set(['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app']);
-const methods=new Set(['listBundles','listPlugins','inspect','installBundle','updateBundle','waitForInstall']);
+const methods=new Set(['listBundles','listPlugins','inspect','installBundle','updateBundle','removeBundle','waitForInstall']);
 const parserLimit=2*1024*1024;
 async function readReply(response){
   const reader=response.body?.getReader();if(!reader)throw fail('NATIVE_PLUGIN_UNAVAILABLE');
@@ -110,6 +110,17 @@ export async function installLiveBundle(client,spec,{sharedHome=false,memoryRole
     return saved;
   }
   throw fail('NATIVE_PLUGIN_REFUSED');
+}
+
+export async function removeLiveBundle(client,id){
+  if(!bundleName.test(id)||official.has(id)||id==='oh-my-bbff-hub-admin'||id==='oh-my-bbff-memory')throw fail('PROTECTED_PROFILE');
+  const before=await client.call('listBundles');
+  if(!Array.isArray(before)||!before.some(b=>b.name===id&&(b.installed||b.enabled)))throw fail('NATIVE_PROFILE_CHANGED');
+  await client.call('removeBundle',{name:id},180000);const after=await client.call('listBundles');
+  if(!Array.isArray(after)||after.some(b=>b.name===id&&(b.installed||b.enabled)))throw fail('PROFILE_READBACK_FAILED');
+  const runtime=await client.call('listPlugins');
+  if(!Array.isArray(runtime)||runtime.some(r=>r.enabled&&(r.moduleName===id||r.moduleName?.startsWith(id+'/'))))throw fail('NATIVE_PLUGIN_SAVED_NOT_APPLIED');
+  return {application:'applied',bundle:id,version:before.find(b=>b.name===id)?.version??null};
 }
 
 const diagnostic=(entry,phase,detail)=>Object.assign(fail('NATIVE_PLUGIN_FIBER_FAILED'),{

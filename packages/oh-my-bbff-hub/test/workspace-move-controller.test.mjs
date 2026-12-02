@@ -90,3 +90,20 @@ test('loss after native and rule commits does not block routing for other profil
   assert.equal((await ctl.check(id)).outcome,'after');await ctl.resolve(id);
   const next=await f.reopen();assert.deepEqual(next.committedRules(f.s),f.s.workspaceRules);assert.equal(next.held('re'),false);
 });
+
+
+test('add folder writes one stopped work root and admits its ownership after reopen',async()=>{
+  const f=await fixture(), folder=join(f.paths.home,'new-folder');await mkdir(folder);
+  const duplicate=await mkdir(f.path).then(()=>f.ctl.previewAdd({profile:'re',path:f.path,expectedRevision:'fixture-revision'},'owner'));
+  assert.equal(duplicate.canApply,false);assert.equal(duplicate.blockers[0].code,'WORKSPACE_ALREADY_ASSIGNED');
+  const preview=await f.ctl.previewAdd({profile:'re',path:folder,expectedRevision:'fixture-revision'},'owner');
+  assert.equal(preview.canApply,true);assert.equal(preview.requiresStop,true);assert.deepEqual(f.events,[]);
+  assert.throws(()=>f.ctl.prepareAdd({planId:preview.planId,confirm:true},'not-owner'),{code:'STALE_PLAN'});
+  await f.ctl.prepareAdd({planId:preview.planId,confirm:true},'owner').run();
+  assert.deepEqual(f.events.filter(([kind])=>kind!=='prove'),[['stop','re'],['start','re']]);
+  const index=JSON.parse(await readFile(join(f.rows.re,WORKSPACE_FILE)));assert.equal(index.global.workspaceIds.length,1);
+  assert.equal(index.tables.workspaces[index.global.workspaceIds[0]].path,folder);
+  for(const [i,key] of ['base','re'].entries())assert.deepEqual(await readFile(join(f.rows[key],SCHEDULE_FILE)),f.before[2*i+1]);
+  assert.deepEqual(await readFile(join(f.rows.base,WORKSPACE_FILE)),f.before[0]);
+  assert.deepEqual(await (await f.reopen()).committedRules(f.s),[{path:folder,profile:'re'}]);
+});

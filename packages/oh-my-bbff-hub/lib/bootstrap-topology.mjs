@@ -68,7 +68,7 @@ export function bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort,
         const base=profiles.find(p=>p.name===s.defaultWorkProfile), actual=profiles.find(p=>p.name===name);
         const memory=JSON.parse(await run(['profiles','memory-role',name]));
         verifyMemoryRole({name,role:'interactive'},memory);
-        metadata={...metadata,...recordProfileLineage(base,actual),awaitingIsolation:false};
+        metadata={...metadata,...recordProfileLineage(base,actual,{trackInheritance:source.kind==='profile'&&source.profile===base.name}),awaitingIsolation:false};
       }catch{/* A clean or incompatible source remains staged until it has a verified binding. */}
     }
     await store.mutate(next=>{
