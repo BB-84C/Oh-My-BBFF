@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {lstat,mkdir,mkdtemp,readFile,readdir,readlink,rm,symlink,unlink,writeFile} from 'node:fs/promises';
-import {dirname,join,relative,resolve} from 'node:path';
+import {basename,dirname,join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {createDecisionStore} from '../../oh-my-bbff-team/lib/decision-store.js';
 import {entryPath} from '../lib/launch.mjs';
+import {fingerprint} from '../lib/migrate-storages.mjs';
 
 const moduleUnderTest=new URL('../lib/profile-state.mjs',import.meta.url);
 const scratch=resolve(dirname(fileURLToPath(import.meta.url)),'../../../../.dsh/artifacts/next-gen-hub/multi-profile/profile-state');
@@ -90,6 +91,52 @@ test('offline cutover moves full inbox lifecycle, copies only allowlisted UI row
   assert.ok((await lstat(join(web,'vendor-packages'))).isSymbolicLink());
   assert.equal(await readlink(join(web,'vendor-packages')),external);
   assert.equal(await readFile(join(external,'keep.txt'),'utf8'),'do not change junction target');
+});
+
+test('inline Undo tolerates thousands of exact runtime projections but seals unknown and legacy user data',async t=>{
+  const {planProfileState,applyProfileState,sealInlineProfileState,verifyInlineProfileState}=await methods();
+  const {config,home,web,work}=await fixture(t);
+  const plan=await planProfileState(config);await applyProfileState(config,plan.id);
+  const widgets=join(work,'oh-my-bbff-widgets'), views=join(widgets,'session-views');
+  const memory=join(work,'oh-my-bbff-memory','session-read-models');
+  const legacy=join(widgets,'catalog.json');await mkdir(widgets);
+  // Old Widgets catalog had explicit forget tombstones. Even though its
+  // latest runtime no longer writes it, it isn't a universal cache.
+  await writeFile(legacy,'{"tombstones":["do not recreate"]}');
+  await sealInlineProfileState(config,plan.id,[]);
+  await mkdir(views);await mkdir(memory,{recursive:true});
+  for(let page=0;page<4200;page+=100)await Promise.all(Array.from({length:100},(_,i)=>writeFile(join(views,digest(String(page+i))+'.json'),'{}')));
+  const session=digest('safe-shard'), nonce='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  await writeFile(join(views,`${session}.json.${nonce}.tmp`),'{}');
+  await writeFile(join(memory,session+'.json'),'{}');
+  await writeFile(join(memory,`${session}.json.${nonce}.tmp`),'{}');
+  await writeFile(join(widgets,'exposure-snapshots.json'),'{}');
+  await writeFile(join(widgets,`exposure-snapshots.json.${nonce}.tmp`),'{}');
+  await writeFile(join(widgets,'foreign-session-policy.json'),'{}');
+  await writeFile(join(widgets,`foreign-session-policy.json.${'b'.repeat(24)}.tmp`),'{}');
+  // Plugin scaffold directories may arise without any user file.
+  await mkdir(join(web,'oh-my-bbff-team','decision-inbox'),{recursive:true});
+  const receipt=join(home,'hub','partition','profile-state.json'), before=await readFile(receipt);
+  await verifyInlineProfileState(config,plan.id,[]);
+  for(const [name,file] of [['widgets preference',join(widgets,'settings.json')],['unknown projection sibling',join(views,'custom.json')],['obsolete alias',join(widgets,'catalog')]]){
+    await writeFile(file,name);
+    await assert.rejects(verifyInlineProfileState(config,plan.id,[]),e=>e.code==='UNDO_PROFILE_CHANGED'&&e.message.includes(basename(file)));
+    await unlink(file);
+  }
+  assert.deepEqual(await readFile(receipt),before);
+  // Reproduce the original seal format: 0.8.6 recorded projection bytes
+  // and the directory markers. A valid old receipt must not be rewritten.
+  const old=JSON.parse(before), {id:previous,...facts}=old.inlineSeal;
+  facts.template['oh-my-bbff-widgets']='directory';
+  facts.template['oh-my-bbff-widgets/session-views']='directory';
+  facts.template['oh-my-bbff-widgets/exposure-snapshots.json']=digest('old snapshot');
+  old.inlineSeal={...facts,id:fingerprint(facts)};assert.notEqual(old.inlineSeal.id,previous);
+  const oldBytes=JSON.stringify(old);await writeFile(receipt,oldBytes);
+  await verifyInlineProfileState(config,plan.id,[]);
+  await sealInlineProfileState(config,plan.id,[]);
+  await writeFile(legacy,'{"tombstones":[]}');
+  await assert.rejects(verifyInlineProfileState(config,plan.id,[]),/template\/oh-my-bbff-widgets\/catalog\.json/);
+  assert.equal(await readFile(receipt,'utf8'),oldBytes);
 });
 
 test('duplicate inbox or conflicting/malicious UI row refuses without modifying either profile', async t=>{

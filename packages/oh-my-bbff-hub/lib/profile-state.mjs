@@ -382,29 +382,62 @@ function checkRollback(record,activationId){
   if(!hex(id)||record.activationId!==activationId||fingerprint(facts)!==id)throw Error('Invalid profile state rollback approval');
   return record;
 }
-// Closed list: mutable native stores and specific rebuildable outputs.
-const inlineMutable=new Set(['storages','node_modules','cordis.yml','.plugin-manager/logs','oh-my-bbff-team/decision-inbox','oh-my-bbff-widgets/catalog','oh-my-bbff-widgets/snapshots']);
+// These directories have separate native checks (storage merge, installed
+// composition, or inbox custody), or are native install log output.
+const inlineSeparateDirs=new Set(['storages','node_modules','.plugin-manager/logs','oh-my-bbff-team/decision-inbox']);
+// Skip only the directory marker, never its unclassified descendants.
+const inlineScaffolds=new Set(['.plugin-manager','oh-my-bbff-team','oh-my-bbff-widgets','oh-my-bbff-widgets/session-views','oh-my-bbff-memory','oh-my-bbff-memory/session-read-models']);
+const uuid='[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const inlineProjections=[
+  new RegExp(`^(?:oh-my-bbff-widgets/session-views|oh-my-bbff-memory/session-read-models)/[a-f0-9]{64}\\.json(?:\\.${uuid}\\.tmp)?$`),
+  new RegExp(`^oh-my-bbff-widgets/exposure-snapshots\\.json(?:\\.${uuid}\\.tmp)?$`),
+  /^oh-my-bbff-widgets\/foreign-session-policy\.json(?:\.[0-9a-f]{24}\.tmp)?$/,
+];
+// The newer Widgets retired catalog.json, but older versions recorded user
+// forget tombstones there. Keep it sealed. The policy watermark and cache
+// bytes are left parked in the template, not promoted to the restored Web.
+const inlineRuntimeFile=path=>path==='cordis.yml'||inlineProjections.some(pattern=>pattern.test(path));
+const inlineBudget=4*2**20; // per profile; two projections share the 16 MiB journal with custody data
 async function inlineSurface(c,dir){
-  let count=0;const facts={};
+  let budget=0;const facts=Object.create(null), profile=basename(dir);
+  const unsafe=(path,reason,code='UNDO_PROFILE_SURFACE_UNVERIFIED')=>Object.assign(Error(`Cannot verify ${profile}/${path}: ${reason}. Keep this setup instead.`),{code,status:409});
+  function record(path,value){
+    budget+=Buffer.byteLength(JSON.stringify(path))+Buffer.byteLength(JSON.stringify(value))+4;
+    if(budget>inlineBudget)throw unsafe(path,`the protected path inventory exceeds ${inlineBudget/2**20} MiB; rebuildable projections do not count toward this limit`,'UNDO_PROFILE_SURFACE_LIMIT');
+    facts[path]=value;
+  }
   async function scan(at,names){
     for(const entry of await readdir(at,{withFileTypes:true})){
       const rel=[...names,entry.name].join('/'), path=join(at,entry.name);
-      if(inlineMutable.has(rel))continue;
-      if(++count>4096||entry.isSymbolicLink())throw Error('Cannot verify static switch path: '+rel);
+      if(entry.isSymbolicLink())throw unsafe(rel,'the entry is a link or junction');
       if(entry.isDirectory()){
-        await vetPartitionPath(c.home,path,{required:true});facts[rel]='directory';await scan(path,[...names,entry.name]);
+        await vetPartitionPath(c.home,path,{required:true});
+        if(inlineSeparateDirs.has(rel))continue;
+        if(!inlineScaffolds.has(rel))record(rel,'directory');
+        await scan(path,[...names,entry.name]);
       }else if(entry.isFile()){
-        const bytes=await file(c,path,8*1024*1024);
+        if(inlineRuntimeFile(rel))continue;
+        let bytes;
+        try{bytes=await file(c,path,8*2**20);}catch(e){throw unsafe(rel,e.message);}
+        if(!bytes)throw unsafe(rel,'the entry disappeared during verification');
         if(rel===c.patch){
           const {text,document}=yaml(c,bytes);const prefs=approveRows(c,document);
           let body=text;
           for(const node of (document?.contents.items??[]).filter(n=>prefs.has(n.get('id'))).reverse())body=body.slice(0,node.range[0])+body.slice(node.range[2]);
-          facts[rel]=hash(Buffer.from(body));
-        }else facts[rel]=hash(bytes);
-      }else throw Error('Cannot verify static switch path: '+rel);
+          record(rel,hash(Buffer.from(body)));
+        }else record(rel,hash(bytes));
+      }else throw unsafe(rel,'the entry is not a regular file or directory');
     }
   }
   await vetPartitionPath(c.home,dir,{required:true});await scan(dir,[]);return facts;
+}
+const projectInlineReceipt=records=>Object.assign(Object.create(null),Object.fromEntries(Object.entries(records).filter(([path,value])=>value==='directory'?!inlineScaffolds.has(path):!inlineRuntimeFile(path))));
+function readInlineSeal(saved){
+  const {id,...inputs}=saved.inlineSeal??{};
+  if(!id||fingerprint(inputs)!==id||!plain(inputs.web)||!plain(inputs.template))throw Error('The original inline profile seal could not be verified');
+  // Validate 0.8.6 receipts as recorded, then compare their protected facts
+  // using the corrected policy. Never rebaseline against the live profile.
+  return {...inputs,web:projectInlineReceipt(inputs.web),template:projectInlineReceipt(inputs.template)};
 }
 export async function sealInlineProfileState(config,id,bundles){
   const c=await setup(config);
@@ -413,15 +446,17 @@ export async function sealInlineProfileState(config,id,bundles){
     if(saved.phase!=='activated')throw Error('Cannot seal an incomplete profile switch');
     await proveOriginal(c,a,locations(c,saved).backup);
     const inputs={web:await inlineSurface(c,c.source),template:await inlineSurface(c,c.target),bundles};
-    if(saved.inlineSeal&&saved.inlineSeal.id!==fingerprint(inputs))throw Error('Inline switch surface changed');
+    if(saved.inlineSeal){
+      if(fingerprint(readInlineSeal(saved))!==fingerprint(inputs))throw Error('Inline switch surface changed');
+      return;
+    }
     await save(c,{...saved,inlineSeal:{...inputs,id:fingerprint(inputs)}});
   });
 }
 export async function verifyInlineProfileState(config,id,bundles){
   const c=await setup(config,{readOnly:true}), saved=await loadPartitionRecord(c,c.stateFile,{required:true});
   approval(c,saved,id);
-  const {id:seal,...inputs}=saved.inlineSeal??{};
-  if(!seal||fingerprint(inputs)!==seal)throw Error('The original inline profile seal could not be verified');
+  const inputs=readInlineSeal(saved);
   const diff=[];
   for(const [key,dir] of [['web',c.source],['template',c.target]]){
     const now=await inlineSurface(c,dir), prior=inputs[key];

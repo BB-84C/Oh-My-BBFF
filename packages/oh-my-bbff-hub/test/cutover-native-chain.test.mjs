@@ -220,7 +220,7 @@ async function stockModel(f,port,tmp){
   }finally{try{if(h?.active())h.terminate();else if(!h&&child.exitCode===null&&child.signalCode===null)child.kill();if(h)assert.ok(await waitProcessExit(h,5000));}finally{h?.close();probe?.close();}}
 }
 
-async function stageOptionB({admin=false}={}){
+async function stageOptionB({admin=false,plugins=false}={}){
   const f=await sample(), web=join(f.home,'profiles','web'), tmp=join(f.home,'fixture-tmp');await mkdir(tmp);
   const env={...process.env,DSH_HOME:f.home,HOME:f.home,USERPROFILE:f.home,APPDATA:f.home,LOCALAPPDATA:f.home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(f.home,'store'),npm_config_cache:join(f.home,'npm-cache')};
   if(admin){
@@ -228,6 +228,17 @@ async function stageOptionB({admin=false}={}){
     const paths=hubPaths(f.home), run=nativeProfileRunner({home:f.home,entry:f.nativeFile,dshNode:process.execPath,env});
     await ensureAdminGrant(paths,{resolve:async()=>secret?{value:secret}:null,set:async(_key,v)=>{secret=v;}});
     assert.equal(await provisionAdminEscape({paths,profile:'web',run}),true);
+  }
+  if(plugins){
+    const registry=process.env.DSH_HUB_BOOTSTRAP_TEST_REGISTRY;
+    assert.match(registry??'',/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/,'Use the isolated pinned-release registry');
+    env.npm_config_registry=registry;
+    const run=nativeProfileRunner({home:f.home,entry:f.nativeFile,dshNode:process.execPath,env});
+    for(const pin of ['oh-my-bbff-widgets@1.0.16','oh-my-bbff-team@1.0.12'])await run(['plugin','--profile','web','add',pin]);
+    // This lane opens the native stores, not only Hub's migration parser.
+    // Seed valid empty schemas and let the real native controllers write rows.
+    await json(join(f.paths.legacy,'workspace.json'),{unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}});
+    await json(join(f.paths.legacy,'schedule.json'),{unit:{name:'schedule',version:2},global:null,tables:{tasks:{}}});
   }
   const entryPort=await ephemeral();f.restore.instances.web.publicPort=entryPort;
   await json(join(f.home,'hub','state.json'),f.restore);
@@ -243,7 +254,7 @@ async function stageOptionB({admin=false}={}){
   const record={direction:'apply',prior,plan:preview};
   const original=(await lstat(f.paths.legacy,{bigint:true})).ino;
   const approved=await native.planExact('apply',record,f.cfg.inspectOffline);
-  return {f,native,record,approved,preview,original,entryPort,tmp,registration};
+  return {f,native,record,approved,preview,original,entryPort,tmp,registration,env};
 }
 
 test('native Option B creates and seals an inline work template in the normal switch journal',gated,async()=>{
@@ -270,6 +281,73 @@ test('native Option B creates and seals an inline work template in the normal sw
   assert.deepEqual(restored.tables.tasks['escape-only'],extra);
   assert.deepEqual(restored.tables.tasks.ordinary,f.doc.tables.tasks.ordinary);
   assert.equal((await load(join(f.home,'hub','state.json'))).schemaVersion,1);
+});
+
+async function usedNativeWeb(f,env,profile,patch,use){
+  const port=await ephemeral(), argv=[f.nativeFile,'--profile',profile,...(patch?['--patch',patch]:[]),'--host','127.0.0.1','--port',String(port),'--no-open'];
+  const child=spawn(process.execPath,argv,{env,cwd:f.home,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  let probe,held,output='',stderr='';
+  child.stdout.on('data',b=>{output=(output+b).slice(-16000);});child.stderr.on('data',b=>{stderr=(stderr+b).slice(-16000);});
+  try{
+    await once(child,'spawn');probe=f.adapter.handles.open(child.pid);assert.equal(probe?.metadata().parentPid,process.pid);
+    held=f.adapter.handles.open(child.pid,{filetime:probe.filetime,signal:true});assert.ok(held?.active());
+    const wait=async(label,fn,timeout=30000)=>{const until=Date.now()+timeout;do{assert.ok(held.active(),`${profile} exited before ${label}`);const result=await fn();if(result)return result;await delay(120);}while(Date.now()<until);throw Error(`${profile}: ${label} not observed`);};
+    const url=await wait('authenticated loopback entry',()=>output.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/)?.[1]);
+    const signed=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(8000)});assert.equal(signed.status,303);
+    const origin=new URL(url).origin,cookie=signed.headers.get('set-cookie').split(';')[0];await signed.body?.cancel();
+    const post=async(path,value)=>{const r=await fetch(origin+path,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(value),signal:AbortSignal.timeout(8000)});assert.equal(r.status,200,path);return r.json();};
+    const rpc=async(method,request)=>{const r=await post('/api/'+method,{type:'client-request',rpcId:randomUUID(),method,payload:{args:{request}}});if(r.result?.error?.code==='gateway/service-unavailable')return null;assert.equal(r.result?.ok,true,`${method}: ${JSON.stringify(r.result?.error)}`);return r.result.value;};
+    return await use({post,rpc,wait});
+  }catch(e){throw Error(`${profile}: ${e.message}\n${stderr}`,{cause:e});}
+  finally{try{if(held?.active())held.terminate();else if(!held&&child.exitCode===null&&child.signalCode===null)child.kill();if(held)assert.ok(await waitProcessExit(held,5000));}finally{held?.close();probe?.close();}}
+}
+
+test('native Option B Undo after real Widgets and Team and both native writers were used',gated,async()=>{
+  const {f,native,record,approved,preview,env}=await stageOptionB({plugins:true});
+  const template=preview.input.defaultProfile, dir=join(f.home,'profiles',template), work=join(dir,'storages'), overlay=join(f.home,'fixture-work.patch.yml');
+  const sourceWeb=join(f.home,'profiles','web'), original=(await lstat(sourceWeb,{bigint:true})).ino;
+  await native.boot({...record,exact:approved.binding},async()=>{},async()=>{});
+  const {openPartitionV2,overlayFor}=await import('../lib/partition-launch.mjs');
+  const proof=await openPartitionV2({home:f.home,activationId:approved.binding.activationId});
+  await writeFile(overlay,overlayFor(proof.profiles.find(r=>r.name===template)));
+  const cwdFor=async name=>{const cwd=join(f.home,name);await mkdir(cwd);return cwd;};
+  const workCwd=await cwdFor('work-created'), escapeCwd=await cwdFor('escape-created');
+  const {workId,sessionId}=await usedNativeWeb(f,env,template,overlay,async({rpc,post,wait})=>{
+    const {workspace}=await wait('created work workspace',()=>rpc('workspace/create',{path:workCwd}));
+    const workId=workspace.workspaceId, {sessionId}=await rpc('session/create',{workspaceId:workId});
+    const team=await post('/oh-my-bbff-team/api',{action:'doctrine-current',sessionId});
+    assert.equal(team.ok,true);assert.equal(team.sessionId,sessionId);
+    const widgets='/oh-my-bbff-widgets/v6/api', exposure=await post(widgets,{action:'exposure',sessionId});
+    assert.equal(exposure.ok,true);
+    const view=await wait('ready Widgets view',async()=>{const x=await post(widgets,{action:'state',sessionId});return x.ok&&x.display?.ready?.history&&x;});
+    assert.equal(view.session.id,sessionId);
+    const widgetsDir=join(dir,'oh-my-bbff-widgets');
+    await wait('real derived Widgets snapshot and view on disk',async()=>{
+      const exposure=await load(join(widgetsDir,'exposure-snapshots.json')).catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+      const view=await load(join(widgetsDir,'session-views',digest(JSON.stringify(sessionId))+'.json')).catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+      return exposure?.sessions?.[sessionId]&&view?.sessionId===sessionId;
+    });
+    return {workId,sessionId};
+  });
+  const escapeId=await usedNativeWeb(f,env,'web',null,async({rpc,wait})=>{
+    const {workspace}=await wait('created escape workspace',()=>rpc('workspace/create',{path:escapeCwd}));return workspace.workspaceId;
+  });
+  assert.equal((await load(join(work,'workspace.json'))).tables.workspaces[workId].path,workCwd);
+  assert.equal((await load(join(f.paths.legacy,'workspace.json'))).tables.workspaces[escapeId].path,escapeCwd);
+  const {createDecisionStore}=await import(pathToFileURL(join(dir,'node_modules','oh-my-bbff-team','lib','decision-store.js')).href);
+  const inbox=join(dir,'oh-my-bbff-team','decision-inbox'), decisions=createDecisionStore(inbox);
+  const item=decisions.post(sessionId,{title:'Keep this answer',referenceMarkdown:'Fixture note',kind:'single',allowCustom:false,options:[{id:'one',label:'One'}]});
+  decisions.submit(sessionId,{batchId:'answer',answers:[{id:item.id,optionIds:['one']}]},3);
+  const inboxName=digest(sessionId)+'.json', inboxBytes=await readFile(join(inbox,inboxName));
+  const state=await load(join(f.home,'hub','state.json')), previous={direction:'apply',phase:'applied',exact:approved.binding,plan:{id:fingerprint(approved.binding),direction:'apply'},accepted:'fixture',mutated:true};
+  const reverse={direction:'rollback',prior:state,previous,plan:await native.planDraft('rollback',{prior:state},previous)};
+  const undo=await native.planExact('rollback',reverse,f.cfg.inspectOffline);
+  await native.boot({...reverse,exact:undo.binding},async()=>{},async()=>{});
+  assert.equal((await lstat(sourceWeb,{bigint:true})).ino,original);
+  assert.deepEqual(await readFile(join(sourceWeb,'oh-my-bbff-team','decision-inbox',inboxName)),inboxBytes);
+  const restored=await load(join(f.paths.legacy,'workspace.json'));
+  assert.equal(restored.tables.workspaces[workId].path,workCwd);assert.equal(restored.tables.workspaces[escapeId].path,escapeCwd);
+  assert.equal((await partitionFence({home:f.home})).phase,'rolled-back');
 });
 
 test('native Option B restores unused Web by identity and names sealed changes on both sides',gated,async()=>{
