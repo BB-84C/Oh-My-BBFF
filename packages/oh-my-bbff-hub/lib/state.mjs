@@ -49,6 +49,8 @@ export function validateState(s) {
     if(p.httpsPort!==null){if(exposed.has(p.httpsPort))bad();exposed.add(p.httpsPort);}
   }
   if(!r||!['stopped','running'].includes(r.desired)||!stamp(r.lastTransitionUtc)||!(r.lastFailure===null||nonempty(r.lastFailure))||!r.retry||!integer(r.retry.consecutiveFailures)||typeof r.retry.latched!=='boolean'||!(r.retry.nextAttemptAtUtc===null||stamp(r.retry.nextAttemptAtUtc)))bad();
+   if(r.startIssue!==undefined){const x=r.startIssue;if(!object(x)||typeof x.code!=='string'||!/^[A-Z0-9_]{1,64}$/.test(x.code)||!['preflight','prepare','reconcile','endpoint'].includes(x.phase)||!stamp(x.atUtc)||!nonempty(x.message)||x.message.length>300||x.generation!==null&&!uuid(x.generation)||x.retryAtUtc!==undefined&&!stamp(x.retryAtUtc))bad();}
+   if(r.lastExit!==undefined){const x=r.lastExit;if(!object(x)||!['PROCESS_EXITED','PROCESS_BIRTH_MISMATCH','LAUNCH_NOT_OBSERVED'].includes(x.code)||!stamp(x.atUtc)||!uuid(x.generation)||x.pid!==null&&(!integer(x.pid)||x.pid<1))bad();}
   const portValid=n=>n===null||(isPort(n)&&n!==s.hubPort&&!BACKEND_RESERVED_PORTS.includes(n));
   if(!portValid(r.backendPort)||!(r.publicPort===null||isPort(r.publicPort)&&r.publicPort!==s.hubPort)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
   for(const port of [r.backendPort,r.publicPort])if(port!==null){if(occupied.has(port))bad();occupied.add(port);}

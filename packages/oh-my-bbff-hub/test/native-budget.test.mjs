@@ -77,6 +77,8 @@ test('native writer scan does not treat command-composition or dump invocations 
   // The independent door and Hub hand the DSH path to their own launchers.
   assert.equal(servingDsh(row(`node bbff-door.mjs serve --port 12000 --dsh-entry ${entry} --managed-config fixture.json`)),false);
   assert.equal(servingDsh(row(`node oh-my-bbff-hub.mjs serve --dsh-entry ${entry}`)),false);
+ assert.equal(servingDsh(row(`node ${entry} plugin --profile bbff-dreaming add file:D:/fixture/oh-my-bbff-memory.tgz`)),false);
+ assert.equal(servingDsh(row(`node ${entry} --profile bbff-dreaming --port 12611 --no-open`)),true);
   assert.equal(servingDsh(row(`node --require "fixture shim.cjs" --max-old-space-size 4096 ${entry} --profile re --port 55322`)),true);
 });
 
@@ -118,6 +120,6 @@ test('clean fleet observation retains the native census needed for Undo inspecti
 test('preflight distinguishes a manually requested launch from an automatic retry',async()=>{
   const labels=[];
   const ops=createLaunchOps({paths:{home:scratch},adapter:{supported:true,handles:{},inventory:async reason=>{labels.push(reason);throw Error('scan witness');}}});
-  for(const consecutiveFailures of [0,1])await assert.rejects(ops.preflight({retry:{consecutiveFailures}}),/scan witness/);
+  for(const consecutiveFailures of [0,1])await assert.rejects(ops.preflight({retry:{consecutiveFailures}}),{code:'START_CENSUS_UNAVAILABLE'});
   assert.deepEqual(labels,['launch','launch-retry']);
 });

@@ -1,6 +1,23 @@
 import {randomUUID} from 'node:crypto';
 import {zeroRetry} from './state.mjs';
 
+const startCauses={
+  CONFLICT:'A competing DSH writer could not be ruled out.',PORT_CONFLICT:'The assigned listening port is unavailable.',
+  START_CENSUS_UNAVAILABLE:'Windows could not verify the current DSH writers.',
+  GENERATION_UNVERIFIED:'The saved DSH identity could not be verified.',
+  PARTITION_UNVERIFIED:'The profile storage root could not be verified.',PARTITION_RECOVERY_REQUIRED:'Finish storage recovery before starting the profile.',
+  RECOVERY_CATALOG_UNVERIFIED:'A recovery receipt could not be verified.',PROFILE_ESCROW_REPAIR_REQUIRED:'Finish profile recovery before starting it.',WORKSPACE_MOVE_REPAIR_REQUIRED:'Finish workspace recovery before starting it.',
+  SHARED_HOME_UNVERIFIED:'The installed bundles could not be checked for shared-home compatibility.',SHARED_HOME_UNSAFE:'An installed bundle does not support safe shared-home use.',
+  MEMORY_ROLE_INCOMPATIBLE:'The installed Memory role could not be verified.',UNSUPPORTED:'This machine cannot verify the native DSH process.',
+  ACTION_PENDING:'Another profile action has not finished.',START_PROFILE_UNAVAILABLE:'The profile directory could not be verified.',
+  START_RUNTIME_UNSUPPORTED:'The installed DSH version could not be verified.',START_LAUNCH_UNVERIFIED:'The new generation is awaiting exact identity verification.',
+  START_ENDPOINT_UNVERIFIED:'The process is present but its endpoint did not become ready.',
+  START_UNVERIFIED:'Hub could not verify this instance start.'
+};
+const transient=new Set(['CONFLICT','PORT_CONFLICT','START_CENSUS_UNAVAILABLE','GENERATION_UNVERIFIED','ACTION_PENDING']);
+const waits=[2000,5000,10000];
+const exitCodes=new Set(['PROCESS_EXITED','PROCESS_BIRTH_MISMATCH','LAUNCH_NOT_OBSERVED']);
+
 export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=Date.now,memoryLimit=0,startupMs=45_000,stableMs=60_000}={}) {
   const row=()=>store.snapshot().instances[profile];
   let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false, verificationFailures=0, competingPids=[],lastStop=null;
@@ -11,30 +28,42 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
   let blocked=null;
-  const block=message=>{blocked={generation:row().launch?.generation??null,at:now()};status='BLOCKED';lastError=message;};
-  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??lastStop?.warning??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation,lastStop};}
-  async function fail(msg){
-    await retire(row());
-    await update(r=>{clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
+  async function issue(raw,phase,{recheck=false}={}){
+    const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row(), generation=r.launch?.generation??null;
+    const attempts=blocked?.generation===generation?blocked.attempts+1:1;
+    const wait=recheck&&transient.has(code)?waits[attempts-1]:undefined, at=now();
+    const record={code,phase,atUtc:iso(at),generation,message:`${wait!==undefined?'Start deferred':'Start not verified'}: ${startCauses[code]}`,...(wait!==undefined?{retryAtUtc:iso(at+wait)}:{})};
+    if(recheck)blocked={generation,attempts,next:wait===undefined?Infinity:at+wait};
+    await update(x=>{x.startIssue=record;});lastError=record.message;return record;
+  }
+  function view(){const r=row();return {profile,desired:r.desired,status,pid:r.process?.pid??null,backendPort:r.backendPort,publicPort:r.publicPort,health:status==='READY'?'healthy':status==='UNHEALTHY'?'unhealthy':'unknown',verificationPending:verificationFailures>0,memory:{rss,alert:memoryAlert},retry:r.retry,lastError:lastError??lastStop?.warning??(competingPids.length?`WARNING: possible second DSH writer (PID ${competingPids.join(', ')}). Stop the competing launch. Do not start DSH another way.`:r.lastFailure),competingPids,operation:pending??r.operation,lastStop,...(r.startIssue?{startIssue:r.startIssue}:{}),...(r.lastExit?{lastExit:r.lastExit}:{})};}
+  async function fail(msg,exit){
+    const prior=row();await retire(prior);
+    await update(r=>{if(exit)r.lastExit={code:exitCodes.has(exit.code)?exit.code:'PROCESS_EXITED',generation:prior.launch.generation,pid:prior.process?.pid??null,atUtc:iso(now())};clear(r);r.lastFailure=msg; const n=++r.retry.consecutiveFailures;r.retry.latched=n>=6;r.retry.nextAttemptAtUtc=n>=6?null:iso(now()+Math.min(30000,1000*2**(n-1)));});
     resetObservations();status=row().retry.latched?'FAILED':'BACKOFF';lastError=msg;
   }
   const startGeneration=()=>exclusive(async()=>{
     const gen=randomUUID();
-    try {await ops.preflight(row());} catch(e) {if(e.code==='UNSUPPORTED'){status='FAILED';lastError=e.message;}else block(e.message);return;}
+    try {await ops.preflight(row());} catch(e) {
+      await issue(e.code,'preflight',{recheck:true});status=e.code==='UNSUPPORTED'?'FAILED':'BLOCKED';return false;
+    }
     try{
       const spec=await ops.prepare(gen,row());
-      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;});
-      status='STARTING';lastError=null;resetObservations();
+      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;delete r.startIssue;});
+      blocked=null;status='STARTING';lastError=null;resetObservations();
       const observed=await ops.spawn(spec);
       if(observed)await update(r=>{r.process=observed;});
+      return true;
     }catch(e){
-      // A published launch intent survives any uncertain spawn/result; never retry until inventoried.
-      if(row().launch){status='STARTING';lastError='Child launch needs reconciliation';}
-      else await fail(e.message);
+      // Preserve the intent until an exact later check identifies this actor
+      // or proves it exited. A timeout alone does not permit a replacement.
+      if(row().launch){await issue('START_LAUNCH_UNVERIFIED','reconcile');status='STARTING';}
+      else{const r=await issue(e.code,'prepare');await fail(r.message);}
+      return false;
     }
   });
   async function reconcile(r){
-    try{return await ops.reconcile(r);}catch(e){return {state:'unknown',reason:e.message};}
+    try{return await ops.reconcile(r);}catch(e){return {state:'unknown',code:e.code??'GENERATION_UNVERIFIED'};}
   }
   const stopGeneration=async kind=>{
     let r=row();
@@ -51,29 +80,30 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       }
     }
     await retire(r);
-    await update(x=>{clear(x);x.lastFailure=null;});status='STOPPED';resetObservations();return true;
+    await update(x=>{clear(x);x.lastFailure=null;delete x.startIssue;});status='STOPPED';resetObservations();return true;
   };
   async function tickInner(){
     let r=row();
-    if(blocked){if(blocked.generation===(r.launch?.generation??null)&&now()-blocked.at<300000&&!r.operation)return;blocked=null;}
+    if(blocked){if(blocked.generation!==(r.launch?.generation??null)||r.operation)blocked=null;else if(now()<blocked.next)return;}
     if(!r.launch){if(r.desired==='stopped'){status='STOPPED';lastError=null;competingPids=[];return;} if(r.retry.latched){status='FAILED';return;}if(r.retry.nextAttemptAtUtc&&now()<Date.parse(r.retry.nextAttemptAtUtc)){status='BACKOFF';return;}await startGeneration();return;}
     if(r.operation && status!=='CONFLICT'){await stopGeneration(r.operation.kind);return;}
     if(r.operation)return; // failed stop: manual retry only
     const found=await reconcile(r);
     competingPids=found.competingPids??[];
     if(found.state==='unknown'){
-      verificationFailures=1;block(found.reason??'Cannot verify DSH ownership');return;
+      verificationFailures=1;await issue(found.code??'GENERATION_UNVERIFIED','reconcile',{recheck:true});status='BLOCKED';return;
     }
     verificationFailures=0;
-    if(found.state==='conflict'){conflict(found.reason??'Cannot verify DSH ownership');return;}
-    if(found.state==='gone'){if(r.desired==='running')await fail('DSH generation exited before or during service');else{await retire(r);await update(clear);status='STOPPED';}return;}
+    if(found.state==='conflict'){await issue(found.code??'CONFLICT','reconcile',{recheck:true});status='CONFLICT';return;}
+    if(found.state==='gone'){if(r.desired==='running')await fail('DSH generation exited before or during service',found);else{await retire(r);await update(clear);status='STOPPED';}return;}
+    blocked=null;
     if(!r.process){await update(x=>{x.process=found.identity;});r=row();}
     if(r.desired==='stopped'){await stopGeneration('stop');return;}
     firstProbe??=now();
     let sample;try{sample=await ops.probe(r,found.identity);}catch{sample={healthy:false,rss:null};}
     rss=sample.rss??null;
     if(memoryLimit&&rss!==null){if(rss>memoryLimit){if(++over>=3)memoryAlert=true;}else if(rss<memoryLimit*0.9){over=0;memoryAlert=false;}}
-    if(sample.healthy){failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});}
+    if(sample.healthy){if(row().startIssue)await update(x=>{delete x.startIssue;});failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});}
     else{healthySince=null;failures++;const booting=(status==='STARTING'||status==='STOPPED')&&now()-firstProbe<startupMs;
       status=booting?'STARTING':sample.outageConfirmed||failures>=3||status==='UNHEALTHY'?'UNHEALTHY':status;
       if(status==='UNHEALTHY')lastError='DSH is alive but the native web probe is not responding';}
@@ -92,11 +122,11 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       if(probeWork)await probeWork.catch(()=>{});
       if(name==='stop')return await stopGeneration('stop');
       if(!['start','restart'].includes(name))throw Error('Unknown action');
-      if(name==='start'&&row().launch){await tickInner();return;}
+      if(name==='start'&&row().launch){await tickInner();return !['BLOCKED','CONFLICT','FAILED','BACKOFF'].includes(status);}
       if(name==='restart'&&!(await stopGeneration('restart')))return false;
-      await update(r=>{r.desired='running';r.retry=zeroRetry();r.lastFailure=null;});await startGeneration();return true;
+      await update(r=>{r.desired='running';r.retry=zeroRetry();r.lastFailure=null;delete r.startIssue;});return await startGeneration();
     })().finally(()=>{pending=null;actionWork=null;});
     return actionWork;
   };
-  return {view,tick,action,isBusy:()=>busy||!!pending,isActionPending:()=>!!pending,logs:(n)=>ops.log(row(),n),async close(){closed=true;await Promise.allSettled([probeWork,actionWork]);await ops.close?.();}};
+  return {view,tick,action,recordStartIssue:(code,phase='preflight')=>issue(code,phase),isBusy:()=>busy||!!pending,isActionPending:()=>!!pending,logs:(n)=>ops.log(row(),n),async close(){closed=true;await Promise.allSettled([probeWork,actionWork]);await ops.close?.();}};
 }

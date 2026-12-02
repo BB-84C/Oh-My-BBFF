@@ -334,7 +334,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     if(receipts.size>=256)throw failure('ACTION_PENDING');
     const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:hubActor(viewer)};
     for(const key of resources)pending.set(key,className);receipts.set(operationId,value);
-    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
+    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&e.startIssue?{message:e.startIssue.message,startIssue:e.startIssue}:{}),...(viewer.local&&!e.startIssue&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
@@ -412,6 +412,11 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         return {profile:k,application,reason:c.incompatible.length?`Incompatible: ${c.incompatible.slice(0,6).join(', ')}.`:application==='offline'?'Uses the new DSH on its next start.':'The running DSH process does not change until restarted.'};
       }catch{return {profile:k,application:'unknown',reason:'Installed bundle compatibility could not be verified.'};}
     }))});
+  async function rejectStart(ctl,code='START_ENDPOINT_UNVERIFIED',phase='endpoint'){
+    const reason=ctl.view().startIssue??await ctl.recordStartIssue(code,phase);
+    throw Object.assign(failure(reason.code),{message:reason.message,startIssue:reason});
+  }
+  const startDeferred=v=>!!v.startIssue?.retryAtUtc&&['BLOCKED','CONFLICT'].includes(v.status);
   async function workspaces(){
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
     for(const key of Object.keys(s.instances)){
@@ -582,17 +587,19 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
           if(pending.has('dreaming')||workerSupervisor.isActionPending())throw failure('ACTION_PENDING');
           const requested=input.action;
           return queue(requested,key,viewer,async()=>{
-            if(requested==='start')await launchBinding(key);
-            if(await workerSupervisor.action(requested)===false)throw failure('LIFECYCLE_UNVERIFIED');
+            if(await workerSupervisor.action(requested)===false){
+              if(requested==='stop')throw failure('LIFECYCLE_UNVERIFIED');
+              if(!startDeferred(workerSupervisor.view()))await rejectStart(workerSupervisor);
+            }
             if(requested==='stop'){if(!stopped(key))throw failure('LIFECYCLE_UNVERIFIED');return;}
             const deadline=Date.now()+60_000;
             while(!closed&&Date.now()<deadline){
               await workerSupervisor.tick();await routes.get(DREAMING_PROFILE)?.verify();
               const v=workerSupervisor.view();if(v.status==='READY'&&!v.verificationPending)return;
-              if(['FAILED','BACKOFF','CONFLICT','UNHEALTHY'].includes(v.status))throw failure('LIFECYCLE_UNVERIFIED');
+              if(['FAILED','CONFLICT','BLOCKED','UNHEALTHY'].includes(v.status)&&!startDeferred(v))await rejectStart(workerSupervisor);
               await delay(500);
             }
-            throw failure('LIFECYCLE_UNVERIFIED');
+            await rejectStart(workerSupervisor);
           },{className:'lifecycle'});
         }
         if(command==='bundles'&&!preview){
@@ -641,14 +648,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(requested==='stop'&&stopped(key))return [200,{status:'STOPPED'}];
       if(requested==='start'&&await exactReady(key))return [200,{status:'READY'}];
       return queue(requested,key,viewer,async()=>{
-        if(requested!=='stop'&&!hasGate(key))throw failure('PORT_CONFLICT');
-        if(requested!=='stop'){await launchBinding(key);await assertConcurrency(key);}
+        if(requested!=='stop'&&!hasGate(key))await rejectStart(ctl,'PORT_CONFLICT','preflight');
+        if(requested==='restart')try{await launchBinding(key);await assertConcurrency(key);}catch(e){await rejectStart(ctl,e.code,'preflight');}
         let restart;
         if(pluginRestart){
           const profile=await profiles.inspect(key);restart=profile.pendingRestart;
           if(!restart||liveGeneration(key)!==restart.generation||profile.revision!==input.expectedRevision)throw failure('STALE_REVISION');
         }
-        if(await ctl.action(requested)===false)throw failure('LIFECYCLE_UNVERIFIED');
+        if(await ctl.action(requested)===false){
+          if(requested==='stop'||requested==='restart'&&!ctl.view().startIssue)throw failure('LIFECYCLE_UNVERIFIED');
+          if(!startDeferred(ctl.view()))await rejectStart(ctl);
+        }
         if(requested==='stop'){if(!stopped(key))throw failure('LIFECYCLE_UNVERIFIED');return;}
         const end=Date.now()+60_000;
         while(!closed&&Date.now()<end){
@@ -660,10 +670,10 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
               {memoryRole:partitionRow(key)?.role==='interactive'?key:null});
             return;
           }
-          if(['CONFLICT','FAILED','UNHEALTHY','BACKOFF'].includes(v.status))throw failure('LIFECYCLE_UNVERIFIED');
+          if(['CONFLICT','FAILED','UNHEALTHY','BLOCKED'].includes(v.status)&&!startDeferred(v))await rejectStart(ctl);
           await delay(500);
         }
-        throw failure('LIFECYCLE_UNVERIFIED');
+        await rejectStart(ctl);
       },{className:'lifecycle'});
     }catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
   }

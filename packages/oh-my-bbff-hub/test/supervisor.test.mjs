@@ -49,6 +49,23 @@ test('unexpected exit backs off, stop cancels retry and foreign identity is neve
   await f.ctl.action('stop');f.advance(20000);await f.ctl.tick();assert.deepEqual(f.counts(),[1,0]);
   f.foreign(true);await f.ctl.action('start');assert.equal(f.ctl.view().status,'BLOCKED');assert.deepEqual(f.counts(),[1,0]);
 });
+test('temporary start refusal is persisted and rechecked shortly without waiting on advisory census',async()=>{
+  const f=await fixture();let checks=0;
+  f.ops.preflight=async()=>{checks++;if(checks===1)throw Object.assign(Error('transient writer check'),{code:'CONFLICT'});};
+  assert.equal(await f.ctl.action('start'),false);assert.equal(checks,1);assert.deepEqual(f.counts(),[0,0]);
+  const issue=f.store.snapshot().instances.web.startIssue;
+  assert.equal(issue.code,'CONFLICT');assert.equal(issue.phase,'preflight');assert.ok(Date.parse(issue.atUtc));assert.match(issue.message,/writer/);
+  await f.ctl.tick();assert.equal(checks,1);
+  f.advance(5500);await f.ctl.tick();assert.equal(checks,2);assert.deepEqual(f.counts(),[1,0]);
+});
+test('replacement only follows durable exact-generation exit evidence',async()=>{
+  const f=await fixture();await f.ctl.action('start');const previous=f.store.snapshot().instances.web;
+  f.exit();await f.ctl.tick();
+  const gone=f.store.snapshot().instances.web.lastExit;assert.equal(gone.generation,previous.launch.generation);assert.equal(gone.pid,previous.process.pid);assert.equal(gone.code,'PROCESS_EXITED');
+  f.advance(2000);await f.ctl.tick();assert.deepEqual(f.counts(),[2,0]);
+  assert.deepEqual(f.store.snapshot().instances.web.lastExit,gone);
+});
+
 test('restart waits for verified stop and hung/high-memory child is never auto-killed',async()=>{
   const f=await fixture({memoryLimit:100});await f.ctl.action('start');await f.ctl.tick();let old=f.live().pid;
   f.health(false);f.memory(200);for(let i=0;i<3;i++){f.advance(5000);await f.ctl.tick();}

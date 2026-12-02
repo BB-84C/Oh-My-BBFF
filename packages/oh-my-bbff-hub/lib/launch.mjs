@@ -83,7 +83,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return unknown;
   }
   const occupied=async reason=>{
-    const list=await adapter.inventory(reason);
+    let list;try{list=await adapter.inventory(reason);}catch(e){throw Object.assign(Error('Windows could not verify the current DSH writers.'),{code:'START_CENSUS_UNAVAILABLE',cause:e});}
     const competing=await unverified(list);
     if(list.uninspectablePids?.length||competing.length)throw Object.assign(Error(competingWritersMessage(competing,list.uninspectablePids)),{code:'CONFLICT'});
     return list;
@@ -118,10 +118,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return diagnose&&result.state!=='verified'?{...result,reason:result.reason??reason}:result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
-  let unproven;
   return {
     handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),
-    allowRecovery:()=>{unproven=null;},
     async retire(row){await actors?.retire(row);if(actors)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
@@ -138,7 +136,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async preflight(row){
       if(!adapter.supported||!actors)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows process handles'),{code:'UNSUPPORTED'});
       const own=await occupied(row?.retry?.consecutiveFailures?'launch-retry':'launch');
-      if(!(await stat(paths.profileDir)).isDirectory())throw Error('An existing DSH web profile is required');
+      if(!(await stat(paths.profileDir)).isDirectory())throw Object.assign(Error('An existing DSH web profile is required'),{code:'START_PROFILE_UNAVAILABLE'});
       if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
       return own;
     },
@@ -155,7 +153,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     },
     async prepare(generation,row){
       const port=stablePort&&row.backendPort!==null?row.backendPort:await freePort([...BACKEND_RESERVED_PORTS,hubPort,row.publicPort,...excludePorts()]);
-      if(stablePort&&!await portIsFree(port))throw Error('Assigned backend port is not available');
+      if(stablePort&&!await portIsFree(port))throw Object.assign(Error('Assigned backend port is not available'),{code:'PORT_CONFLICT'});
       const files=paths.generation(generation);
       const partition=await partitionSpec?.();
       const admin=stock?await stockOverlay?.():null;
@@ -191,8 +189,6 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const spec=await receipt(row);lastLog=spec.generation;
       if(!actors)return {state:'unknown',reason:'Windows process handles are unavailable'};
       if(row.process)return await actors.adopt(row);
-      if(unproven?.generation===spec.generation&&Date.now()-unproven.at<300000)return {state:'unknown',reason:'Generation is blocked pending an ownership scan'};
-      unproven={generation:spec.generation,at:Date.now()};
       // A crash after spawn may leave an intent without a PID. This recovery
       // scan must postdate the intent; an earlier advisory sample cannot clear it.
       const list=await adapter.inventory('launch-recovery');
@@ -205,7 +201,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       // A proven exited generation is cleared. Preflight still rejects foreign
       // writers before any replacement can be started.
       if(ours.length)return conflict('Unverified process still matches the saved launch');
-      return {state:'gone'};
+      return {state:'gone',code:'LAUNCH_NOT_OBSERVED'};
     },
     async terminate(expected,row){
       if(!actors||!sameIdentity(expected,row?.process))throw Error('DSH stop no longer matches the saved generation');

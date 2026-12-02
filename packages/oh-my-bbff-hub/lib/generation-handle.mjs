@@ -40,12 +40,12 @@ export function generationHandles({paths,handles,prove=async()=>({state:'retry'}
     const existing=current?.key===id;
     if(current&&!existing)drop();
     const handle=existing?current.handle:handles.open(row.process.pid);
-    if(!handle)return {state:'gone'};
+    if(!handle)return {state:'gone',code:'PROCESS_EXITED'};
     try{
-      if(!handle.active())return {state:'gone'};
+      if(!handle.active())return {state:'gone',code:'PROCESS_EXITED'};
       if(!existing){
         const receipt=await readActor(paths,row);
-        if(receipt){if(receipt.filetime!==handle.filetime)return {state:'gone'};}
+        if(receipt){if(receipt.filetime!==handle.filetime)return {state:'gone',code:'PROCESS_BIRTH_MISMATCH'};}
         else{
           // The old receipt still has a birth, at WMI precision. Route proof
           // can seed health but cannot grant or remove custody of this process.
@@ -55,10 +55,10 @@ export function generationHandles({paths,handles,prove=async()=>({state:'retry'}
             // remaining identity still looks like this launch, do not clear,
             // route, or signal it on ambiguous evidence.
             if(['executable','commandLine','ownerId','sessionId'].every(k=>observed[k]===row.process[k]))return {state:'unknown',reason:'Legacy DSH start time disagrees with the current process; ownership is not verified'};
-            return {state:'gone'};
+            return {state:'gone',code:'PROCESS_EXITED'};
           }
           await prove(row);
-          if(!handle.active())return {state:'gone'};
+          if(!handle.active())return {state:'gone',code:'PROCESS_EXITED'};
           await saveActor(paths,row,handle);
         }
         remember(row,handle);
