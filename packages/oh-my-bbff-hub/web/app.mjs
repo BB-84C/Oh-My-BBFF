@@ -1017,6 +1017,8 @@ function paintOfflineRecovery(){
   const shown=viewer?.local===true&&recoveryRows.length>0;
   $('offlineRecovery').hidden=!shown;
   const key=JSON.stringify(shown?recoveryRows:[]);if(key===recoveryKey)return;recoveryKey=key;
+  const catalog=shown&&recoveryRows.find(row=>row.kind==='catalog');
+  if(catalog){const item=document.createElement('li');item.textContent=catalog.reason;$('offlineRecoveryRows').replaceChildren(item);return;}
   $('offlineRecoveryRows').replaceChildren(...(shown?recoveryRows:[]).filter(row=>['workspace-move','profile-escrow'].includes(row.kind)&&/^[a-f0-9-]{36}$/.test(row.id)).map(row=>{
     const li=document.createElement('li');li.className='bundle';
     const label=document.createElement('span');label.textContent=row.kind==='workspace-move'?`${row.from} → ${row.to}`:row.profile;li.append(label);

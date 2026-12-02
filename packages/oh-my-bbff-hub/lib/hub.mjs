@@ -114,7 +114,9 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       if(!candidate||candidate===target)throw failure('SHARED_STORAGE_BUSY');
     }
   }
-  let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl,profileEscrow,workspaceMoves;
+  let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl,profileEscrow,workspaceMoves,recoveryCatalogHold=false;
+  const recoveryManual='/api/v1/cutover/manual', catalogReason='Work profiles are held because a recovery receipt could not be verified.';
+  const recoveryUnavailable=()=>[503,{code:'RECOVERY_CATALOG_UNVERIFIED',message:catalogReason,manualUrl:recoveryManual}];
   let proof=null,commissioningHold=false;
   const topology=()=>snapshot().topology;
   if(topology().phase==='partitioned'&&!authorizeTopology){
@@ -135,6 +137,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     if(profileEscrow?.holds(key))throw failure('PROFILE_ESCROW_REPAIR_REQUIRED');
     if(workspaceMoves?.held(key))throw failure('WORKSPACE_MOVE_REPAIR_REQUIRED');
     const current=snapshot(), role=key===current.escapeProfile?'escape':key===DREAMING_PROFILE?'dreaming':'work';
+    if(start&&role==='work'&&recoveryCatalogHold)throw Object.assign(failure('RECOVERY_CATALOG_UNVERIFIED',503),{message:catalogReason});
     if(current.profiles[key]?.unverified)throw failure('PROFILE_READBACK_FAILED');
     if(current.profiles[key]?.awaitingIsolation)throw failure('PARTITION_UNVERIFIED');
     if(authorizeTopology)return await authorizeTopology({paths,state:current,profile:key,role});
@@ -325,16 +328,17 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     const isEscape=key===snapshot().escapeProfile, p=publishView(key), gate=hasGate(key), busy=pending.has(key)||!!v.operation;
     const isReady=gate&&!!exactReady(key)&&v.status==='READY'&&!v.verificationPending&&!busy, open=isReady&&(local||p.state==='on');
     const escrowHeld=profileEscrow?.holds(key), moveHeld=workspaceMoves?.held(key), needsIsolation=snapshot().profiles[key]?.awaitingIsolation===true||escrowHeld||moveHeld;
-    const status=needsIsolation?'STOPPED':!gate&&v.status==='STOPPED'?'CONFLICT':v.status;
+    const catalogHeld=recoveryCatalogHold&&!isEscape;
+    const status=catalogHeld?'BLOCKED':needsIsolation?'STOPPED':!gate&&v.status==='STOPPED'?'CONFLICT':v.status;
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
     const {backendPort,competingPids,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,status,lastError:escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+    return {...safe,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
-      sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
-      can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
+      ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
+      can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&!catalogHeld&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&!catalogHeld&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy,publish:local&&gate&&!busy&&!!expose&&!pending.has('serve-settings')},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
   }
   function queue(kind,target,viewer,fn,{resource=target,className=kind,also=[]}={}){
     const resources=[...new Set([resource,...also])];
@@ -395,7 +399,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       const owned=[supervisors.get(key),routes.get(key),gates.get(key),opsByName.get(key)];
       supervisors.delete(key);routes.delete(key);gates.delete(key);opsByName.delete(key);derivatives.delete(key);
       await Promise.allSettled(owned.map(x=>x?.close?.()));await options.door?.sync(snapshot());
-    }});}catch(e){onError(e);}
+    }});}catch(e){recoveryCatalogHold=true;onError(e);}
   const impact=upgradeImpact({profile:k=>profiles.inspect(k),profiles:()=>profiles.list(),generation:k=>row(k)?.launch?.generation??null,
     resolve:options.impactResolver??targetResolver({registry:options.env?.npm_config_registry??process.env.npm_config_registry}),
     describeBundle:async(p,t,generation)=>{
@@ -478,8 +482,9 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         await delay(500);
       }
       throw failure('LIFECYCLE_UNVERIFIED');
-    }});}catch(e){onError(e);}
+    }});}catch(e){recoveryCatalogHold=true;onError(e);}
   const recoveryRows=()=>[
+    ...(recoveryCatalogHold?[{kind:'catalog',reason:catalogReason,manualUrl:recoveryManual}]:[]),
     ...(workspaceMoves?.repairs()??[]).map(r=>({...r,kind:'workspace-move'})),
     ...(profileEscrow?.repairs()??[]).map(r=>({...r,kind:'profile-escrow'}))
   ];
@@ -488,6 +493,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       const recoveryRoute=path.match(/^\/api\/v1\/offline-recovery\/(workspace-move|profile-escrow)\/([a-f0-9-]{36})$/);
       if(recoveryRoute){
         if(!viewer.local||!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
+        if(recoveryCatalogHold)return recoveryUnavailable();
         const [_,kind,id]=recoveryRoute, r=recoveryRows().find(x=>x.id===id&&x.kind===kind);
         if(!r)throw failure('NOT_FOUND',404);
         const driver=kind==='workspace-move'?workspaceMoves:profileEscrow;
@@ -503,7 +509,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       const escrowRoute=path.match(/^\/api\/v1\/profile-escrow(?:\/([a-f0-9-]{36})\/restore)?$/);
       if(escrowRoute){
         if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
-        if(!profileEscrow)throw failure('PROFILE_ESCROW_UNVERIFIED',503);
+        if(recoveryCatalogHold||!profileEscrow)return recoveryUnavailable();
         if(method==='GET'&&!escrowRoute[1])return [200,await profileEscrow.list()];
         if(method==='POST'&&escrowRoute[1]){
           const input=await body();if(!keys(input,'confirm')||input.confirm!==true)throw failure('CONFIRMATION_REQUIRED',400);
@@ -517,7 +523,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       }
       if(method==='POST'&&['/api/v1/workspaces/move','/api/v1/workspaces/move/preview'].includes(path)){
         if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
-        if(!workspaceMoves)throw failure('WORKSPACE_MOVE_UNVERIFIED',503);
+        if(recoveryCatalogHold||!workspaceMoves)return recoveryUnavailable();
         const input=await body();
         if(path.endsWith('/preview')){
           if(!keys(input,'workspaceId','from','to','expectedRevision'))throw failure('BAD_REQUEST',400);
@@ -576,7 +582,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         }
         if(command==='delete'){
           if(viewer.managementGrant||privateWorker)throw failure('LOCAL_ONLY',403);
-          if(!profileEscrow)throw failure('PROFILE_ESCROW_UNVERIFIED',503);
+          if(recoveryCatalogHold||!profileEscrow)return recoveryUnavailable();
           if(preview){
             if(!keys(input,'expectedRevision')||typeof input.expectedRevision!=='string')throw failure('BAD_REQUEST',400);
             return [200,await profileEscrow.preview({profile:key,expectedRevision:input.expectedRevision},viewer.session)];
