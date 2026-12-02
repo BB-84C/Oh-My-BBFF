@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {lstat,readFile,readdir,realpath} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {basename,isAbsolute,join,relative,resolve} from 'node:path';
+import {basename,isAbsolute,join,relative,resolve,toNamespacedPath} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isMap,isScalar,isSeq,parseDocument} from 'yaml';
 import {containsPath} from './workspace-routing.js';
@@ -14,7 +14,9 @@ let getAttributes;
 function reparse(path){
   if(!native)return false;
   if(!getAttributes)getAttributes=require('koffi').load('kernel32.dll').func('__stdcall','GetFileAttributesW','uint32',['str16']);
-  const value=getAttributes(path);
+  // Node's filesystem APIs accept long paths; use the equivalent Win32
+  // spelling here so the independent reparse check sees the same entry.
+  const value=getAttributes(toNamespacedPath(path));
   if(value===0xffffffff)throw sourceBlocked('The source profile tree could not be verified.');
   return (value&0x400)!==0;
 }
