@@ -1,6 +1,6 @@
 # Changelog — oh-my-bbff
 
-## 1.0.5 — shared storage across profiles, Hub-split Dreaming, Scope retired
+## 1.1.0 — shared storage across profiles, Hub-split Dreaming, Scope retired
 
 - **Team 1.0.12:** concurrent profiles keep their changes to shared configuration, bindings, session modes, deferred compactions and reports. A roster or panel read validates each shared Team file once and reuses an immutable snapshot, so roster and activity checks no longer repeat filesystem searches. A strict read-only role denies a verified native tool with no effect classification before any settings page opens. The public Team service exposes an optional monotonic revision and change subscription, so consumers refresh after binding, formation and role configuration commits instead of rebuilding the roster on a timer.
 - **Widgets 1.0.16:** work profiles share Widgets settings, human notes and session exposure preferences, and commit them under the SDK lock with a conflict answer instead of overwriting another profile's changes. Session view maintenance follows native session commits and lifecycle events, hidden browser tabs pause Widgets-owned polling, and Team cards refresh when their inputs change. Work instances launched by the Hub can open a verified workspace or session link through native DSH navigation.
