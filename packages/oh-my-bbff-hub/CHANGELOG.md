@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.8
+
+- After **Keep Web**, add a folder to a copied profile and start it directly. The copy uses its own verified storage root and session routing. The kept Web profile retains its original storage, entry, and Dreaming Resident if configured.
+- Show when the Door has not yet verified a new listening port instead of reporting a port conflict. Profiles still waiting for storage isolation say so.
+
 ## 0.8.7
 
 - Keep **Undo** available after normal profile use. Routine Widgets and Memory projections no longer count as profile edits. User files and legacy catalog choices remain protected, and decision inbox answers still return with the restored Web profile.
