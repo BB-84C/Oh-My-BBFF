@@ -65,7 +65,9 @@ On the local Hub page, **Keep Web** leaves your existing Web profile unchanged, 
 
 **Create a profile** can use an eligible existing Web profile or clean DSH. Copying re-adds the source's native dependency specs and keeps its patch bytes as-is, but does not copy sessions, workspace or schedule data, or other profile-local state. Linked dependencies, relative file dependencies, junctions, and patch rows that point into the source profile are refused. Created profiles stay stopped and unassigned. Starting a new work profile still requires a verified storage-isolation binding.
 
-**Copy and reset Web** is disabled until backup and restore are verified. The clean BBFF source is disabled until a compatible umbrella is published.
+**Copy and reset Web** uses the same local switch review as an existing multi-profile migration. It copies the verified Web composition into a work template, moves ownership of the existing workspace and Schedule data to that template, and gives stock Web the old entry. Review both browser origins and the planned downtime before preparing. The original profile and native storage preimage stay in custody. Provider settings defined only in Web follow the template. Stock Web uses the native default, so confirm that its model credential is available before relying on it. Undo carries current inbox and supported preference changes and merges independent native workspace and Schedule edits. If a protected profile file changed, choose **Keep this setup** instead of overwriting that change.
+
+**Clean DSH + BBFF** creates a separate work template from the pinned compatible BBFF release. It does not reset an existing Web profile.
 
 ## Optional settings
 

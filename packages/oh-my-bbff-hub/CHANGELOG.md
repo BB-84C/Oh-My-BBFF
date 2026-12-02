@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.6
+
+- Complete **Copy and reset Web**. Keep the original profile in custody, preserve the native storage directory when switching to the new work template, and give stock Web the old entry.
+- Hold all ordinary launches if a switch or its partition receipt is incomplete, contradictory, or unreadable. Undo preserves allowed current state and refuses to overwrite independently changed profile files.
+- Bound setup's DSH endpoint proofs across profiles and upgrade phases. Retry a transient delay with per-profile progress, but stop immediately if the endpoint contradicts the saved process birth or launch generation.
+
 ## 0.8.5
 
 - Skip escape admin provisioning when the installed bundle and its credential grant already verify. Provisioning and repair still require the stopped-profile and writer checks.
