@@ -4,6 +4,7 @@ import {pathKey} from './workspace-routing.js';
 import {WORKER_PROFILE} from './storage-domains.mjs';
 
 export const WIDGETS_ROW='oh-my-bbff-widgets';
+export const routingOverlay=(policy,navigation)=>`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(policy)}${navigation?'\n    hubNavigation: '+JSON.stringify(navigation):''}\n`;
 
 // v1.0.9 introduced the config field before it had manifest capability metadata.
 export function widgetsSupportsRouting(bundle){

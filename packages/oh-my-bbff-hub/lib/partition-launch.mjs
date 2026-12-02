@@ -9,7 +9,7 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
 import {parseDocument} from 'yaml';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages,usesPrivateWorker,partitionOwners} from './storage-domains.mjs';
-import {WIDGETS_ROW,assertForeignRouting} from './foreign-routing.mjs';
+import {routingOverlay,assertForeignRouting} from './foreign-routing.mjs';
 import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionArchivePending,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
 export const WORKER=WORKER_PROFILE;
@@ -229,7 +229,7 @@ export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionR
     // Native DSH replaces a row's config, it does not merge nested keys.
     // If Widgets gains other config keys, preserve them explicitly before
     // extending this overlay. Never inject an additional Widgets row.
-    blocks.push(`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(foreignSessionRouting)}${hubNavigation?'\n    hubNavigation: '+JSON.stringify(hubNavigation):''}`);
+    blocks.push(routingOverlay(foreignSessionRouting,hubNavigation).trimEnd());
   }
   return blocks.filter(Boolean).join('\n')+'\n';
 }

@@ -3,12 +3,13 @@ import {competingWritersMessage,writerHint} from './writer-diagnostics.mjs';
 import {once} from 'node:events';
 import manifest from '../package.json' with {type:'json'};
 import {makeProfileSetup} from './profile-setup.mjs';
-import {bootstrapTopology} from './bootstrap-topology.mjs';
+import {bootstrapTopology,keptWebLayout,keptWebCopy,workspaceAuthority} from './bootstrap-topology.mjs';
+import {vetPartitionPath} from './migrate-storages.mjs';
 import {createServer as reserveSocket} from 'node:net';
 import {readDoorRegistration} from './door-control.mjs';
 import {doorLink} from './door-link.mjs';
 import {doorManagement} from './door-managed.mjs';
-import {optionalLaunchRouting} from './foreign-routing.mjs';
+import {optionalLaunchRouting,routingOverlay,assertForeignRouting} from './foreign-routing.mjs';
 import {containsPath} from './workspace-routing.js';
 import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
@@ -62,7 +63,10 @@ async function selectPublicPort(wanted,excluded){
   await new Promise((resolve,reject)=>socket.close(e=>e?reject(e):resolve()));
   return port;
 }
+const isolationHelp='This profile stays stopped until it has isolated storage. Use a verified multi-profile setup, or copy the kept Web profile instead.';
 const actionReasons={
+  PROFILE_ISOLATION_REQUIRED:isolationHelp,DOOR_ROUTE_PENDING:'The Door has not verified this profile’s listening port yet. Try again when it is ready.',
+  PROFILE_ROUTING_STOP_REQUIRED:'Stop the other work profiles before adding this folder so all profiles reopen with the same session routing.',
   BAD_REQUEST:'Review the supplied values and try again.',ACTION_PENDING:'Wait for the current operation to finish.',STALE_REVISION:'The profile or workspace changed; reload and review it again.',STALE_PLAN:'This review is no longer current; review the change again.',PROFILE_MUST_STOP:'Stop the profile and make sure no other process can write to it.',
   PROFILE_READBACK_FAILED:'Hub could not verify the installed plugin set; review the profile before applying another change.',PROFILE_UNAVAILABLE:'Hub could not read the native profile list.',PROFILE_EXISTS:'That native profile name is already in use.',PROFILE_WRITER_UNVERIFIED:'Hub could not confirm that every possible writer was stopped.',
   PROTECTED_PROFILE:'This action is not allowed on a protected profile.',LOCAL_ONLY:'Open Hub directly on this computer to make this change.',NOT_FOUND:'That item no longer exists in Hub.',INVALID_LABEL:'Enter a display name of 1–64 characters, or clear it.',INVALID_SPEC:'Choose a supported npm bundle or local archive.',LOCAL_BUNDLE_CHANGED:'The installed source changed; pick it again from the local list.',
@@ -109,9 +113,31 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     try{return opsByName.get(key)?.handle(r)?.active()===true;}catch{return false;}
   }});
   const hasGate=key=>options.door?options.door.has(row(key)?.publicPort):gates.has(key);
+  const gateConflict=key=>options.door?options.door.portConflict(row(key)?.publicPort):!hasGate(key);
+  async function waitGate(key){
+    if(!options.door||hasGate(key))return hasGate(key);
+    const until=Date.now()+10000;
+    do{
+      await options.door.sync(snapshot());
+      if(hasGate(key))return true;
+      await delay(200);
+    }while(!closed&&Date.now()<until);
+    return false;
+  }
   const recovery=key=>snapshot().escapeProfile===key&&snapshot().profiles[key]?.bootstrapRecovery===true;
   const keptWeb=key=>key===PROFILE&&snapshot().profile===key&&snapshot().topology.phase==='fresh'&&snapshot().profiles[key]?.bootstrapKeptWeb===true;
-  const bootstrapRoot=key=>recovery(key)?join(paths.home,'profiles',key,'storages'):keptWeb(key)?join(paths.home,'storages'):null;
+  const copy=key=>keptWebCopy(snapshot(),key);
+  const needsBinding=key=>snapshot().profiles[key]?.awaitingIsolation===true&&!copy(key);
+  const bootstrapRoot=key=>recovery(key)||copy(key)?join(paths.home,'profiles',key,'storages'):keptWeb(key)?join(paths.home,'storages'):null;
+  const copyProfile=key=>copy(key)?{name:key,role:'interactive',inline:true,armSchedules:true,storageRoot:bootstrapRoot(key)}:null;
+  async function copyBinding(key){
+    const p=copyProfile(key);if(!p)throw failure('PARTITION_UNVERIFIED');
+    let dir,birth;
+    try{dir=await vetPartitionPath(paths.home,p.storageRoot,{required:true});birth=await lstat(dir,{bigint:true});}
+    catch(e){throw Object.assign(failure('PARTITION_UNVERIFIED'),{cause:e});}
+    if(!birth.isDirectory()||birth.isSymbolicLink())throw failure('PARTITION_UNVERIFIED');
+    return {storageRoot:dir,activationDigest:createHash('sha256').update(JSON.stringify([workspaceAuthority(snapshot()),key,dir,String(birth.dev),String(birth.ino)])).digest('hex')};
+  }
   async function physicalRoot(dir){
     if(!dir)return null;
     try{const st=await lstat(dir);if(!st.isDirectory()||st.isSymbolicLink()||resolve(await realpath(dir)).toLowerCase()!==resolve(dir).toLowerCase())throw failure('PARTITION_UNVERIFIED');}
@@ -151,14 +177,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const current=snapshot(), role=key===current.escapeProfile?'escape':key===DREAMING_PROFILE?'dreaming':'work';
     if(start&&role==='work'&&recoveryCatalogHold)throw Object.assign(failure('RECOVERY_CATALOG_UNVERIFIED',503),{message:catalogReason});
     if(current.profiles[key]?.unverified)throw failure('PROFILE_READBACK_FAILED');
-    if(current.profiles[key]?.awaitingIsolation)throw failure('PARTITION_UNVERIFIED');
+    if(needsBinding(key))throw failure('PROFILE_ISOLATION_REQUIRED');
     if(authorizeTopology)return await authorizeTopology({paths,state:current,profile:key,role});
     const fence=await partition.partitionFence({home:paths.home});
     if(current.topology.phase==='fresh'){
-      if(!['clear','rolled-back'].includes(fence.phase)||(!keptWeb(key)&&(role!=='escape'||key!==PROFILE&&!recovery(key))))throw failure('PARTITION_UNVERIFIED');
+      if(!['clear','rolled-back'].includes(fence.phase)||(!copy(key)&&!keptWeb(key)&&(role!=='escape'||key!==PROFILE&&!recovery(key))))throw failure('PARTITION_UNVERIFIED');
       if(start&&bootstrapRoot(key))await assertBootstrapWriter(key);
       if(recovery(key)&&start)await profileRunner(['profiles','bootstrap-recovery',key]);
-      return null;
+      if(!copy(key))return null;
+      const binding=await copyBinding(key), live=row(key)?.launch;
+      if(live&&(live.activationDigest!==binding.activationDigest||live.storageRoot!==binding.storageRoot))throw failure('PARTITION_UNVERIFIED');
+      return binding;
     }
     if(fence.phase!=='armed'||fence.activationId!==topology().activationId||!proof)throw failure('PARTITION_UNVERIFIED');
     if(start)proof=await partition.openPartitionV2({home:paths.home,activationId:topology().activationId});
@@ -176,7 +205,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   async function assertConcurrency(key){
     const peers=launched().filter(([name])=>name!==key).map(([name])=>name);
     if(!peers.length)return;
-    if(bootstrapRoot(key)&&peers.every(p=>bootstrapRoot(p)))return; // only one customized profile; verified stock recovery mounts no BBFF bundle
+    if(!copy(key)&&bootstrapRoot(key)&&peers.every(p=>!copy(p)&&bootstrapRoot(p)))return; // kept Web and stock recovery only
     for(const p of [...peers,key]){
       // Only the stock validator may admit the exact, non-writing admin
       // bundle. A similarly named bundle in a work profile is not exempt.
@@ -188,12 +217,42 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(old)throw Object.assign(failure('SHARED_HOME_UNSAFE'),{message:`${p}: ${old.id} does not declare compatible shared-home locking.`});
     }
   }
+  async function aRouting(key){
+    const s=snapshot();
+    if(!keptWebLayout(s))return {};
+    const rules=workspaceMoves?.committedRules(s);
+    if(!rules&&s.workspaceRules.length)throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+    const workProfiles=[PROFILE,...Object.keys(s.instances).filter(copy)];
+    if(workProfiles.length<2)return {};
+    const supported=await profileRunner(['profiles','widgets-routing',key]).then(JSON.parse,()=>({}));
+    const p={name:key,role:'interactive'}, foreignSessionRouting=optionalLaunchRouting(p,{profiles:[p],routingOwnership:{workProfiles,defaultProfile:PROFILE,workspaceRules:rules??[]}},{widgetsAvailable:supported.widgetsRouting===true,onWarning:onError});
+    return foreignSessionRouting?{foreignSessionRouting,hubNavigation:navigationForHub(hubRoute(),port)}:{};
+  }
   async function launchBinding(key){
     const binding=await authorized(key,{start:true});
-    if(keptWeb(key))return {overlay:'[]\n',assertComposition:dump=>{
-      const found=/^- id: storage-json\s*\r?\n((?:[ \t].*\r?\n)*)(?=^- id: |$)/m.exec(dump)?.[1];
-      if(!found||!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')")||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
-    }};
+    if(keptWeb(key)){
+      const {foreignSessionRouting:policy,hubNavigation}=await aRouting(key);
+      return {overlay:policy?routingOverlay(policy,hubNavigation):'[]\n',assertComposition:dump=>{
+        const found=/^- id: storage-json\s*\r?\n((?:[ \t].*\r?\n)*)(?=^- id: |$)/m.exec(dump)?.[1];
+        if(!found||!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')")||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
+        if(policy&&!assertForeignRouting(dump,policy,hubNavigation))throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+      }};
+    }
+    if(copy(key)){
+      const composition=JSON.parse(await profileRunner(['profiles','composition-facts',key]));
+      const p=copyProfile(key), memory=Object.hasOwn(composition.versions??{},'oh-my-bbff-memory');
+      const role=memory?partition.verifyMemoryRole({...p,inline:false},await profileRunner(['profiles','memory-role',key]).then(JSON.parse,()=>null)):p;
+      const opts={armSchedules:true,...await aRouting(key)};
+      return {...binding,overlay:partition.overlayFor(role,opts),assertComposition:dump=>{
+        partition.assertComposition(dump,role,opts);
+        for(const row of dump.split(/^(?=- id: )/m)){
+          if(/^  disabled: true\s*$/m.test(row)||!/^  name: ['"]?oh-my-bbff-memory(?:\/(?:legacy|dreaming))?['"]?\s*$/m.test(row))continue;
+          if(/^- id: bbff-memory-ui\s*$/m.test(row)&&/^  name: ['"]?oh-my-bbff-memory['"]?\s*$/m.test(row)&&/^    clientOnly: true\s*$/m.test(row))continue;
+          throw failure('MEMORY_ROLE_INCOMPATIBLE');
+        }
+        if(opts.foreignSessionRouting&&!assertForeignRouting(dump,opts.foreignSessionRouting,opts.hubNavigation))throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+      }};
+    }
     if(!binding||key===snapshot().escapeProfile)return binding;
     // Policy comes from the verified partition receipt, not the profile name
     // or the request. The original work profile preserves its inline plugins.
@@ -233,14 +292,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const targetRoot=bindingFor(key)?.storageRoot??bootstrapRoot(key);
     for(const [other,ops] of opsByName){
       if(other===key)continue;
-      const binding=bindingFor(other), peerRoot=binding?.storageRoot??bootstrapRoot(other);
+      if(!sameIdentity(row(other)?.process,id))continue;
+      const binding=copy(other)?await copyBinding(other).catch(()=>null):bindingFor(other);
+      if(copy(other)&&!binding)continue;
+      const peerRoot=binding?.storageRoot??bootstrapRoot(other);
       const distinct=targetRoot&&peerRoot&&resolve(targetRoot).toLowerCase()!==resolve(peerRoot).toLowerCase();
       if((distinct||authorizeTopology)&&await ops.attestPeer?.(row(other),id,binding,{requireListener:false}))return true;
     }
     return false;
   }
   async function bindInstanceGate(key,base,verify){
-    if(closed||snapshot().profiles[key]?.awaitingIsolation)return;
+    if(closed||needsBinding(key))return;
     if(options.door){
       if(row(key).publicPort===null){const assigned=await selectPublicPort('auto',[port,options.door.controlPort,...ports(key)]);await store.update(r=>{r.publicPort=assigned;},key);}
       return;
@@ -376,16 +438,16 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const r=row(key), v=supervisors.get(key)?.view();if(!r||!v)return null;
     const isEscape=key===snapshot().escapeProfile, p=publishView(key), gate=hasGate(key), busy=pending.has(key)||!!v.operation;
     const isReady=gate&&!!exactReady(key)&&v.status==='READY'&&!v.verificationPending&&!busy, open=isReady&&(local||p.state==='on');
-    const escrowHeld=profileEscrow?.holds(key), moveHeld=workspaceMoves?.held(key), needsIsolation=snapshot().profiles[key]?.awaitingIsolation===true||escrowHeld||moveHeld;
-    const catalogHeld=recoveryCatalogHold&&!isEscape;
-    const status=catalogHeld?'BLOCKED':needsIsolation?'STOPPED':!gate&&v.status==='STOPPED'?'CONFLICT':v.status;
+    const escrowHeld=profileEscrow?.holds(key), moveHeld=workspaceMoves?.held(key), isolation=needsBinding(key), needsIsolation=isolation||escrowHeld||moveHeld;
+    const catalogHeld=recoveryCatalogHold&&!isEscape, portConflict=!gate&&gateConflict(key);
+    const status=catalogHeld?'BLOCKED':needsIsolation?'STOPPED':portConflict&&v.status==='STOPPED'?'CONFLICT':v.status;
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
     const {backendPort,competingPids,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':needsIsolation?'This work profile needs a verified storage-isolation binding before it can start.':!gate?'Assigned public port is unavailable':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
-      role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,
+    return {...safe,label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:portConflict?'Assigned public port is unavailable':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+      role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,...(copy(key)?{dreamingOwner:PROFILE}:{}),...(isolation?{isolationRequired:true}:{}),
       ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&!catalogHeld&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&!catalogHeld&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
   }
@@ -421,9 +483,10 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(found.uninspectablePids?.length)return {pid:found.uninspectablePids[0],profile:null,started:null};
       for(const candidate of found.processes){
         if(candidate.ownerId&&candidate.ownerId!==found.ownerId||await options.peer?.(candidate))continue;
-        let peer=false;
-        for(const [name,ops] of opsByName)if(name!==key&&await ops.attestPeer?.(row(name),candidate)){peer=true;break;}
-        if(!peer)return writerHint(candidate);
+        let verified=false;
+        if(copy(key))verified=await peer(key,candidate);
+        else for(const [name,ops] of opsByName)if(name!==key&&await ops.attestPeer?.(row(name),candidate)){verified=true;break;}
+        if(!verified)return writerHint(candidate);
       }
       return null;
     }catch{return {pid:null,profile:null,started:null};}
@@ -496,12 +559,13 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
     for(const key of Object.keys(s.instances)){
       if(key===s.escapeProfile||workspaceMoves?.held(key))continue;
-      const p=partitionRow(key);
+      const root=partitionRow(key)?.storageRoot??(copy(key)||keptWebLayout(s)&&keptWeb(key)?bootstrapRoot(key):null);
       let native;
       try{
         if(options.workspaceReader)native=await options.workspaceReader(key);
-        else if(p){
-          const file=join(p.storageRoot,'workspace.json'), st=await lstat(file);
+        else if(root){
+          const file=join(root,'workspace.json');await vetPartitionPath(paths.home,file,{file:true});
+          const st=await lstat(file);
           if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>16*1024*1024)throw failure('WORKSPACES_UNAVAILABLE',503);
           native=JSON.parse(await readFile(file,'utf8'));
         }else continue;
@@ -516,14 +580,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         items.push({workspaceId:id,name:typeof r.title==='string'?r.title:typeof r.name==='string'?r.name:r.path,path:r.path,profile:key,source:explicit?.profile===key?'explicit':'default'});
       }
     }
-    return {revision:createHash('sha256').update(JSON.stringify([s.defaultWorkProfile,items])).digest('hex'),defaultProfile:s.defaultWorkProfile,items};
+    const defaultProfile=keptWebLayout(s)?PROFILE:s.defaultWorkProfile;
+    return {revision:createHash('sha256').update(JSON.stringify([defaultProfile,items])).digest('hex'),defaultProfile,items};
   }
+  const aWorkKeys=()=>Object.keys(snapshot().instances).filter(key=>copy(key)||keptWeb(key));
+  const aFolderRoutingQuiet=target=>aWorkKeys().filter(key=>key!==target).every(stopped);
   const supportedMoveRoot=key=>topology().kept||!!proof?.profiles.some(p=>p.name===key&&p.role==='interactive');
-  const canRegisterFolder=key=>!recoveryCatalogHold&&topology().phase==='partitioned'&&!!proof&&key!==snapshot().escapeProfile&&!!row(key)&&!snapshot().profiles[key]?.awaitingIsolation&&!snapshot().profiles[key]?.unverified;
+  const canRegisterFolder=key=>!recoveryCatalogHold&&(copy(key)||topology().phase==='partitioned'&&!!proof&&key!==snapshot().escapeProfile&&!!row(key)&&!needsBinding(key)&&!snapshot().profiles[key]?.unverified);
   try{workspaceMoves=await openWorkspaceMoves({paths,store,catalog:workspaces,
     // Only the safe roots already sealed in the active partition can move
     // native workspace storage. This action never creates a storage binding.
-    binding:partitionRow,verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,
+    binding:key=>copyProfile(key)??partitionRow(key),verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,
     busy:key=>pending.has(key)||!!supervisors.get(key)?.isActionPending(),
     async readSessionCwds(_path,source,target){
       const a=readStorages(source), b=readStorages(target), sessionCwds=Object.create(null), missing=new Set();
@@ -607,15 +674,18 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(path.endsWith('/preview')){
           if(!keys(input,'profile','path','expectedRevision')||!isInstanceProfile(input.profile))throw failure('BAD_REQUEST',400);
           if(!canRegisterFolder(input.profile))throw failure('PARTITION_UNVERIFIED');
-          if(!supportedMoveRoot(input.profile))throw failure('WORKSPACE_KEEP_REQUIRED');
+          if(!copy(input.profile)&&!supportedMoveRoot(input.profile))throw failure('WORKSPACE_KEEP_REQUIRED');
+          if(copy(input.profile)&&!aFolderRoutingQuiet(input.profile))throw failure('PROFILE_ROUTING_STOP_REQUIRED');
           await authorized(input.profile);
           return [200,await workspaceMoves.previewAdd(input,viewer.session)];
         }
         if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
         const job=workspaceMoves.prepareAdd(input,viewer.session);
         if(!canRegisterFolder(job.to))throw failure('PARTITION_UNVERIFIED');
-        if(!supportedMoveRoot(job.to))throw failure('WORKSPACE_KEEP_REQUIRED');
-        return queue('workspace-add',job.to,viewer,job.run,{also:['workspace-move-catalog']});
+        if(!copy(job.to)&&!supportedMoveRoot(job.to))throw failure('WORKSPACE_KEEP_REQUIRED');
+        const peers=copy(job.to)?aWorkKeys().filter(key=>key!==job.to):[];
+        if(copy(job.to)&&!aFolderRoutingQuiet(job.to))throw failure('PROFILE_ROUTING_STOP_REQUIRED');
+        return queue('workspace-add',job.to,viewer,job.run,{also:['workspace-move-catalog',...peers]});
       }
       if(method==='POST'&&['/api/v1/workspaces/move','/api/v1/workspaces/move/preview'].includes(path)){
         if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
@@ -760,10 +830,12 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(!pluginRestart&&(!keys(input,'action')||!['start','stop','restart'].includes(input.action)))throw failure('INVALID_ACTION',400);
       const requested=input.action, before=ctl.view();
       if(pluginRestart&&!viewer.local)throw failure('LOCAL_ONLY',403);
+      if(requested!=='stop'&&needsBinding(key))throw failure('PROFILE_ISOLATION_REQUIRED');
       if(requested==='stop'&&stopped(key))return [200,{status:'STOPPED'}];
       if(requested==='start'&&await exactReady(key))return [200,{status:'READY'}];
       return queue(requested,key,viewer,async()=>{
-        if(requested!=='stop'&&!hasGate(key))await rejectStart(ctl,'PORT_CONFLICT','preflight');
+        if(requested!=='stop'&&needsBinding(key))throw failure('PROFILE_ISOLATION_REQUIRED');
+        if(requested!=='stop'&&!await waitGate(key))await rejectStart(ctl,gateConflict(key)?'PORT_CONFLICT':'DOOR_ROUTE_PENDING','preflight');
         if(requested==='restart')try{await launchBinding(key);await assertConcurrency(key);}catch(e){await rejectStart(ctl,e.code,'preflight');}
         let restart;
         if(pluginRestart){
@@ -855,7 +927,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:{...viewerCaps(viewer.local),addWorkspace:!!viewer.browserOwner&&!viewer.managementGrant&&viewer.local&&topology().phase==='partitioned'&&!!proof&&!recoveryCatalogHold}},...(viewer.browserOwner&&recoveryRows().length?{offlineRecovery:recoveryRows()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
+    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:{...viewerCaps(viewer.local),...(keptWebLayout(snapshot())?{moveWorkspaces:false}:{}),addWorkspace:!!viewer.browserOwner&&!viewer.managementGrant&&viewer.local&&(keptWebLayout(snapshot())||topology().phase==='partitioned'&&!!proof)&&!recoveryCatalogHold}},...(viewer.browserOwner&&recoveryRows().length?{offlineRecovery:recoveryRows()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,localCredential){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};

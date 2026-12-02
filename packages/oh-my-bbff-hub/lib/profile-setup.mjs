@@ -3,6 +3,7 @@ import {lstat,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {isInstanceProfile,isV2} from './state.mjs';
+import {keptWebLayout} from './bootstrap-topology.mjs';
 
 const base='/api/v1/profile-setup', bbffUnavailable='Available after the next Oh-My-BBFF release';
 const bUnavailable='Copy and reset is unavailable until backup and restore have been verified.';
@@ -59,7 +60,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
   }
   async function get(){
     const f=await facts(), ready=f.state==='ready'&&!pending, available=f.choices.some(c=>c.canPreview), receipt=f.record.undo;
-    return {revision:f.revision,state:f.state,multiProfile:f.s.topology?.phase==='partitioned',existingWeb:f.existingWeb,templateProfile:f.templateProfile,escapeProfile:f.escapeProfile,recommendedChoice:f.recommendedChoice,choices:f.choices,
+    return {revision:f.revision,state:f.state,multiProfile:f.s.topology?.phase==='partitioned',keptWebCopies:keptWebLayout(f.s),existingWeb:f.existingWeb,templateProfile:f.templateProfile,escapeProfile:f.escapeProfile,recommendedChoice:f.recommendedChoice,choices:f.choices,
       profiles:f.profiles.map(({seal,...p})=>p),cleanSources:{dsh:true,'dsh-bbff':!!bbffVersion,bbffVersion},
       can:{preview:available,create:ready,setTemplate:ready},undo:receipt?{receiptId:receipt.receiptId,backupVerified:true,canPreview:ready}:null,
       lastOperation:pending??newest??f.record.lastOperation};

@@ -6,6 +6,7 @@ import {vetPartitionPath} from './migrate-storages.mjs';
 import {WORKSPACE_FILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
 import {isInstanceProfile} from './state.mjs';
 import {planWorkspaceMove} from './workspace-move.mjs';
+import {workspaceAuthority} from './bootstrap-topology.mjs';
 import {containsPath,pathKey} from './workspace-routing.js';
 
 const names=[WORKSPACE_FILE,SCHEDULE_FILE];
@@ -106,7 +107,8 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
   }
   const addHash=b=>b===null?null:digest(b);
   function guard(s,p){
-    if(s.topology?.phase!=='partitioned'||s.homeId!==p.homeId||s.topology.activationId!==p.activationId||ruleShape(s.workspaceRules)!==p.rulesBefore)throw fail('STALE_PLAN','Workspace ownership changed. Review the move again.');
+    const id=isAdd(p)?workspaceAuthority(s):s.topology?.phase==='partitioned'?s.topology.activationId:null;
+    if(!id||s.homeId!==p.homeId||id!==p.activationId||ruleShape(s.workspaceRules)!==p.rulesBefore)throw fail('STALE_PLAN','Workspace ownership changed. Review the move again.');
   }
   async function planFor(p,s){
     const {roots,inputs:[source,target]}=await readPair(p.from,p.to,s), cwd=await readSessionCwds?.(p.path,source,target)??{};
@@ -118,7 +120,8 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     if(r?.phase!=='prepared')return failed('This move is not held.');
     const s=store.snapshot(), keys=affected(r), stamp=ruleShape(s.workspaceRules);
     try{
-      if(s.topology?.phase!=='partitioned'||s.topology.activationId!==r.activationId||keys.some(k=>!ended(s.instances[k])))return failed('Both affected profiles must be verified stopped.');
+      const authority=isAdd(r)?workspaceAuthority(s):s.topology?.phase==='partitioned'?s.topology.activationId:null;
+      if(!authority||authority!==r.activationId||keys.some(k=>!ended(s.instances[k])))return failed('The affected profiles must be verified stopped under the original storage authority.');
       for(const k of keys)if(!await verifyOffline(k))return failed('A possible writer has not been ruled out.');
       if(isAdd(r)){
         const root=join(paths.home,'profiles',r.to,'storages'), b=await addPreimage(root), fp=addHash(b);
@@ -135,7 +138,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
       if(typeof ws!=='string'||!Array.isArray(ids)||!Object.hasOwn(docs[target].ws,ws)||Object.hasOwn(docs[1-target].ws,ws)||pathKey(docs[target].ws[ws].path)!==pathKey(r.path)||
         docs.flatMap(d=>Object.values(d.ws)).filter(w=>pathKey(w.path)===pathKey(r.path)).length!==1||
         ids.some(id=>!Object.hasOwn(docs[target].ts,id)||Object.hasOwn(docs[1-target].ts,id)))return failed('The saved workspace or tasks do not have exactly one verified owner.');
-      const now=store.snapshot();if(now.topology.activationId!==r.activationId||ruleShape(now.workspaceRules)!==stamp||keys.some(k=>!ended(now.instances[k])))return failed('The registered state changed during this check.');
+      const now=store.snapshot();if(workspaceAuthority(now)!==r.activationId||ruleShape(now.workspaceRules)!==stamp||keys.some(k=>!ended(now.instances[k])))return failed('The registered state changed during this check.');
       return {id,kind:'workspace-move',from:r.from,to:r.to,canResolve:true,outcome,manualUrl:'/api/v1/cutover/manual'};
     }catch{return failed('Could not verify both physical storage roots and their receipt.');}
   }
@@ -149,11 +152,12 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     held,check,resolve:resolveRepair,
     repairs:()=>[...receipts.values()].filter(r=>r.phase==='prepared').map(r=>({id:r.id,from:r.from,to:r.to})),
     committedRules(s){
-      const newest=[...receipts.values()].filter(r=>applied(r)&&r.homeId===s.homeId&&r.activationId===s.topology?.activationId).sort((a,b)=>b.finishedRevision-a.finishedRevision)[0];
+      const authority=workspaceAuthority(s);
+      const newest=[...receipts.values()].filter(r=>applied(r)&&r.homeId===s.homeId&&r.activationId===authority).sort((a,b)=>b.finishedRevision-a.finishedRevision)[0];
       const stamp=ruleShape(s.workspaceRules);
       // A crash after config commit but before the terminal receipt must
       // not block unaffected profiles. The two writer holds still apply.
-      if([...receipts.values()].some(r=>r.phase==='prepared'&&r.activationId===s.topology?.activationId&&r.rulesAfter===stamp))return s.workspaceRules;
+      if([...receipts.values()].some(r=>r.phase==='prepared'&&r.activationId===authority&&r.rulesAfter===stamp))return s.workspaceRules;
       if(!newest)return null;
       if(newest.rulesAfter!==stamp)throw fail('WORKSPACE_MOVE_ROUTING_UNVERIFIED','The current workspace routing does not match the last committed move.');
       return s.workspaceRules;
@@ -163,14 +167,15 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
       const observed=await catalog(), s=store.snapshot(), requiresStop=!ended(s.instances[profile]);
       if(observed.revision!==expectedRevision)throw fail('STALE_REVISION','Workspace ownership changed; review the folder again.');
       try{
-        if(s.topology?.phase!=='partitioned'||[...receipts.values()].some(r=>r.phase==='prepared'))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','A verified setup without pending workspace recovery is required.');
+        const activationId=workspaceAuthority(s);
+        if(!activationId||[...receipts.values()].some(r=>r.phase==='prepared'))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','A verified setup without pending workspace recovery is required.');
         if(busy(profile))throw fail('ACTION_PENDING','Wait for the profile’s current action to finish.');
         const folder=await newFolder(path), routeConflict=s.workspaceRules.some(r=>pathKey(r.path)===folder.key||r.profile!==profile&&(containsPath(pathKey(r.path),folder.key)||containsPath(folder.key,pathKey(r.path))));
         const owner=observed.items.find(r=>pathKey(r.path)===folder.key||r.profile!==profile&&(containsPath(pathKey(r.path),folder.key)||containsPath(folder.key,pathKey(r.path))));
         if(owner||routeConflict)throw fail('WORKSPACE_ALREADY_ASSIGNED',owner?`This folder overlaps a workspace in ${owner.profile}; use Move for its existing workspace.`:'This folder overlaps an existing workspace assignment; use Move for an existing workspace.');
         const storage=verifiedRoot(profile,s), before=await addPreimage(storage), workspaceId=randomUUID(), at=new Date(now()).toISOString();
         const after=addBytes(before,folder.path,workspaceId,at), rules=[...s.workspaceRules,{path:folder.path,profile}].sort((a,b)=>pathKey(b.path).length-pathKey(a.path).length||pathKey(a.path).localeCompare(pathKey(b.path)));
-        const p={kind:'add',from:null,to:profile,actor,folder,storage,workspaceId,at,homeId:s.homeId,activationId:s.topology.activationId,rulesBefore:ruleShape(s.workspaceRules),rulesAfter:ruleShape(rules),workspaceRules:rules,before:addHash(before),after:addHash(after),priorRuntime:runtime(s,[profile]),expectedRevision,until:now()+120_000};
+        const p={kind:'add',from:null,to:profile,actor,folder,storage,workspaceId,at,homeId:s.homeId,activationId,rulesBefore:ruleShape(s.workspaceRules),rulesAfter:ruleShape(rules),workspaceRules:rules,before:addHash(before),after:addHash(after),priorRuntime:runtime(s,[profile]),expectedRevision,until:now()+120_000};
         for(const [id,other] of plans)if(other.until<=now())plans.delete(id);
         if(plans.size>=64)throw fail('ACTION_PENDING','Wait for an earlier workspace review to expire.');
         const planId=randomUUID();plans.set(planId,p);

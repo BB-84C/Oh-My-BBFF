@@ -8,6 +8,9 @@ import {verifyMemoryRole} from './partition-launch.mjs';
 
 const err=(code,message=code)=>Object.assign(Error(message),{code,status:409});
 const seal=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
+export const keptWebLayout=s=>isV2(s)&&s.topology.phase==='fresh'&&s.profile==='web'&&s.profiles.web?.bootstrapKeptWeb===true&&s.escapeProfile!=='web'&&s.profiles[s.escapeProfile]?.bootstrapRecovery===true;
+export const keptWebCopy=(s,key)=>keptWebLayout(s)&&key!=='web'&&key!==s.escapeProfile&&Object.hasOwn(s.instances,key)&&s.profiles[key]?.createdByHub===true&&s.profiles[key].bootstrapSource?.kind==='profile'&&s.profiles[key].unverified!==true;
+export const workspaceAuthority=s=>s.topology?.phase==='partitioned'?s.topology.activationId:keptWebLayout(s)?seal(['kept-web-workspaces',s.homeId,s.escapeProfile]):null;
 function staticState(s){
   const {revision,...value}=s;
   if(value.profiles)value.profiles=Object.fromEntries(Object.entries(value.profiles).map(([name,meta])=>{

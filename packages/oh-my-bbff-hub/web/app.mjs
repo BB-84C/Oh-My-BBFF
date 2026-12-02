@@ -114,12 +114,12 @@ function paintUnit(row){
   const tag=row.role==='escape'?'Escape hatch':v2&&row.profile===defaultProfile?'Default':'';
   ref.tag.hidden=!tag;put(ref.tag,tag);
   put(ref.status,status);
-  put(ref.line,lineFor(row));
+  put(ref.line,row.dreamingOwner?`${lineFor(row)} · Dreaming stays with ${profileDisplay(row.dreamingOwner)}`:lineFor(row));
   // The plain escape instance reads the same session list as the working profiles, so it is called out while it runs.
   ref.caution.hidden=!(v2&&row.sessionRisk&&RUNNING.includes(status));
   const issue=status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError;
   ref.error.hidden=!issue;
-  put(ref.errorLabel,status==='BLOCKED'?'Why this instance can’t start':status==='READY'?'Earlier error':'Last error');
+  put(ref.errorLabel,status==='BLOCKED'||row.isolationRequired?'Why this instance can’t start':status==='READY'?'Earlier error':'Status details');
   ref.error.classList.toggle('unit-caution',status==='BLOCKED');
   put(ref.errorText,issue??'');
   ref.open.hidden=!can('open');
@@ -1894,7 +1894,7 @@ async function readProfileSetup(force=false){
       if(receipt.kind==='create'&&!bootstrap.error){
         $('profileName').value='';
         const drift=data.lastOperation.warning?.code==='SOURCE_COMPOSITION_DRIFT'?` ${data.lastOperation.warning.message}`:'';
-        const hold=data.multiProfile===false&&receipt.source?.kind==='profile'?' The copy stays stopped until you switch to multi-profile.':'';
+        const hold=data.multiProfile===false&&!(data.keptWebCopies&&receipt.source?.kind==='profile')?' This profile stays stopped until it has isolated storage.':'';
         bootText($('profileFlash'),`${receipt.name} was created.${hold}${drift}`);
         if(receipt.workspaceIntent)void openCreatedWorkspace(receipt.name,receipt.workspaceIntent);
       }
@@ -1980,7 +1980,7 @@ function paintSourceCreate(){
     else if(marks.some(row=>row.name===mark))template.value=mark;
     bootstrap.catalogKey=key;
   }
-  put($('profileNewLine'),data.multiProfile===false&&source.value.startsWith('profile:')?'Copies stay stopped until you switch to multi-profile.':'Choose a starting setup and, optionally, a workspace.');
+  put($('profileNewLine'),data.multiProfile===false&&!(data.keptWebCopies&&source.value.startsWith('profile:'))?'This profile stays stopped until it has isolated storage.':'Choose a starting setup and, optionally, a workspace.');
   const chosen=sourceState(data,source.value), late=bootstrap.sourceError?.key===source.value?bootstrap.sourceError.error:null;
   const issues=[...new Set([...chosen.ids,...sourceIds(late)])];
   const showIssue=!!source.value&&(!chosen.allowed||issues.length);

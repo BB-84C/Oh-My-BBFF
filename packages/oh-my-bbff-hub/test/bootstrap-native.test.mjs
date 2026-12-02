@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {randomInt} from 'node:crypto';
+import {randomInt,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {createServer} from 'node:net';
 import {access,cp,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
@@ -60,10 +60,10 @@ async function fixture(t,{registry}={}){
     if(reload){await wait('durable setup followed by reload',()=>reloaded);await restart();}
     return wait('final operation receipt',async()=>{const s=await get();const op=s.lastOperation;return op?.id===receipt.value.operationId&&op.state!=='pending'?op:null;});
   }
-  return {home,paths,run,cli,hubPort,escapePort,get,req,start,result,wait,actors};
+  return {home,paths,env,run,cli,hubPort,escapePort,get,req,start,result,wait,actors};
 }
 
-async function stageWeb(f){
+async function stageWeb(f,pins=[]){
   await f.cli(['--profile','web','--dump-config']);
   const pkg=join(f.home,'fixture-package'), arc=join(f.home,'archives');for(const d of [pkg,arc])await mkdir(d);
   const manifest={name:'fixture-bootstrap-plugin',version:'1.2.3',type:'module',engines:{dsh:'>=0.2.2-rc.2'},dsh:{bundle:{patch:'./cordis.patch.yml'}},files:['index.js','cordis.patch.yml']};
@@ -73,6 +73,7 @@ async function stageWeb(f){
   const env={...process.env,TMP:f.home,TEMP:f.home,TMPDIR:f.home,npm_config_cache:join(f.home,'npm-cache')};
   await exec(process.execPath,[npm,'pack','--ignore-scripts','--offline','--pack-destination',arc],{cwd:pkg,env,windowsHide:true,timeout:15000});
   await f.cli(['plugin','--profile','web','add','file:'+join(arc,'fixture-bootstrap-plugin-1.2.3.tgz').replaceAll('\\','/')]);
+  for(const pin of pins)await f.cli(['plugin','--profile','web','add',pin]);
   const dir=join(f.home,'profiles','web'), patch=Buffer.from('# retained source patch bytes\r\n- id: client-hmr\r\n  disabled: true\r\n');
   await writeFile(join(dir,'cordis.patch.yml'),patch);await mkdir(join(dir,'storages'));await writeFile(join(dir,'storages','owner-fixture.txt'),'do not copy');
   return {dir,patch,manifest:await readFile(join(dir,'package.json'))};
@@ -161,16 +162,23 @@ test('native already-partitioned state is not re-bootstrapped; clean Create rema
   const made=await f.result(await f.req('/api/v1/profiles',{profile:'clean-work',source:{kind:'clean-dsh'},expectedRevision:s.revision}));assert.equal(made.state,'succeeded',JSON.stringify(made));
   const state=await read(f.paths.state);assert.equal(state.topology.phase,'partitioned');assert.equal(state.escapeProfile,'web');assert.equal(state.defaultWorkProfile,'base');assert.equal(state.instances['clean-work'].launch,null);
   assert.deepEqual((await read(join(f.home,'profiles','clean-work','package.json'))).dependencies??{},{});
+  const refused=await f.req('/api/v1/instances/clean-work/actions',{action:'start'});
+  assert.equal(refused.status,409);assert.equal(refused.value.code,'PROFILE_ISOLATION_REQUIRED');
+  assert.match(refused.value.message,/isolated storage/);
+  const row=(await f.req('/api/v1/instances')).value.instances.find(p=>p.profile==='clean-work');
+  assert.equal(row.isolationRequired,true);assert.equal(row.can.start,false);assert.equal(row.publicPort,null);
 });
 
 
-test('real dsh bbff-hub setup keeps customized Web stopped and offers Keep Web without hub.config.json',settings,async t=>{
-  const f=await fixture(t), web=await stageWeb(f), home=f.home, commandDir=join(home,'profiles','bbff-hub');
+test('real dsh setup: Keep Web, create its isolated copy, add a folder, Start and Open', {...settings,timeout:240_000},async t=>{
+  const registry=process.env.DSH_HUB_BOOTSTRAP_TEST_REGISTRY;
+  assert.match(registry??'',/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/);
+  const f=await fixture(t,{registry}), web=await stageWeb(f,['oh-my-bbff-widgets@1.0.16','oh-my-bbff-memory@1.0.14']), home=f.home, commandDir=join(home,'profiles','bbff-hub');
   const installation=join(commandDir,'node_modules','oh-my-bbff-hub');
   const source=fileURLToPath(new URL('../',import.meta.url)), require=createRequire(native), boot=await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')));
   await mkdir(commandDir,{recursive:true});boot.initProfile(commandDir,['@deepseek-ai/dsh-base','oh-my-bbff-hub']);
   await mkdir(installation,{recursive:true});
-  for(const piece of ['package.json','cordis.patch.yml','lib','bin','scripts','web'])await cp(join(source,piece),join(installation,piece),{recursive:true});
+  for(const piece of ['package.json','cordis.patch.yml','lib','bin','scripts','web','admin-dist'])await cp(join(source,piece),join(installation,piece),{recursive:true});
   for(const dependency of ['yaml','koffi',`@koromix/koffi-win32-${process.arch}`]){
     const dst=join(installation,'node_modules',dependency);await mkdir(dirname(dst),{recursive:true});
     await cp(await realpath(join(source,'node_modules',dependency)),dst,{recursive:true});
@@ -186,8 +194,10 @@ if(here.endsWith('/lib/windows.mjs')){const line='async inventory(reason){return
 return {...result,source:text};}});`;
   await writeFile(hook,code);
   const vbs=join(installation,'scripts','run-hidden.vbs'), wrapper=await readFile(vbs,'utf8'), marker='env("DSH_HOME") = WScript.Arguments(0)';assert.ok(wrapper.includes(marker));
-  await writeFile(vbs,wrapper.replace(marker,marker+'\nenv("NODE_OPTIONS") = "--require=" & q & "'+hook.replaceAll('\\','/')+'" & q'));
   const env={NODE_OPTIONS:`--require="${hook.replaceAll('\\','/')}"`};
+  const isolated={...f.env,...env}, vars=['NODE_OPTIONS','DSH_HOME','HOME','APPDATA','LOCALAPPDATA','USERPROFILE','TEMP','TMP','TMPDIR','npm_config_cache','npm_config_store_dir','npm_config_registry','DSH_TELEMETRY_DISABLED'];
+  const assignments=vars.map(k=>`env("${k}") = "${isolated[k].replaceAll('"','""')}"`);
+  await writeFile(vbs,wrapper.replace(marker,[marker,...assignments].join('\r\n')));
   await assert.rejects(access(join(home,'hub.config.json')),{code:'ENOENT'});
   try{
     const {stdout}=await f.cli(['bbff-hub','setup'],env);
@@ -201,6 +211,86 @@ return {...result,source:text};}});`;
     assert.deepEqual(await readFile(join(web.dir,'package.json')),web.manifest);assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
     assert.equal(await readFile(join(web.dir,'storages','owner-fixture.txt'),'utf8'),'do not copy');
     await assert.rejects(access(join(home,'hub.config.json')),{code:'ENOENT'});
+
+    async function request(path,payload){
+      const r=await fetch(origin+path,{method:payload===undefined?'GET':'POST',headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json'},body:payload===undefined?null:JSON.stringify(payload),signal:AbortSignal.timeout(6000)});
+      return {status:r.status,v:await r.json()};
+    }
+    const call=async(path,payload,status=200)=>{const r=await request('/api/v1/'+path,payload);assert.equal(r.status,status,JSON.stringify(r));return r.v;};
+    const preview=await call('profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:plan.revision});
+    const accepted=await call('profile-setup/apply',{planId:preview.planId,confirm:true},202);
+    const done=await f.wait('reloaded Path A',async()=>{
+      const r=await request('/api/v1/profile-setup').catch(()=>null);
+      return r?.v?.lastOperation?.id===accepted.operationId&&r.v.lastOperation.state!=='pending'&&r.v;
+    },85000);
+    assert.equal(done.lastOperation.state,'succeeded',JSON.stringify(done.lastOperation));
+    assert.equal(done.templateProfile,'web');
+    await f.wait('Door acknowledging stock recovery without a false conflict',async()=>{
+      const r=await request('/api/v1/instances').catch(()=>null), slot=r?.v?.instances?.find(x=>x.profile===done.escapeProfile);
+      if(slot)assert.notEqual(slot.status,'CONFLICT',JSON.stringify(slot));return slot?.can.start;
+    },15000);
+    const created=await call('profiles',{profile:'work-copy',source:{kind:'profile',profile:'web'},expectedRevision:done.revision},202);
+    const creation=await f.wait('copy created',async()=>{const p=await call('profile-setup');return p.lastOperation?.id===created.operationId&&p.lastOperation.state!=='pending'&&p.lastOperation;},50000);
+    assert.equal(creation.state,'succeeded',JSON.stringify(creation));
+    const folder=join(home,'new-work');await mkdir(folder);
+    const spaces=await call('workspaces');
+    const add=await call('workspaces/add/preview',{profile:'work-copy',path:folder,expectedRevision:spaces.revision});
+    assert.equal(add.canApply,true,JSON.stringify(add));
+    const assignment=await call('workspaces/add',{planId:add.planId,confirm:true},202);
+    const waitOp=id=>f.wait('operation committed '+id,async()=>{const r=await call('operations/'+id);return r.state!=='pending'&&r;},65000);
+    assert.equal((await waitOp(assignment.operationId)).state,'succeeded');
+    const assigned=(await call('workspaces')).items.find(w=>w.profile==='work-copy');assert.equal(assigned?.path,folder);
+    const start=async k=>{const x=await call(`instances/${k}/actions`,{action:'start'},202), result=await waitOp(x.operationId);assert.equal(result.state,'succeeded',JSON.stringify(result));};
+    await start('work-copy');await start('web');await start(done.escapeProfile);
+    const instances=(await call('instances')).instances, work=instances.find(x=>x.profile==='work-copy');
+    assert.equal(work.status,'READY');assert.equal(work.can.open,true);assert.equal(work.dreamingOwner,'web');assert.ok(work.publicPort!==f.escapePort);
+    const state=await read(f.paths.state), isolatedRoot=join(home,'profiles','work-copy','storages');
+    assert.equal(state.instances['work-copy'].launch.storageRoot,isolatedRoot);assert.equal(state.instances.web.publicPort,f.escapePort);
+    const open=async(instance)=>{
+      const {url}=await call(`instances/${instance.profile}/open`,{},201);
+      let current=origin+url, headers={Cookie:cookie,Accept:'text/html'}, gate;
+      const jar=new Map();
+    for(let step=0;step<6;step++){
+      gate=await fetch(current,{headers,redirect:'manual',signal:AbortSignal.timeout(8000)});
+      for(const pair of gate.headers.getSetCookie().map(v=>v.split(';',1)[0]))jar.set(pair.slice(0,pair.indexOf('=')),pair);
+      if(gate.status===200)break;
+      assert.equal(gate.status,303);assert.ok(gate.headers.get('location'));
+      current=new URL(gate.headers.get('location'),current).href;
+      const next=new URL(current);assert.equal(next.hostname,'127.0.0.1');assert.equal(Number(next.port),instance.publicPort);
+      headers={...headers,Cookie:[cookie,...jar.values()].join('; ')};await gate.body?.cancel();
+    }
+      assert.equal(gate?.status,200);assert.match(await gate.text(),/DeepSeek Harness/);
+      return {origin:new URL(current).origin,cookie:headers.Cookie};
+    };
+    async function nativeRpc(browser,method,args){
+      const r=await fetch(browser.origin+'/api/'+method,{method:'POST',headers:{Origin:browser.origin,Cookie:browser.cookie,'Content-Type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method,payload:{args}}),signal:AbortSignal.timeout(8000)});
+      const result=(await r.json()).result;assert.equal(result?.ok,true,JSON.stringify(result?.error));return result.value;
+    }
+    const workBrowser=await open(work), webBrowser=await open(instances.find(r=>r.profile==='web'));
+    const {sessionId:sid}=await nativeRpc(workBrowser,'session/create',{request:{workspaceId:assigned.workspaceId}});
+    const {sessionId:webId}=await nativeRpc(webBrowser,'session/create',{request:{cwd:home}});
+    assert.ok((await read(join(isolatedRoot,'workspace.json'))).tables.workspaces[assigned.workspaceId].sessionIds.includes(sid));
+    const legacy=join(home,'storages'), legacyDoc=await read(join(legacy,'workspace.json'));
+    assert.ok(!Object.values(legacyDoc.tables.workspaces).some(w=>w.sessionIds.includes(sid)));
+    async function routing(browser){
+      const r=await fetch(browser.origin+'/oh-my-bbff-widgets/v6/api',{method:'POST',headers:{Origin:browser.origin,Cookie:browser.cookie,'Content-Type':'application/json'},body:JSON.stringify({action:'foreign-sessions'}),signal:AbortSignal.timeout(8000)});
+      assert.equal(r.status,200);return r.json();
+    }
+    const [workView,webView]=await Promise.all([
+      f.wait('copy archives kept-Web session',async()=>{const a=await routing(workBrowser);return a.ready&&a.owners[webId]==='web'&&a;},35000),
+      f.wait('kept Web archives the copy session',async()=>{const a=await routing(webBrowser);return a.ready&&a.owners[sid]==='work-copy'&&a;},35000)
+    ]);
+    async function visible(browser,view){
+      const {items}=await nativeRpc(browser,'session/list',{_request:{}});
+      return items.filter(x=>!Object.hasOwn(view.owners,x.sessionId)).map(x=>x.sessionId);
+    }
+    const [workVisible,webVisible]=await Promise.all([visible(workBrowser,workView),visible(webBrowser,webView)]);
+    assert.ok(workVisible.includes(sid)&&!workVisible.includes(webId));
+    assert.ok(webVisible.includes(webId)&&!webVisible.includes(sid));
+    const resident=await f.wait('one Resident on kept Web',async()=>{const native=await read(join(legacy,'schedule.json')).catch(()=>null);return native&&Object.keys(native.tables.tasks).length&&native;},15000);
+    assert.equal(Object.keys(resident.tables.tasks).length,1);
+    const second=await read(join(isolatedRoot,'schedule.json')).catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+    assert.equal(Object.keys(second?.tables.tasks??{}).length,0,'the interactive copy did not install another Resident');
   }finally{
     await f.cli(['bbff-hub','uninstall'],env);
     await assert.rejects(access(join(commandDir,'hub-registration.json')),{code:'ENOENT'});
