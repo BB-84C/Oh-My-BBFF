@@ -30,3 +30,10 @@ export async function resolveOpenIntent(value,{policy,catalog,readSessionPath}){
     return policy.workProfiles.includes(profile)?{profile,intent}:null;
   }catch{return null;}
 }
+
+/** Widgets 1.0.15 accepts no return URL, HTTPS, or loopback HTTP. An
+ * explicitly approved plaintext LAN origin still supports typed Open. */
+export function navigationForHub(route,controlPort){
+  if(!route)return {returnUrl:`http://127.0.0.1:${controlPort}/`};
+  return route.scheme==='https'?{returnUrl:route.origin+'/'}:{};
+}

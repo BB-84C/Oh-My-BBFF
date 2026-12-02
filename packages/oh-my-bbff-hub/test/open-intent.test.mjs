@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {encodeOpenIntent,HUB_OPEN_FRAGMENT,normalizeOpenIntent,resolveOpenIntent} from '../lib/hub-open-intent.mjs';
-import {readIntent} from '../../oh-my-bbff-widgets/lib/deep-link.js';
+import {encodeOpenIntent,HUB_OPEN_FRAGMENT,normalizeOpenIntent,navigationForHub,resolveOpenIntent} from '../lib/hub-open-intent.mjs';
+import {readIntent,parseHubNavigation} from '../../oh-my-bbff-widgets/lib/deep-link.js';
 const golden=JSON.parse(await readFile(new URL('../../oh-my-bbff-widgets/test/fixtures/hub-open-wire.json',import.meta.url),'utf8'));
 
 test('Hub Open writes the exact canonical workspace/session fragments consumed by Widgets',()=>{
@@ -27,4 +27,13 @@ test('intent resolves exact owner on the server and denies private, unbound, or 
   assert.equal(await resolveOpenIntent({...session,sessionId:'unknown'},options),null);
   assert.equal(await resolveOpenIntent(workspace,{...options,catalog:async()=>({items:[item,item]})}),null);
   assert.equal(await resolveOpenIntent(workspace,{...options,catalog:async()=>({items:[{...item,profile:'base'}]})}),null);
+});
+
+
+test('LAN enables the exact installed Widgets navigation parser without an unsafe return link',()=>{
+  const lan={origin:'http://192.0.2.9:47079',scheme:'http'}, tls={origin:'https://fixture.invalid',scheme:'https'};
+  assert.equal(parseHubNavigation({returnUrl:lan.origin+'/'}),null);
+  assert.deepEqual(parseHubNavigation(navigationForHub(lan,3079)),{});
+  assert.deepEqual(parseHubNavigation(navigationForHub(tls,3079)),{returnUrl:tls.origin+'/'});
+  assert.deepEqual(parseHubNavigation(navigationForHub(null,3079)),{returnUrl:'http://127.0.0.1:3079/'});
 });

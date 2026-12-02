@@ -41,7 +41,7 @@ import {adminPortOverride,provisionAdminEscape} from './admin-provision.mjs';
 import {openProfileEscrow} from './profile-escrow.mjs';
 import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
-import {resolveOpenIntent} from './hub-open-intent.mjs';
+import {navigationForHub,resolveOpenIntent} from './hub-open-intent.mjs';
 import {normalizeDreamingManage,writesDreaming} from './dreaming-manage.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
@@ -190,7 +190,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const rules=workspaceMoves?.committedRules(snapshot());
     const routingProof=rules?{...proof,routingOwnership:{...proof.routingOwnership,workspaceRules:rules}}:proof;
     const foreignSessionRouting=optionalLaunchRouting(p,routingProof,{widgetsAvailable:installed.widgetsRouting===true,onWarning:onError});
-    const hubNavigation=foreignSessionRouting?{returnUrl:hubRoute()?.origin?hubRoute().origin+'/':`http://127.0.0.1:${port}/`}:undefined;
+    const hubNavigation=foreignSessionRouting?navigationForHub(hubRoute(),port):undefined;
     const overlayOptions={armSchedules:true,foreignSessionRouting,hubNavigation};
     return {...binding,overlay:partition.overlayFor(p,overlayOptions),assertComposition:stdout=>{
       try{partition.assertComposition(stdout,p,overlayOptions);}
@@ -721,7 +721,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     }catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
   }
   const refresh=async()=>{
-    await options.door?.sync(snapshot());
+    if(!pending.has('connection-settings'))await options.door?.sync(snapshot());
     for(const key of supervisors.keys()){
       if(closed)return;
       if(!options.door&&!hasGate(key)){
