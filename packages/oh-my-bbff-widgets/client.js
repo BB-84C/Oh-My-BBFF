@@ -611,7 +611,7 @@ window.__ModuleLoader__.load({
         registeredCards: UI_REGISTRY.cards.filter(card => uiModuleIdOf(card) === module.id).map(uiCardLayoutId), registeredSections: UI_REGISTRY.sections.filter(section => section.moduleId === module.id).map(sectionKey) }))
       const details = { entries, state: data.diagnostics, settings: { revision: payload.revision, descriptors: payload.descriptors, defaults: payload.defaults, limits: payload.limits, settingsSectionRule: payload.settingsSectionRule, fixedContracts: payload.fixedContracts }, timings: data.diagnostics?.timings, revisions: data.diagnostics?.revisions, nativeBackendLimitation: data.diagnostics?.nativeBackendLimitation,
         catalog: exposure?.catalog && { revision: exposure.catalog.revision, generatedAt: exposure.catalog.generatedAt, complete: exposure.catalog.complete, origin: exposure.catalog.origin }, ownerFacts, modules,
-        unattributedSettings: UI_REGISTRY.sections.filter(section => !section.moduleId).map(section => ({ id: section.id, title: localizedTitle(section.title, moduleId) })),
+        unattributedSettings: UI_REGISTRY.sections.filter(section => !section.moduleId).map(section => ({ id: section.id, title: localizedTitle(section.title, null) })),
         settingsPresentationIssues: [...SETTINGS_PRESENTATION_ISSUES.values()], clientServiceObservations: CLIENT_SERVICE_OBSERVATIONS, clientServiceFailures: [...CLIENT_SERVICE_ISSUES.values()],
         clientErrors: { ...CLIENT_ERRORS, settings: props.error || undefined, navigation: NAVIGATION_ERROR || undefined } }
       return h('section', { className: 'gb-setting', 'data-root-diagnostics': 'true' }, h('h3', null, rootT('diagnosticsTitle')),
