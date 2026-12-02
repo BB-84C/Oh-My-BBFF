@@ -2,13 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {tailscalePlan,registerRelay} from '../lib/remote/transports.mjs';
-test('Tailscale preview binds nothing and renders the two exact targets',()=>{
-  const plan=tailscalePlan({hostname:'fixture.example.net',webPort:41909,hubPort:41809,hubHttpsPort:8443});
-  assert.equal(plan.web.authority,'fixture.example.net');assert.equal(plan.hub.authority,'fixture.example.net:8443');
-  assert.deepEqual(plan.web.args,['serve','--bg','--https=443','http://127.0.0.1:41909']);
-  assert.deepEqual(plan.hub.args,['serve','--bg','--https=8443','http://127.0.0.1:41809']);
-});
+import {registerRelay} from '../lib/remote/transports.mjs';
 test('relay registration cannot assign a different hostname or an aliased origin',async()=>{
   const p={url:'https://relay.invalid',machine:'fixture',instanceToken:'f'.repeat(64)};
   const v={hub:{id:'bbff-'+ 'b'.repeat(32),origin:'https://relay.invalid:22001'},web:{id:'bbff-'+ 'c'.repeat(32),origin:'https://relay.invalid:22002'}};

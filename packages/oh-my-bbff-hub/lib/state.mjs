@@ -1,3 +1,4 @@
+import {normalizeConnections} from './remote/connections.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {lstat, mkdir, readFile} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
@@ -26,6 +27,7 @@ export function validateState(s) {
   const bad=()=>{throw Error('Invalid Hub state (schema, identity, revision or port); preserved without changes');};
   if(![1,2].includes(s?.schemaVersion)||!integer(s.revision)||!uuid(s.homeId)||!isPort(s.hubPort)||!isHubProfile(primary)||!object(s.instances)||!Object.hasOwn(s.instances,primary))bad();
   const names=Object.keys(s.instances), v2=isV2(s);
+  if(s.connections!==undefined)try{normalizeConnections(s.connections);}catch{bad();}
   if(!v2&&names.some(k=>k!==primary))bad();
   if(v2){
     if(!isPort(s.escapePort??3080)||!isInstanceProfile(s.escapeProfile)||!Object.hasOwn(s.instances,s.escapeProfile)||s.instances[s.escapeProfile]?.publicPort!==(s.escapePort??3080)||s.defaultWorkProfile===s.escapeProfile||s.defaultWorkProfile!==null&&!Object.hasOwn(s.instances,s.defaultWorkProfile))bad();

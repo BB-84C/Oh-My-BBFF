@@ -1,3 +1,4 @@
+import {effectiveConnections} from './remote/connections.mjs';
 import {readUndoMerge} from './migrate-storages.mjs';
 import {execFile} from 'node:child_process';
 import {readEscapeStorage} from './escape-undo-merge.mjs';
@@ -28,8 +29,6 @@ import {cutoverJournal,executeCutover,interruptedCutover,ownedDescendants,readCu
 const exec=promisify(execFile);
 const fail=(code,message=code)=>Object.assign(Error(message),{code,status:409});
 const same=(a,b)=>fingerprint(a)===fingerprint(b);
-const routeShape=x=>({TCP:x.TCP??{},Web:x.Web??{},AllowFunnel:x.AllowFunnel??{}});
-const nativeServe=async args=>(await exec('tailscale',args,{windowsHide:true,timeout:7000,maxBuffer:2**20})).stdout;
 const maybe=async p=>{try{return await lstat(p);}catch(e){if(e.code==='ENOENT')return null;throw e;}};
 async function fileHash(path){
   const st=await lstat(path);
@@ -135,61 +134,12 @@ async function overlayRead(input){
   }
   return result;
 }
-function policy(config,s){
-  const target=p=>`http://127.0.0.1:${p}`;
-  if(!config.tailscale)return [];
-  if(!isV2(s))return [{profile:null,httpsPort:config.tailscale.hubHttpsPort,target:target(s.hubPort)},{profile:'web',httpsPort:config.tailscale.webHttpsPort,target:target(s.instances.web.publicPort)}];
-  if(!s.remote?.enabled)return [];
-  return [{profile:null,httpsPort:s.remote.hubHttpsPort,target:target(s.hubPort)},...Object.entries(s.instances).filter(([,r])=>r.publish.enabled).map(([profile,r])=>({profile,httpsPort:r.publish.httpsPort,target:target(r.publicPort)}))];
-}
-function nextPolicy(port,input){
-  if(input.hubHttpsPort===null)return [];
-  return [{profile:null,httpsPort:input.hubHttpsPort,target:`http://127.0.0.1:${port}`},...Object.entries(input.instances).filter(([,r])=>r.publish).map(([profile,r])=>({profile,httpsPort:r.httpsPort,target:`http://127.0.0.1:${r.publicPort}`}))];
-}
-async function nativeRoutes(run,hostname){
-  const backend=JSON.parse(await run(['status','--json']));
-  if(backend?.BackendState!=='Running'||backend?.Self?.DNSName?.replace(/\.$/,'')!==hostname)throw fail('REMOTE_CONFLICT','The local Tailscale identity does not match the registered Hub.');
-  const text=await run(['serve','status','--json']);const v=text.trim()?JSON.parse(text):{};
-  if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(k=>!['TCP','Web','AllowFunnel','ETag','Foreground','Services'].includes(k))||Object.keys(v.Foreground??{}).length||Object.keys(v.Services??{}).length||['TCP','Web','AllowFunnel'].some(k=>v[k]!==undefined&&(!v[k]||typeof v[k]!=='object'||Array.isArray(v[k]))))throw fail('REMOTE_CONFLICT','Other active Tailscale Serve settings cannot be verified.');
-  return routeShape(v);
-}
-function descriptor(hostname,raw,before,after){
-  const rows=[], states=[raw];
-  const set=(port,target)=>{
-    const next=structuredClone(states.at(-1)),key=hostname+':'+port;
-    if(target){next.TCP[port]={HTTPS:true};next.Web[key]={Handlers:{'/':{Proxy:target}}};}
-    else{delete next.TCP[port];delete next.Web[key];}
-    rows.push({port,target});states.push(next);
-  };
-  const affected=[...new Set([...before,...after].map(x=>x.httpsPort))], find=(xs,p)=>xs.find(r=>r.httpsPort===p);
-  const active=[];
-  for(const p of affected){
-    const old=find(before,p), next=find(after,p), native=Object.entries(raw.Web).filter(([k])=>k.endsWith(':'+p)), funnel=Object.entries(raw.AllowFunnel).some(([k,v])=>k.endsWith(':'+p)&&v);
-    const owned=old&&!funnel&&same(raw.TCP[p]??null,{HTTPS:true})&&native.length===1&&native[0][0]===hostname+':'+p&&same(native[0][1],{Handlers:{'/':{Proxy:old.target}}});
-    if(funnel||!owned&&(raw.TCP[p]!==undefined||native.length))throw fail('REMOTE_CONFLICT',`HTTPS ${p} is not bound to a verified Hub rule.`);
-    if(owned)active.push(old);
-    if(owned&&old.target!==next?.target)set(p,null);
-  }
-  for(const p of affected){const old=find(active,p), next=find(after,p);if(next&&next.target!==old?.target)set(p,next.target);}
-  return {hostname,rows,states,before:active,after};
-}
-async function applyServe(remote,run,inspect,mark){
-  if(!remote)return;
-  const read=()=>nativeRoutes(run,remote.hostname);
-  const observed=await read(), index=remote.states.findIndex(x=>same(x,observed));
-  if(index<0)throw fail('REMOTE_RECOVERY_REQUIRED','Tailscale rules differ from the approved plan. No unknown rule was changed.');
-  for(let i=index;i<remote.rows.length;i++){
-    await requireOffline(inspect);
-    if(!same(await read(),remote.states[i]))throw fail('REMOTE_RECOVERY_REQUIRED','Tailscale rules changed during cutover.');
-    const {port,target}=remote.rows[i];
-    await mark();
-    try{await run(['serve','--bg',`--https=${port}`,target??'off']);}
-    catch(e){if(!same(await read(),remote.states[i+1]))throw fail('REMOTE_CHANGE_FAILED','Approved Serve write did not verify.');}
-    if(!same(await read(),remote.states[i+1]))throw fail('REMOTE_RECOVERY_REQUIRED','Approved Serve write could not be read back.');
-  }
+async function readSettingsConnections(home,config){
+  const {readSettings}=await import('./hub.mjs');
+  return effectiveConnections({legacy:config.legacyExposure,connections:config.connections,profile:config.profile},await readSettings(home));
 }
 
-export function cutoverNative({home,port,registration,adapter=windowsAdapter(),tailscaleRunner=nativeServe,env=process.env}){
+export function cutoverNative({home,port,registration,adapter=windowsAdapter(),env=process.env}){
   const {config,entry,exe}=registration, paths=partitionPaths(home), runner=nativeProfileRunner({home,entry,dshNode:exe,env});
   async function profileFacts(input){
     const rows=JSON.parse(await runner(['profiles','list']));
@@ -222,7 +172,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     if(direction==='apply'&&record?.phase==='rolled-back')await terminalUndo(record);
     const input=direction==='apply'?await readCutoverInput(home,port):record?.exact?.input;
     if(!input)throw Error('No cutover input is available for this direction.');
-    if(config.profile!=='web'||!!config.tailscale!==(input.hubHttpsPort!==null))throw Error('Cutover requires the registered legacy Web and matching Tailscale policy.');
+    if(config.profile!=='web')throw Error('Cutover requires the registered legacy Web.');
     let resident=null;
     if(direction==='apply'){
       const saved=await legacyResident(home), h=(await directIds(home,new Set([saved.resident]))).headers[saved.resident];
@@ -231,15 +181,8 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       if(schedule?.unit?.name!=='schedule'||task?.record?.id!==saved.task||(task.target?.sessionId??task.sessionId)!==saved.resident)throw fail('RESIDENT_UNVERIFIED','The active legacy native schedule does not match the saved Resident.');
       resident={sessionId:saved.resident,taskId:saved.task};
     }
-    const prior=observed.prior, overlays=direction==='apply'?await overlayRead(input):record.exact.overlays;
-    let remote=null;
-    if(config.tailscale){
-      const before=policy(config,prior), after=direction==='apply'?nextPolicy(port,input):record?.exact?.remote?.before;
-      if(!after)throw Error('No approved legacy Tailscale policy to restore.');
-      const host=config.tailscale.hostname;
-      remote=descriptor(host,await timeCutover(`draft.${direction}.serve-read`,()=>nativeRoutes(tailscaleRunner,host)),before,after);
-    }
-    const applying=direction==='apply', instances=applying?Object.entries(input.instances).map(([profile,r])=>({profile,...r})):Object.entries(record?.exact?.restore?.instances??{}).map(([profile,r])=>({profile,autoStart:r.desired==='running',publicPort:r.publicPort,httpsPort:remote?.after.find(x=>x.profile===profile)?.httpsPort??null,publish:!!remote?.after.some(x=>x.profile===profile)}));
+    const overlays=direction==='apply'?await overlayRead(input):record.exact.overlays;
+    const applying=direction==='apply', instances=applying?Object.entries(input.instances).map(([profile,r])=>({profile,...r})):Object.entries(record?.exact?.restore?.instances??{}).map(([profile,r])=>({profile,autoStart:r.desired==='running',publicPort:r.publicPort}));
     return {input,overlays,teams:{scope:'shared-home',defaultProfile:applying?input.defaultProfile:'web'},workspaces:applying?input.workspaceRules:input.workspaceRules.map(r=>({...r,profile:'web'})),schedule:[],resident,
       profileState:{source:applying?'web':input.defaultProfile,target:applying?input.defaultProfile:'web',stockReset:applying,inboxCount:null,uiRows:[]},
       instances,serve:{before:remote?.before??[],after:remote?.after??[]}};
@@ -312,11 +255,9 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       for(const [id,row] of Object.entries(ws))workspaces.push({id,path:row.path,profile:direction==='apply'?name:'web'});
       for(const [id,row] of Object.entries(ts))schedule.push({id,title:row.record.title,profile:direction==='apply'?name:'web',active:(row.status??'active')==='active',nextDueAt:row.record.scheduledAt});
     }
-    const remote=config.tailscale?descriptor(config.tailscale.hostname,await nativeRoutes(tailscaleRunner,config.tailscale.hostname),policy(config,record.prior),view.serve.after):null;
-    if(remote&&!same(remote.before,view.serve.before))throw fail('STALE_PLAN','Tailscale rules changed during preview.');
     await requireOffline(inspectOffline,home);
     return {public:{...view,workspaces,schedule,resident:{sessionId:own.residentSessionId,taskId:own.residentTaskId},profileState:{...view.profileState,inboxCount:custody.inboxes.length,uiRows:custody.uiAdded}},
-      binding:{direction,input,overlays,installed,compositions,custodySeal,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
+      binding:{direction,input,overlays,installed,compositions,custodySeal,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote:null,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
   }
   async function boot(record,step,mark){
     const {cutoverInspector,applyHubCutover}=await import('./managed.mjs'), inspectOffline=cutoverInspector(adapter,{hubPort:port});
@@ -324,10 +265,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const storage={home,ownership:own,memory:input.memory,profileStateId:b.custodyId,inspectOffline,beforeMutation:mark};
     const approved=(actual,expected,label)=>{if(actual!==expected)throw fail('STALE_PLAN',`${label} changed after confirmation.`);};
     await step('verify');await requireOffline(inspectOffline,home);
-    if(b.remote){
-      const sample=await nativeRoutes(tailscaleRunner,b.remote.hostname);
-      if(!(record.mutated?b.remote.states.some(s=>same(s,sample)):same(b.remote.states[0],sample)))throw fail('REMOTE_CONFLICT','Serve no longer matches the approved state.');
-    }
+    if(b.remote)throw fail('LEGACY_EXTERNAL_OPERATION','This older plan includes an external network operation. It will not be replayed. Follow the recovery guide before confirming a new storage-only plan.');
     const [profileJournal,migrationJournal]=await Promise.all([loadPartitionRecord(paths,paths.profileState),loadPartitionRecord(paths,paths.journal)]);
     if(b.direction==='apply'){
       if(!same(await readCutoverInput(home,port),input)||!same(await overlayRead(input),overlays))throw fail('STALE_PLAN','Cutover configuration or overlay bytes changed after confirmation.');
@@ -342,16 +280,14 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       approved((await planMigration(storage)).id,b.migrationId,'Native migration');
       if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline,b.custodySeal,after),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
       await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:input.memory},profileState:{id:b.custodyId},instancePolicy:input.instances,profiles:Object.fromEntries(input.workProfiles.filter(p=>p!==input.defaultProfile).map(p=>[p,facts[p].lineage])),
-        remote:input.hubHttpsPort===null?undefined:{hubHttpsPort:input.hubHttpsPort,enabled:true},native:{entry},onStep:step,beforeMutation:mark,
+        connections:await readSettingsConnections(home,config),native:{entry},onStep:step,beforeMutation:mark,
         async inspectComposition({profile,overlay}){const result=await seal(input,profile,overlay,{custody:b.custodySeal,after:true});approved(result.digest,b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return result.text;}},adapter);
-      await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);
     }else{
       const reverse={...storage,activationId:b.activationId,direction:'merge'};
       if(b.custodyId)approved((await planProfileStateRollback(relocation,b.custodyId)).id,b.custodyRollbackId,'Profile rollback');
       if(migrationJournal?.phase!=='rolled-back')approved((await planMigration(reverse)).id,b.migrationId,'Native rollback');
       await step('profile-state');await rollbackProfileState(relocation,b.custodyId,b.custodyRollbackId);
       await step('storage');await applyMigration(reverse,b.migrationId);
-      await step('serve');await applyServe(b.remote,tailscaleRunner,inspectOffline,mark);
       const path=hubPaths(home).state;
       await withFileLock(path,async()=>{
         await requireOffline(inspectOffline,home);const old=validateState(JSON.parse(await readFile(path,'utf8')));
@@ -405,7 +341,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
         const rules=ownershipSpec(b.own).workspaceRules;
         must(exact?same(state.workspaceRules,rules):await proveWorkspaceMoveChain(hubPaths(home),{homeId:state.homeId,activationId:b.activationId,before:rules,after:state.workspaceRules}),'Workspace routing does not match the verified move receipts.');
         must((registered||Object.keys(input.instances).every(p=>state.instances[p]))&&!state.instances[DREAMING_PROFILE],'A work profile is missing or the private worker is exposed.');
-        if(exact)must(same(Object.keys(state.instances).sort(),Object.keys(input.instances).sort())&&Object.entries(input.instances).every(([p,v])=>{const r=state.instances[p];return r.publicPort===v.publicPort&&r.autoStart===v.autoStart&&r.publish.enabled===v.publish&&r.publish.httpsPort===v.httpsPort;})&&same(state.remote??null,input.hubHttpsPort===null?null:{enabled:true,hubHttpsPort:input.hubHttpsPort}),'Hub instance policy differs from the approved target.');
+        if(exact)must(same(Object.keys(state.instances).sort(),Object.keys(input.instances).sort())&&Object.entries(input.instances).every(([p,v])=>{const r=state.instances[p];return r.publicPort===v.publicPort&&r.autoStart===v.autoStart&&r.publish.enabled===v.publish&&r.publish.httpsPort===v.httpsPort;}),'Hub instance policy differs from the approved target.');
       }else must(!isV2(state)&&state.profile===b.restore.profile&&state.instances.web.publicPort===b.restore.instances.web.publicPort,'Hub state has not returned to the legacy topology.');
     });
     await check('canonical-roots',forward?'Every approved profile has a direct independent native root.':'The restored native root and retained partition roots are direct.',async()=>{
@@ -483,10 +419,6 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
         must(Object.keys(rows).length===1,'Private worker has an ordinary Schedule task.');
         must(receipt?receipt.version===1&&receipt.id===b.activationId&&receipt.taskId===id&&receipt.phase==='armed':row.status==='paused','Resident is not safely paused or armed.');
       }
-    });
-    await check('serve',b.remote?'Tailscale Serve matches the approved final routes, including unrelated settings.':'No Tailscale Serve change is part of the target.',async()=>{
-      if(b.remote)must(same(await nativeRoutes(tailscaleRunner,b.remote.hostname),b.remote.states.at(-1)),'Tailscale Serve differs from the approved final snapshot.');
-      else must(!config.tailscale,'The confirmed target is missing a registered Tailscale snapshot.');
     });
     await check('shared-home',forward?(exact?'Installed BBFF packages support shared-home locking and pinned overlays match.':'The approved cutover composition is retained as history; starts verify the selected profile.'):'Only the restored legacy Web may own the shared home.',async()=>{
       if(!forward)return;

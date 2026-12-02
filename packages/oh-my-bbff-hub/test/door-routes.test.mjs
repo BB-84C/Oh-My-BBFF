@@ -15,25 +15,28 @@ async function fixture(){
   await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'routes-')));await mkdir(paths.run,{recursive:true});
   const generation=randomUUID(), state={schemaVersion:2,revision:4,hubPort:40000,instances:{web:{publicPort:40800,backendPort:null,launch:null,process:null,publish:{enabled:false}},base:{publicPort:40500,backendPort:40100,launch:{generation,specDigest:pk},process:{pid:88},publish:{httpsPort:8443,enabled:true}}},remote:{enabled:true,hubHttpsPort:443}};
   const base=hubPaths(paths.home,'base');await writeFile(actorReceipt(base,generation),JSON.stringify({version:1,generation,specDigest:pk,pid:88,filetime:birth}));
-  const tailscale={hostname:'example.invalid'};return {paths,state,tailscale,generation,base};
+  const legacy={hostname:'example.invalid',hubHttpsPort:8443};return {paths,state,legacy,generation,base};
 }
 test('door publisher is revision-stable across Hub restart and proof unavailability',async()=>{
-  const f=await fixture();const one=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.ok(one,'publish durable route state');
+  const f=await fixture();const one=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});assert.ok(one,'publish durable route state');
   const row=one.routes.find(r=>r.profile==='base');assert.equal(row.filetime,birth);assert.equal(row.generation,f.generation);assert.equal(row.logPath,f.base.generation(f.generation).log);
   assert.deepEqual(row.authorities,['example.invalid:8443']);assert.equal(one.routes.find(r=>r.profile==='web').backendPort,null);
-  const bytes=await readFile(doorRoutesPath(f.paths));f.state.revision=92;assert.equal((await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale})).revision,one.revision);
+  const bytes=await readFile(doorRoutesPath(f.paths));f.state.revision=92;assert.equal((await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy})).revision,one.revision);
   assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes);
+  const declared={listen:'local',public:[{role:'hub',origin:'https://example.invalid'},{role:'instance',profile:'base',origin:'https://example.invalid:8443'}]};
+  assert.equal((await publishDoorRoutes(f.paths,{...f.state,connections:declared})).revision,one.revision);
+  assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes,'no v1 route bytes change on migration');
   await writeFile(actorReceipt(f.base,f.generation),'{');
-  assert.equal((await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale})).revision,one.revision);
+  assert.equal((await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy})).revision,one.revision);
   assert.deepEqual(await readFile(doorRoutesPath(f.paths)),bytes,'unverifiable receipt must not withdraw an admitted route');
   f.state.instances.web.publish={enabled:true,httpsPort:2083};
-  const updated=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});
+  const updated=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});
   assert.equal(updated.revision,one.revision+1);assert.deepEqual(updated.routes.find(r=>r.profile==='base'),row);
   assert.deepEqual(updated.routes.find(r=>r.profile==='web').authorities,['example.invalid:2083']);
-  Object.assign(f.state.instances.base,{launch:null,process:null});const two=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.equal(two.revision,updated.revision+1);assert.equal(two.routes.find(r=>r.profile==='base').filetime,null);
+  Object.assign(f.state.instances.base,{launch:null,process:null});const two=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});assert.equal(two.revision,updated.revision+1);assert.equal(two.routes.find(r=>r.profile==='base').filetime,null);
 });
 test('door keeps its last good snapshot on schema, revision, location or parse errors',async t=>{
-  const f=await fixture(), good=await publishDoorRoutes(f.paths,f.state,{tailscale:f.tailscale});assert.ok(good);
+  const f=await fixture(), good=await publishDoorRoutes(f.paths,f.state,{legacy:f.legacy});assert.ok(good);
   const cache=openDoorRoutes(f.paths);t.after(()=>cache.close());await cache.refresh();assert.deepEqual(cache.current(),good);
   for(const bad of [null,{...good,schema:9},{...good,revision:0,routes:[]},{...good,revision:good.revision,routes:[]},{...good,revision:good.revision+1,routes:good.routes.map(r=>({...r,entryUrl:''}))},{...good,revision:good.revision+1,routes:good.routes.map(r=>r.logPath?{...r,logPath:join(f.paths.home,'wrong.log')}:r)}]){
     await writeFile(doorRoutesPath(f.paths),bad===null?'{':JSON.stringify(bad));await cache.refresh({force:true});assert.deepEqual(cache.current(),good);

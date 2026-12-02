@@ -23,7 +23,7 @@ import {openAuth} from './auth.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {readSettings} from './hub.mjs';
 import {createLaunchOps} from './launch.mjs';
-import {tailscalePlan} from './remote/transports.mjs';
+import {connectionRoutes,effectiveConnections,normalizeConnections,readLegacyExposure} from './remote/connections.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
@@ -44,14 +44,14 @@ function hubCommand(id,{entry,exe}={}){
 const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
 const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
 const namedTask=home=>'Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
-const allowed=new Set(['profile','hubPort','instancePort','gatePort','heapMiB','overlayFiles','tailscale','setupTimeoutSeconds']);
+const allowed=new Set(['profile','hubPort','instancePort','gatePort','heapMiB','overlayFiles','connections','legacyExposure','tailscale','setupTimeoutSeconds']);
 // Cutover is validated and loaded by the local Hub, never by routine setup.
 const installSettings=raw=>{if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;const {multiProfile,...config}=raw;return config;};
 export const managementPath=home=>join(home,'profiles','bbff-hub','hub-registration.json');
 export function validateHubConfig(raw={},home,override){
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!allowed.has(key)))throw Error('Invalid Hub configuration: unknown field');
   if(raw.instancePort!==undefined&&raw.gatePort!==undefined&&raw.instancePort!==raw.gatePort)throw Error('Conflicting instance port settings');
-  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,instancePort:raw.instancePort??raw.gatePort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),setupTimeoutSeconds:raw.setupTimeoutSeconds??90,overlayFiles:raw.overlayFiles??[],...(raw.tailscale===undefined?{}:{tailscale:raw.tailscale})};
+  const config={profile:override??raw.profile??PROFILE,hubPort:raw.hubPort??HUB_PORT,instancePort:raw.instancePort??raw.gatePort??3080,...(raw.heapMiB===undefined?{}:{heapMiB:raw.heapMiB}),setupTimeoutSeconds:raw.setupTimeoutSeconds??90,overlayFiles:raw.overlayFiles??[],...(raw.connections===undefined?{}:{connections:normalizeConnections(raw.connections)})};
   // In-process backward compatibility, never serialized into a new registration.
   Object.defineProperty(config,'gatePort',{get:()=>config.instancePort});
   if(!isHubProfile(config.profile)||!isPort(config.hubPort)||!(config.instancePort==='auto'||isPort(config.instancePort))||config.hubPort===3080||config.hubPort===config.instancePort)throw Error('Invalid Hub profile or port assignment');
@@ -59,10 +59,9 @@ export function validateHubConfig(raw={},home,override){
   if(config.heapMiB!==undefined&&(!Number.isInteger(config.heapMiB)||config.heapMiB<128))throw Error('Invalid Hub heap limit');
   if(!Array.isArray(config.overlayFiles)||config.overlayFiles.length>16||config.overlayFiles.some(p=>typeof p!=='string'||!p||/[\r\n\0]/.test(p)))throw Error('Invalid Hub overlay list');
   config.overlayFiles=config.overlayFiles.map(p=>resolve(home,p));
-  if(config.tailscale){
-    if(typeof config.tailscale!=='object'||Array.isArray(config.tailscale)||Object.keys(config.tailscale).some(k=>!['hostname','hubHttpsPort','webHttpsPort'].includes(k)))throw Error('Invalid Tailscale settings');
-    tailscalePlan({...config.tailscale,hubPort:config.hubPort,webPort:config.instancePort==='auto'?(config.hubPort===1?2:1):config.instancePort});
-  }
+  if(raw.tailscale!==undefined&&raw.legacyExposure!==undefined)throw Error('Conflicting legacy address records');
+  const legacy=raw.legacyExposure??raw.tailscale;
+  if(legacy!==undefined)config.legacyExposure=readLegacyExposure(legacy);
   return config;
 }
 async function json(path){
@@ -180,7 +179,7 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
 
 /** Consumes two explicitly approved offline digests. There is no automatic
  * upgrade or destructive public CLI path to this function. */
-export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=windowsAdapter()){
+export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,connections,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=windowsAdapter()){
   home=await realpath(home);
   const inspectOffline=cutoverInspector(adapter,{hubPort});
   await requireOffline(inspectOffline,home);
@@ -213,7 +212,7 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,act
       r.publish.enabled=policy.publish===true;
       return [name,r];
     });
-    const state=validateState({schemaVersion:2,revision:(old?.revision??0)+1,homeId:old?.homeId??randomUUID(),hubPort,profile:PROFILE,escapeProfile:PROFILE,defaultWorkProfile:committed.ownership.defaultProfile,...(escapePort===3080?{}:{escapePort}),topology:{phase:'partitioned',activationId:proof.activationId},workspaceRules:committed.ownership.workspaceRules,profiles,instances:Object.fromEntries(rows),...(remote?{remote}:{})});
+    const state=validateState({schemaVersion:2,revision:(old?.revision??0)+1,homeId:old?.homeId??randomUUID(),hubPort,profile:PROFILE,escapeProfile:PROFILE,defaultWorkProfile:committed.ownership.defaultProfile,...(escapePort===3080?{}:{escapePort}),topology:{phase:'partitioned',activationId:proof.activationId},workspaceRules:committed.ownership.workspaceRules,profiles,instances:Object.fromEntries(rows),...(remote?{remote}:{}),...(connections?{connections}: {})});
     await writeFileAtomic(paths.state,JSON.stringify(state,null,2)+'\n');
     return state;
   });
@@ -232,8 +231,8 @@ export async function managedCommand(command,options={},deps={}){
     if(!(await serviceFor(saved)('status')).runtime?.running)throw Error('The Hub is not running. Check dsh bbff-hub status.');
     const {config}=saved, state=await readSettings(home), publicPort=state.instances[config.profile]?.publicPort;
     if(state.hubPort!==config.hubPort||!publicPort)throw Error('The Hub gate is not configured.');
-    const remotePort=state.remote?.hubHttpsPort??config.tailscale?.hubHttpsPort;
-    const pairingUrl=config.tailscale&&remotePort?`https://${config.tailscale.hostname}${remotePort===443?'':`:${remotePort}`}${pairPath}`:null;
+    const declared=connectionRoutes(effectiveConnections({connections:config.connections,legacy:config.legacyExposure,profile:config.profile},state),state.instances);
+    const pairingUrl=declared.primary?declared.primary.origin+pairPath:null;
     const {code,expiresAt}=await (await openDevices(hubPaths(home,config.profile))).issue({name:options.name,access:'operator'});
     return {code,expiresAt,pairingUrl};
   });

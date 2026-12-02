@@ -105,7 +105,7 @@ If verification fails before the first write, cancel from the local Hub. After a
 
 ## Optional remote access
 
-To use Tailscale, configure your tailnet `hostname` and the Hub’s `hubHttpsPort` before setup. In the multi-profile topology, use **Remote access** in the local Hub to publish approved addresses or preview and confirm a port change. Hub snapshots the prior Serve rules, refuses foreign rules, and verifies the new mappings without restarting DSH. **Setup and uninstall never modify Tailscale.** Turn remote access off in Hub before uninstall if it is no longer needed. Never forward these loopback listeners through a raw TCP tunnel or proxy (such as Tailscale `--tcp`, Windows portproxy, or `ssh -L`). Use the configured HTTPS routes.
+Hub listens on this computer by default. Declare the addresses you use to reach Hub and its instances in `connections.public`; Hub does not discover, test, or change routes in your network or reverse proxy. Keep DSH backends and private service ports on loopback. If you expose a Hub or Door listener through a proxy, preserve the browser Host and Origin. Configure TLS on your proxy for HTTPS addresses. Upgrading an existing setup preserves its previously declared addresses, listening ports, and device grants.
 
 On the computer that runs the Hub, run `dsh bbff-hub pair "My phone"`. Open the displayed Hub address on your phone, enter the single-use code within five minutes, and select the instance’s **Open** button. Unauthenticated browser visits to a multi-profile instance address return to the Hub to sign in. Separate addresses keep browser storage separate, not pairing credentials. A port change on the same hostname does not revoke pairing, but old bookmarks and address-specific browser storage do not move.
 

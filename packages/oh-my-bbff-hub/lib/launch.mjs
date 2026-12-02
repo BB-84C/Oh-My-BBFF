@@ -160,7 +160,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const partition=await partitionSpec?.();
       const admin=stock?await stockOverlay?.():null;
       const common=stock?(admin?[files.overlay]:[]):overlayFiles;
-      const argv=buildArgv({shim,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
+      const argv=buildArgv({shim,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
       if(!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
       if(partition?.assertComposition){

@@ -2,15 +2,6 @@ import { createTunnelClient } from './relay-tunnel.mjs';
 import { BACKEND_RESERVED_PORTS } from '../hub-paths.js';
 
 const idPattern=/^[a-z0-9-]{1,32}$/;
-const validPort=n=>Number.isInteger(n)&&n>0&&n<=65535;
-
-// Based on mobile-common's `tailscale serve --bg --https` path. No process spawn here.
-export function tailscalePlan({hostname,hubHttpsPort,webHttpsPort=443,hubPort,webPort}){
-  if(typeof hostname!=='string'||!/^([a-z0-9-]+\.)+[a-z0-9-]+$/.test(hostname)||![hubHttpsPort,webHttpsPort,hubPort,webPort].every(validPort)||hubHttpsPort===webHttpsPort||hubPort===webPort)throw Error('Invalid Tailscale Serve plan');
-  const row=(tls,port)=>({authority:hostname+(tls===443?'':':'+tls),args:['serve','--bg',`--https=${tls}`,`http://127.0.0.1:${port}`]});
-  return {hub:row(hubHttpsPort,hubPort),web:row(webHttpsPort,webPort)};
-}
-
 export async function registerRelay(config,profiles,{fetchImpl=fetch}={}){
   const {machine,instanceToken}=config??{}, base=new URL(config?.url??'');
   if(!idPattern.test(machine??'')||typeof instanceToken!=='string'||!/^[\da-f]{64}$/i.test(instanceToken)||base.username||base.password||base.pathname!=='/'||base.search||base.hash||!(base.protocol==='https:'||base.protocol==='http:'&&base.hostname==='127.0.0.1'))throw Error('Invalid relay configuration');

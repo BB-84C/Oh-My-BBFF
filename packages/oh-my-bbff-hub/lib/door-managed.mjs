@@ -52,7 +52,7 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
     };
     if(current){await verify(paths,current.digest,current.directoryLayout??'full');await old('status');}
     else if((await service(paths,next)('check-empty')).installed!==false)throw Error('Door task name is not available');
-    if(state)await publish(paths,state,{tailscale:saved.config.tailscale});
+    if(state)await publish(paths,state,{connections:saved.config.connections,legacy:saved.config.legacyExposure,profile:saved.config.profile});
     return {
       async activate(){
         if(next===current){const status=await old('status');return status.runtime?.running?status.runtime:await launch(current);}

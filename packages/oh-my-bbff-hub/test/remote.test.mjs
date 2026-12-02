@@ -43,8 +43,8 @@ test('Hub port is persisted, admin-only APIs redact pairing, and a stolen port s
   let hub=await serveHub({...config,publicPort:'auto'});t.after(()=>hub.close());
   const owner=(await fetch(await hub.launchUrl(),{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
   const api=(p,opts={})=>fetch(origin+'/api/v1/'+p,{...opts,headers:{Cookie:owner,...opts.headers}});
-  const info=await (await api('remote')).json();const pub=info.web.publicPort;
-  assert.ok(![port,3079,3080,3081].includes(pub));assert.equal(info.modeStates.relay,'disabled');
+  const info=await (await api('remote')).json();const pub=info.connections.ports.instances[0].port;
+  assert.ok(![port,3079,3080,3081].includes(pub));assert.deepEqual(info.connections.public,[]);
   assert.equal((await fetch(origin+'/api/v1/devices')).status,401);
   const issue=await api('devices/pairings',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({name:'Test'})});assert.equal(issue.status,404);
   const {devices:[grant],pending}=await (await api('devices')).json();assert.deepEqual(pending,[]);
@@ -57,7 +57,7 @@ test('Hub port is persisted, admin-only APIs redact pairing, and a stolen port s
   const intruder=createServer();intruder.listen(pub,'127.0.0.1');await once(intruder,'listening');
   try{await assert.rejects(serveHub(config),{code:'EADDRINUSE'});}finally{await new Promise(r=>intruder.close(r));}
   hub=await serveHub(config);
-  assert.equal((await (await api('remote')).json()).web.publicPort,pub);
+  assert.equal((await (await api('remote')).json()).connections.ports.instances[0].port,pub);
   assert.equal((await (await api('devices')).json()).devices[0].id,grant.id);
   const revoke=await api(`devices/${grant.id}/revoke`,{method:'POST',headers:{Origin:origin}});
   assert.equal(revoke.status,200);assert.equal(revoke.headers.get('set-cookie'),null);
@@ -74,10 +74,10 @@ test('owner issues a code to the configured Hub; paired phone has lifecycle acce
   await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'pairing-http-'));
   const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise(r=>probe.close(r));
   const host='pairing-fixture.invalid', remoteHost=host+':8443', authority=`127.0.0.1:${port}`, origin=`http://${authority}`;
-  const hub=await serveHub({home,port,adapter:{supported:false},publicPort:'auto',tailscale:{hostname:host,hubHttpsPort:8443},tailscaleRunner:async args=>{assert.deepEqual(args,['serve','status','--json']);return '{}';}});t.after(()=>hub.close());
+  const hub=await serveHub({home,port,adapter:{supported:false},publicPort:'auto',connections:{listen:'local',public:[{role:'hub',origin:`https://${remoteHost}`},{role:'instance',profile:'web',origin:`https://${host}`}]}});t.after(()=>hub.close());
   const owner=(await fetch(await hub.launchUrl(),{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
   const ownerCall=(path,opts={})=>httpCall(port,authority,path,{...opts,headers:{Origin:origin,Cookie:owner,...opts.headers}});
-  const {web:{publicPort:gatePort}}=JSON.parse((await ownerCall('/api/v1/remote')).text);
+  const gatePort=JSON.parse((await ownerCall('/api/v1/remote')).text).connections.ports.instances[0].port;
   const gateHost=`127.0.0.1:${gatePort}`;
   const localLocked=await httpCall(gatePort,gateHost,'/',{headers:{Accept:'text/html'}});assert.equal(localLocked.status,401);assert.ok(localLocked.text.includes(`href="${origin}/"`)&&!localLocked.text.includes(remoteHost));
   const forwarded=await httpCall(gatePort,gateHost,'/',{headers:{Accept:'text/html','X-Forwarded-Host':host}});assert.equal(forwarded.status,403);
@@ -97,7 +97,7 @@ test('owner issues a code to the configured Hub; paired phone has lifecycle acce
   const known=await remote('/api/v1/instances');assert.match(known.headers['set-cookie'][0],/Max-Age=34560000/);
   assert.deepEqual(JSON.parse(known.text).viewer,{local:false,can:{open:true,lifecycle:true,devices:false,remote:false}});
   assert.equal((await remote('/api/v1/local-session','POST')).status,403);
-  assert.equal((await remote('/api/v1/remote/tailscale','POST')).status,403);
+  assert.equal((await remote('/api/v1/remote/tailscale','POST')).status,404);
   assert.equal((await httpCall(gatePort,host,'/api/session/list',{headers:{Cookie}})).status,503);
   const phoneAction=await httpCall(port,remoteHost,'/api/v1/instances/web/actions',{method:'POST',headers:{Origin:`https://${remoteHost}`,Cookie,'Content-Type':'application/json'},body:'{"action":"stop"}'});
   assert.equal(phoneAction.status,200);assert.equal(JSON.parse(phoneAction.text).status,'STOPPED');

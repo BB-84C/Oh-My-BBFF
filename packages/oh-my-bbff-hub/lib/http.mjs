@@ -13,7 +13,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,tailscale,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -97,16 +97,7 @@ export function makeHttpServer({port,profile=()=>'web',ctl,auth,openInstance,ope
       }
       if(migration?.frozen()&&!['GET','HEAD','OPTIONS'].includes(method))return send(res,409,{code:'CUTOVER_IN_PROGRESS'});
       if(store&&method==='GET'&&path==='/api/v1/devices')return send(res,200,await store.list(localGrant?.id));
-      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,{...routes,tailscale:await tailscale?.()?.status({local,passive:!local||u.searchParams.get('diagnostics')!=='1'})});
-      if(method==='POST'&&path==='/api/v1/remote/tailscale'){
-        if(!local)return send(res,403,{code:'LOCAL_ONLY'});
-        if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return send(res,400,{code:'BAD_REQUEST'});
-        let input;try{input=await readBody(req);}catch{return send(res,400,{code:'BAD_REQUEST'});}
-        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==2)return send(res,400,{code:'BAD_REQUEST'});
-        const control=tailscale?.();if(!control)return send(res,503,{code:'REMOTE_UNAVAILABLE'});
-        try{return send(res,200,await control.change(input));}
-        catch(e){const status=e.status??{BAD_REQUEST:400,STALE_REMOTE_PLAN:409,REMOTE_CONFLICT:409,REMOTE_UNAVAILABLE:503,REMOTE_CHANGE_FAILED:502}[e.code];if(status)return send(res,status,{code:e.code});throw e;}
-      }
+      if(store&&method==='GET'&&path==='/api/v1/remote')return send(res,200,routes??{});
       const revoke=path.match(/^\/api\/v1\/devices\/([\da-f-]{36}|local-owner)\/revoke$/);
       if(store&&method==='POST'&&revoke){const device=await store.revoke(revoke[1]);if(localGrant?.id===device?.id&&device)res.removeHeader('Set-Cookie');return device?send(res,200,{device}):send(res,404,{code:'NOT_FOUND'});}
       const extended=multi(), viewer={local,browserOwner:!!(local&&localValue?.startsWith('v2.')),deviceId:device?.id??null,authority:route.authority,session};
