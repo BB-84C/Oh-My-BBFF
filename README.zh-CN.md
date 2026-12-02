@@ -50,7 +50,7 @@ Lead 维护核心岗位（负责长期职责，如游戏团队中的架构、引
 ![方法论技能与完成前的证据检查](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/superpowers.gif)
 
 ## 一切最终都回到人身上
-BBFF 面板提供了一个清晰的团队状态与进度视图。卡片包括已暴露的技能、工具与 MCP 服务，目标与目标历史，以及团队、团队任务、待决策收件箱、模型待办、记忆、BBFF Dreaming 和团队汇报。设置页先显示最重要的几项。笔记不会被注入给模型。UI 遵循 DSH 的语言设置，新增一种语言只需复制一个文件。
+BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **···** 更多视图菜单中）或右侧边栏点击 **+** 新建标签页后的起始页 **BBFF** 卡片打开，提供清晰的团队状态与进度视图。卡片包括已暴露的技能、工具与 MCP 服务，目标与目标历史，以及团队、团队任务、待决策收件箱、模型待办、记忆、BBFF Dreaming 和团队汇报。左侧边栏的 **BBFF 设置** 先显示最重要的几项。笔记不会被注入给模型。UI 遵循 DSH 的语言设置，新增一种语言只需复制一个文件。
 
 ![BBFF 状态面板中的团队卡片](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/team-card.png)
 
@@ -61,7 +61,7 @@ BBFF 面板提供了一个清晰的团队状态与进度视图。卡片包括已
 | 包名 | 功能说明 |
 |---|---|
 | `oh-my-bbff` | 家族总包（`1.1.0`），一步安装 Widgets、Team、Memory 和 Superpowers。 |
-| `oh-my-bbff-widgets` | 家族根插件，提供 BBFF 面板、设置页与笔记功能。 |
+| `oh-my-bbff-widgets` | 家族根插件，提供 BBFF 状态面板及可停靠卡片、BBFF 设置与笔记功能。 |
 | `oh-my-bbff-team` | 团队管理、角色体系、Lead 工具、团队任务板与待决策收件箱。 |
 | `oh-my-bbff-memory` | 记忆路由与 Dreaming Resident。 |
 | `oh-my-bbff-superpowers` | 面向团队的八项方法论技能。 |
@@ -142,7 +142,7 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
 **首次使用：**
 1. 选择一个工作区目录（全新安装的 DSH 默认未选择工作区）。
 2. 在对话中开启 **Agent Teams**，然后再招募核心岗位成员。
-3. 打开 BBFF 面板与 BBFF 设置。
+3. 从对话标签栏的 **BBFF** 标签页（窄窗口下位于 **···** 更多视图菜单）或右侧边栏 **+** 起始页中的 **BBFF** 卡片打开 BBFF 面板，并在左侧边栏打开 **BBFF 设置**。
 
 ### 快速上手：使用 Hub（仅限 Windows）
 

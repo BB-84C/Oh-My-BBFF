@@ -1,7 +1,8 @@
 # Oh-My-BBFF Widgets
 
 The family root of [Oh-My-BBFF](../../README.md) for the DeepSeek Harness Web UI. It adds the
-right-sidebar status panel (cards), the global notes panel, and the **BBFF settings** page where
+BBFF status panel (cards, opened from the conversation's **BBFF** tab or the right sidebar's
+**+** Start page), the global notes panel, and the **BBFF settings** page in the left sidebar where
 every installed Oh-My-BBFF module contributes its own settings section. It also publishes the
 family contract that the other modules register into, so a module that is installed and enabled
 shows up as a card and a settings section without any extra wiring.
@@ -27,9 +28,10 @@ together ([oh-my-bbff](../oh-my-bbff/README.md)).
 
 ## What you get
 
-- **Status panel** — a right-sidebar tab with one card per installed Oh-My-BBFF module (Team,
-  Memory, Goal, Todos, History, Skills/Tools/MCP exposure, and others). Cards can be shown
-  or hidden, reordered, and docked like any other DSH tab.
+- **Status panel** — opens from the **BBFF** tab in the conversation tab row (under **···** on
+  narrow windows) or from the **BBFF** card on the right sidebar's **+** Start page, with one card
+  per installed Oh-My-BBFF module (Team, Memory, Goal, Todos, History, Skills/Tools/MCP exposure,
+  and others). Cards can be shown or hidden, reordered, and docked inside the panel.
 - **Notes** — a private checklist in the left sidebar. Notes are never injected into a prompt.
   The model can read them only when you explicitly ask, through the `read_user_notes` tool.
 - **BBFF settings** — one page for the whole family: Widgets' own options plus a section from

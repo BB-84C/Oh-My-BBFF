@@ -50,7 +50,7 @@ Method-based skills: brainstorming, writing-plans, test-driven-development, syst
 ![Method skills and the evidence-before-done gate](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/superpowers.gif)
 
 ## You stay in charge
-Everything comes back to the human. The BBFF panel gives you a clear view of the team's state and progress. Cards cover exposed skills, tools and MCP servers, the goal and its history, the Team, team tasks, the decision inbox, agent todos, Memory, Dreaming, and team reports. Settings show the few most important first. Notes are never injected. The UI follows DSH's language, and a new language is one copied file.
+Everything comes back to the human. The BBFF panel opens from the **BBFF** tab in the conversation tab row (under **···** on narrow windows) or from the **BBFF** card on the right sidebar's **+** Start page, giving you a clear view of the team's state and progress. Cards cover exposed skills, tools and MCP servers, the goal and its history, the Team, team tasks, the decision inbox, agent todos, Memory, Dreaming, and team reports. **BBFF settings** in the left sidebar show the few most important settings first. Notes are never injected. The UI follows DSH's language, and a new language is one copied file.
 
 ![The BBFF status panel shows the team card](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/team-card.png)
 
@@ -61,7 +61,7 @@ Everything comes back to the human. The BBFF panel gives you a clear view of the
 | Package | What it is |
 |---|---|
 | `oh-my-bbff` | Family bundle (`1.1.0`) that installs Widgets, Team, Memory, and Superpowers together. |
-| `oh-my-bbff-widgets` | Family root, dockable BBFF panel cards, BBFF settings, and Notes. |
+| `oh-my-bbff-widgets` | Family root, the BBFF status panel and its dockable cards, BBFF settings, and Notes. |
 | `oh-my-bbff-team` | Team management, roles, Lead tools, team task board, and decision inbox. |
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
 | `oh-my-bbff-superpowers` | Eight method-based skills for teams. |
@@ -142,7 +142,7 @@ Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BB
 **First run:**
 1. Choose a workspace folder (a fresh DSH install has none selected).
 2. Turn on **Agent Teams** in the conversation before hiring core seats.
-3. Open the BBFF panel and BBFF settings.
+3. Open the BBFF panel from the conversation's **BBFF** tab (under **···** on narrow windows) or from **+** → Start page → **BBFF** in the right sidebar, and open **BBFF settings** in the left sidebar.
 
 ### Quick start: With Hub (Windows only)
 
