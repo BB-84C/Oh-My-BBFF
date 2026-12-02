@@ -88,11 +88,11 @@ Hub 控制台 (默认 http://127.0.0.1:3079)
  ├── 工作 profile A (独立 DSH 进程) ──► 归属它的工作区 (只加载 Profile A 的插件、工具与 MCP)
  ├── 工作 profile B (独立 DSH 进程) ──► 归属它的工作区 (只加载 Profile B 的插件、工具与 MCP)
  ├── 逃生舱 Escape hatch (独立进程) ──► 纯净原版 DSH + 1 个可移除的 Hub 管理工具 (随时用于排障修复)
- └── 私有后台进程 Private worker    ──► Dreaming Resident (独立在后台审阅和整理记忆)
+ └── Dreaming (只在唯一一个 profile 运行) ──► 在 Hub 页面查看状态并管理设置
 ```
 
-- **一个控制台页面（`http://127.0.0.1:3079`）管全局。** 在网页里创建 profile（从已有 profile 复制，或从纯净 DSH 起步）、添加或更新插件并提前预览影响范围（运行中的 DSH 实例支持时直接热生效）、把工作区及其定时任务迁移到对应 profile、启停或重启实例、查看并配置 Dreaming、配对或吊销设备，以及声明访问地址。多个工作 profile 通过文件锁安全共享同一个 DSH 主目录下的会话记录、Markdown 记忆、笔记和团队配置。
-- **常备纯净逃生舱与独立 Dreaming 进程。** 逃生舱是一个保持原版 DSH 的独立实例（仅附带可随时移除的 `oh-my-bbff-hub-admin` 本地管理 MCP），即使某个工作 profile 的插件配置出问题，也随时能打开逃生舱修复。Dreaming 则运行在专属的后台进程里，不再挂靠日常交互进程。
+- **一个控制台页面（`http://127.0.0.1:3079`）管全局。** 在网页里创建 profile（从已有 profile、纯净 DSH 或纯净 DSH + BBFF 起步），并在创建时直接绑定目录（**Add a folder** 添加新目录，或 **Bring an existing workspace** 从原 profile 迁入已有工作区）。可从 **Locally available plugins** 本地已有插件列表或通过 npm 包名、`file:` 地址安装插件，每次变更前都会先展示审查预览（运行中的实例支持时热生效，已停止的 profile 则在下次启动时生效）。支持审查模板同步更新（列出 **Add**、**Update**、**Removed from base**，同时保留该 profile 自己额外安装的插件）、修改显示名称（内部 profile ID 保持不变）、将不再使用的 profile 移入可恢复区域、启停实例、查看并配置 Dreaming、配对或吊销设备，以及声明访问地址。多个工作 profile 通过文件锁安全共享同一个 DSH 主目录下的会话记录、Markdown 记忆、笔记和团队配置。
+- **常备纯净逃生舱，Dreaming 只在一个 profile 中运行。** 逃生舱是一个保持原版 DSH 的独立实例（仅附带可随时移除的 `oh-my-bbff-hub-admin` 本地管理 MCP），即使某个工作 profile 的插件配置出问题，也随时能打开逃生舱修复。Dreaming 始终只在唯一一个 profile 中运行（选 **Keep my current Web** 时留在原有的 `web` profile，选 **Copy my Web, then reset it** 或 **Start with clean DSH + BBFF** 时运行在模板 profile，不会在复制出的各个 profile 里重复跑），你可以在 Hub 页面查看状态并管理设置。
 - **不接管你的网络。** Hub 默认只监听本机 `127.0.0.1`，绝不改动你的网络路由、防火墙或反向代理。你可以按自己的习惯通过 Tailscale、局域网、自有反向代理暴露访问，或者完全只在本机使用，只需在 **Connections** 卡片里声明你实际使用的访问地址即可。完全不装 Tailscale 也能正常使用。
 - **命令行只有四个子命令。** 日常终端操作只有 `dsh bbff-hub setup`、`dsh bbff-hub status`、`dsh bbff-hub pair` 和 `dsh bbff-hub uninstall`。设备配对码只能在本机命令行签发，手机或远程浏览器配对成功后长期有效，直到你在 Hub 页面手动点击 **Revoke** 吊销。
 
@@ -100,7 +100,7 @@ Hub 控制台 (默认 http://127.0.0.1:3079)
 
 | | 不用 Hub（省心路线） | 使用 Hub（`oh-my-bbff-hub`） |
 |---|---|---|
-| **你能获得什么** | Widgets、Team、Memory、Dreaming 和 Superpowers 全部功能，在单个 DSH profile 与单个进程内开箱即用。 | `oh-my-bbff` 全部功能，外加 `profiles × workspaces` 按工作区隔离工具与 MCP、插件变更影响预览与热生效、独立后台 Dreaming 进程、纯净逃生舱，以及手机与多设备配对。 |
+| **你能获得什么** | Widgets、Team、Memory、Dreaming 和 Superpowers 全部功能，在单个 DSH profile 与单个进程内开箱即用。 | `oh-my-bbff` 全部功能，外加 `profiles × workspaces` 按工作区隔离工具与 MCP、插件变更影响预览与热生效、在 Hub 页面查看并管理只在唯一一个 profile 中运行的 Dreaming、纯净逃生舱，以及手机与多设备配对。 |
 | **代价** | 没有按工作区隔离作用域。所有工作区的所有会话都会加载该 profile 里安装的每一个插件、工具和 MCP 服务，部分工作区的上下文会被毫不相干的工具与 MCP 占用。 | 每个运行中的 profile 都是独立 DSH 进程（同时跑多个 profile 时占用更多内存），且**仅支持 Windows**（`win32`，需 Node.js 22+）。 |
 | **折腾程度** | 直接把 `oh-my-bbff` 装进现有 profile 即可，无需重启 DSH，无需额外后台服务，支持 DSH 运行的所有操作系统。 | 初次接入需先停一次 DSH，运行 `dsh bbff-hub setup`，在 Hub 页面完成 profile 初始化与工作区分配。 |
 
@@ -160,8 +160,12 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
    ```
    `setup` 会注册当前 Windows 用户的计划任务。如果检测到仍有其他 DSH 进程存活或目标端口被占用，它会拒绝启动。
 3. 在 **60 秒内**打开终端打印出的一次性完整登录链接（默认本机地址为 `http://127.0.0.1:3079`）。后续在本机访问时，直接打开 `http://127.0.0.1:3079` 点击 **Continue** 即可。切勿把登录链接或配对码粘贴到日志或聊天记录中。
-4. 在 Hub 页面选择初始化方案。如果你已有自定义过的 `web` profile，默认的 **Keep Web**（`Keep my current Web`）会原封不动保留现有 `web` profile 作为模板，并额外创建一个独立的纯净恢复 profile。如果是全新安装的 DSH，`setup` 会在 `3080` 端口拉起纯净原版 `web` 逃生舱。
-5. 在 **Profiles → Create a profile** 中创建工作 profile（可从现有模板 profile 复制，或从 **Clean DSH** 起步），在 Hub 页面完成 **Switch to multi-profile** 存储隔离切换（新复制的工作 profile 在开启存储隔离前保持停止状态），为各工作 profile 安装 `oh-my-bbff` 与所需插件，并在 **Workspaces** 卡片中分配工作区。
+4. 在 Hub 页面的首次引导中选择三种初始化方案之一：
+   - **Keep my current Web**（默认）：原封不动保留现有 `web` profile 并将其设为模板，同时新增一个独立的纯净逃生舱。
+   - **Copy my Web, then reset it**：把现有 `web` 配置复制为模板，再将 `web` 重置为纯净逃生舱（支持一键 **Undo** 还原）。
+   - **Start with clean DSH + BBFF**：新建预装好 `oh-my-bbff` 的模板与独立纯净逃生舱，原有 `web` 保持不动。
+   执行完整切换后，Hub 页面会自动重连（小型配置约 20 秒）。
+5. 在 **Profiles → Create a profile** 中填写名称并选择起步模板，可在同一步直接配置工作区（**Add a folder** 为该 profile 绑定新目录，或 **Bring an existing workspace** 从当前所属 profile 迁入已有工作区）。需要补充插件时可从 **Locally available plugins** 或输入 npm 包名、`file:` 地址添加（每次都会先展示审查预览，处于停止状态的 profile 会在下次启动时应用），随后直接点击 **Start** 与 **Open** 即可使用——选择 **Keep my current Web** 后无需额外的切换步骤。
 6. 日常管理命令：
    ```bash
    dsh bbff-hub status

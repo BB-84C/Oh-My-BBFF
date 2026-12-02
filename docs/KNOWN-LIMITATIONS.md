@@ -107,18 +107,21 @@ future release.
 
 1. **Lifecycle installation is supported on Windows only (`win32`) and requires Node.js 22+.**
    Other platforms can run `oh-my-bbff` in single-profile mode without the Hub.
-2. **Initial `dsh bbff-hub setup` requires no other DSH process to be running.** Stop your existing
+2. **The Hub web UI is English-only.** Unlike the BBFF panel inside DSH, the Hub page at
+   `http://127.0.0.1:3079` does not switch to Chinese when DSH's language is set to Chinese.
+3. **Initial `dsh bbff-hub setup` requires no other DSH process to be running.** Stop your existing
    DSH process and any launcher that restarts it before running `setup`. Setup also refuses to
    start if an expected port is occupied.
-3. **New copied work profiles stay stopped until multi-profile storage isolation is active.** On
-   the Hub page, **Keep Web** keeps your existing `web` profile unchanged as the template and adds
-   a separate clean recovery profile. **Copy and reset Web** is disabled until backup and restore
-   are verified, and the **Clean DSH + BBFF** source is disabled until a compatible umbrella is
-   pinned.
-4. **Hub-managed work profiles hide the Dreaming card in the DSH Web UI.** Check and configure the
-   private Dreaming worker from the Hub page instead. Each Dreaming wake is limited to 120
-   main-loop model request admissions by default.
-5. **The Hub does not configure networks, firewalls, or reverse proxies.** Declare external URLs in
+4. **Stop other running work profiles before adding a folder under Keep Web.** When another work
+   profile is running, stop it before assigning a new folder so both profiles reopen with the same
+   workspace routing rules.
+5. **Dreaming runs in a single profile rather than in every copied profile.** With **Keep Web**,
+   Dreaming stays in your kept `web` profile. With **Copy my Web, then reset it** or **Start with
+   clean DSH + BBFF**, it runs in the template profile (homes migrated with the older multi-profile
+   switch run it in a separate background worker, and those split work profiles hide the Dreaming
+   card in DSH). Check and configure Dreaming from the Hub page. Each Dreaming wake is limited to
+   120 main-loop model request admissions by default.
+6. **The Hub does not configure networks, firewalls, or reverse proxies.** Declare external URLs in
    the **Connections** card and configure forwarding and HTTPS on your own network or proxy. See
    the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md)
    and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md).

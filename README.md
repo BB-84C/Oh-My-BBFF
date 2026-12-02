@@ -88,11 +88,11 @@ Hub page (default http://127.0.0.1:3079)
  ├── Work profile A (own DSH process) ──► Assigned workspaces (only Profile A's plugins, tools, MCP)
  ├── Work profile B (own DSH process) ──► Assigned workspaces (only Profile B's plugins, tools, MCP)
  ├── Escape hatch   (own DSH process) ──► Clean stock DSH + removable Hub admin tool (for repair)
- └── Private worker (own DSH process) ──► Dreaming Resident (background memory review)
+ └── Dreaming       (runs in 1 profile) ──► Status and settings managed on the Hub page
 ```
 
-- **One control page (`http://127.0.0.1:3079`).** Create profiles (from an existing profile or from clean DSH), add or update plugins with an impact preview (applied live when the running DSH instance supports it), assign and move workspaces with their scheduled tasks, start or stop DSH instances, check and configure Dreaming, pair or revoke devices, and declare how you reach the Hub. Work profiles share your DSH sessions, Markdown memory, Notes, and Team settings safely under file locks.
-- **Always-available escape hatch and private Dreaming.** A clean stock DSH profile (with only the removable `oh-my-bbff-hub-admin` local MCP tool) stays available on its own port to repair things even if a work profile's plugin set breaks. Dreaming runs in its own private background process instead of inside an interactive profile.
+- **One control page (`http://127.0.0.1:3079`).** Create profiles (from an existing profile, clean DSH, or clean DSH + BBFF) and assign folders right in the create form (**Add a folder** or **Bring an existing workspace**). Add plugins from **Locally available plugins** or by npm package or `file:` URL with a review preview first (applied live when supported, or on next start when stopped), review base updates (**Add**, **Update**, **Removed from base**) while keeping each profile's own plugins, change display names without changing internal profile IDs, delete unused profiles into a restorable recovery area, start or stop instances, check and configure Dreaming, pair or revoke devices, and declare how you reach the Hub. Work profiles share your DSH sessions, Markdown memory, Notes, and Team settings safely under file locks.
+- **Always-available escape hatch and single-profile Dreaming.** A clean stock DSH profile (with only the removable `oh-my-bbff-hub-admin` local MCP tool) stays available on its own port to repair things even if a work profile's plugin set breaks. Dreaming runs in a single profile — your kept `web` profile under **Keep my current Web**, or the template profile under **Copy my Web, then reset it** and **Start with clean DSH + BBFF** — never duplicated across copies, and you view and manage its status and settings on the Hub page.
 - **Your network stays yours.** The Hub listens locally by default and never edits your network routes, firewall, or reverse proxy. Expose it over Tailscale, LAN, your own reverse proxy, or keep it on `127.0.0.1`, and list the URLs you use in the **Connections** card. It works with no Tailscale at all.
 - **Four CLI commands.** Everything on the command line fits into `dsh bbff-hub setup`, `dsh bbff-hub status`, `dsh bbff-hub pair`, and `dsh bbff-hub uninstall`. Pairing codes are issued only from the local command line, and a paired phone or browser stays valid until you click **Revoke** on the Hub page.
 
@@ -100,7 +100,7 @@ Hub page (default http://127.0.0.1:3079)
 
 | | Without Hub (low-effort route) | With Hub (`oh-my-bbff-hub`) |
 |---|---|---|
-| **What you get** | Widgets, Team, Memory, Dreaming, and Superpowers running together inside one DSH profile and one process. | Everything in `oh-my-bbff`, plus `profiles × workspaces` tool isolation, live plugin impact previews, a private Dreaming process, a clean escape hatch, and phone/browser pairing. |
+| **What you get** | Widgets, Team, Memory, Dreaming, and Superpowers running together inside one DSH profile and one process. | Everything in `oh-my-bbff`, plus `profiles × workspaces` tool isolation, live plugin impact previews, Dreaming status and settings on the Hub page (running in a single profile), a clean escape hatch, and phone/browser pairing. |
 | **What it costs** | No per-workspace scoping. Every session in every workspace loads every installed plugin, tool, and MCP server, so unrelated tools and MCP definitions take up context in workspaces that do not use them. | One DSH process per running profile (more memory when several profiles run at once) and **Windows only** (`win32`, Node.js 22+). |
 | **Effort** | Install `oh-my-bbff` into your profile. No DSH restart and no extra service. Works on every OS that DSH supports. | Stop DSH once, run `dsh bbff-hub setup`, set up profiles on the Hub page, and assign workspaces. |
 
@@ -160,8 +160,12 @@ Requires **Windows** (`win32`), **Node.js >= 22**, and DeepSeek Harness `>= 0.2.
    ```
    `setup` registers a per-user Windows scheduled task and refuses to start if another DSH process is running or an expected port is occupied.
 3. Open the complete one-time sign-in link printed in the terminal within **60 seconds** (default local Hub address: `http://127.0.0.1:3079`). On later local visits, open `http://127.0.0.1:3079` directly and click **Continue**. Never paste a sign-in link or pairing code into logs or chat.
-4. Pick a bootstrap option on the Hub page. On an existing customized `web` profile, the default **Keep Web** (`Keep my current Web`) leaves your `web` profile untouched as the template and creates a separate clean recovery profile. On a fresh DSH home, `setup` starts the stock `web` escape hatch on port `3080`.
-5. Create work profiles under **Profiles → Create a profile** (from an existing profile or from **Clean DSH**), complete **Switch to multi-profile** so work profiles and the private Dreaming worker run with isolated profile storage (copied profiles stay stopped until storage isolation is active), add `oh-my-bbff` and each profile's plugins, and assign workspaces under **Workspaces**.
+4. Pick one of the three bootstrap options on the Hub page:
+   - **Keep my current Web** (default): keeps your existing `web` profile as it is, marks it as the template, and adds a separate clean escape hatch.
+   - **Copy my Web, then reset it**: copies your `web` setup into a template and resets `web` to a clean escape hatch, with **Undo** available.
+   - **Start with clean DSH + BBFF**: creates a new template with `oh-my-bbff` and a separate clean escape hatch, leaving your existing `web` untouched.
+   After a full switch, the Hub page reconnects by itself (about 20 seconds for a small setup).
+5. Under **Profiles → Create a profile**, enter a name, choose a template to start from, and optionally set up workspaces right there (**Add a folder** for a new folder, or **Bring an existing workspace** to move one from its current profile). Add any extra plugins from **Locally available plugins** or by npm package or `file:` URL (always reviewed first, and applied on next start when stopped), then click **Start** and **Open** — no separate switch step is needed after **Keep my current Web**.
 6. Day-to-day commands:
    ```bash
    dsh bbff-hub status
