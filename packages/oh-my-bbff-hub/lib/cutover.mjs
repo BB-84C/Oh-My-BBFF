@@ -50,6 +50,14 @@ const phases=['preparing','ready','applying','rolling-back','applied','rolled-ba
 const fences=new Set(['preparing','ready','applying','rolling-back','held','failed']);
 export const cutoverTopology=s=>isV2(s)?s.topology.kept?'kept':s.topology.phase:'legacy';
 export const cutoverFrozen=r=>fences.has(r?.phase);
+// Inline ownership requires both matching terminal records. Older worker
+// partitions intentionally retain their original boot contract and digests.
+export function terminalPartitionMatches(partition,switchReceipt){
+  const exact=switchReceipt?.exact, inline=exact?.input?.policy?.worker==='inline';
+  if(partition.worker!=='inline'&&!inline)return true;
+  return inline&&partition.worker==='inline'&&switchReceipt.accepted&&switchReceipt.mutated&&exact.activationId===partition.activationId&&
+    (partition.phase==='armed'&&switchReceipt.phase==='applied'&&exact.direction==='apply'||partition.phase==='rolled-back'&&switchReceipt.phase==='rolled-back'&&exact.direction==='rollback');
+}
 const offWork=r=>['applying','rolling-back'].includes(r?.phase)||r?.phase==='held'&&!!r.accepted;
 
 export function validateCutoverInput(raw,home,hubPort){
@@ -307,7 +315,13 @@ export async function executeCutover({home,apply,rollback,onError=()=>{}}){
     if(record.phase==='held')return record;
     const save=async next=>{await j.save(next);record=next;};
     const step=async id=>save({...record,progress:progress(id,'running',record.direction,!!record.plan.recovery)});
-    const mark=async()=>{if(!record.mutated)await save({...record,mutated:true});};
+    const mark=async()=>{
+      if(!record.mutated)await save({...record,mutated:true});
+      if(record.exact?.input?.policy?.worker==='inline'){
+        const verified=await j.read();
+        if(!verified?.mutated||verified.plan.id!==record.plan.id||verified.operation?.id!==record.operation?.id||verified.phase!==record.phase)throw Error('Prepared switch receipt could not be read back');
+      }
+    };
     try{
       await (record.direction==='apply'?apply:rollback)(record,step,mark);
       await save({...record,phase:record.direction==='apply'?'applied':'rolled-back',previous:null,worker:null,progress:progress('restart','done',record.direction,!!record.plan.recovery),operation:{...record.operation,state:'succeeded',error:null}});

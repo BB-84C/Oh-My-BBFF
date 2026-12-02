@@ -284,7 +284,10 @@ export async function prepareMigration(config,id){
     if(prior){if(prior.phase!=='prepared'||!same(prior.approval,descriptor))throw Error('A different partition operation is already present');return;}
     const key=c.ownership.defaultProfile, stages={[key]:stageRoot(c.roots[key],id)};
     if(await stat(c.frozen)||await stat(c.roots[key])||await stat(stages[key]))throw Error('Unjournaled inline partition path exists');
-    await persist(c,{phase:'prepared',approval:descriptor,stages});
+    const fence={phase:'prepared',approval:descriptor,stages};
+    await persist(c,fence);
+    const check=await loadPartitionRecord(c,c.journal,{required:true});
+    if(!same(check,fence))throw Error('Prepared partition fence could not be read back');
   });
 }
 

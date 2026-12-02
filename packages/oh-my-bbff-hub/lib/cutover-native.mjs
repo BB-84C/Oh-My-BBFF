@@ -181,7 +181,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     const {prior}=observed, src=join(home,'profiles','web'), dst=join(home,'profiles',inlineTemplate);
     if(isV2(prior)||prior.profile!=='web'||Object.keys(prior.instances).length!==1)throw fail('CUTOVER_PHASE','Copy and reset requires the original managed Web setup.');
     await runner(['profiles','bootstrap-clean-host']);
-    const {seal}=JSON.parse(await runner(['profiles','bootstrap-source','web']));
+    const {seal,admin=false}=JSON.parse(await runner(['profiles','switch-source','web']));
     if(await maybe(dst))throw fail('PROFILE_EXISTS',`A previously staged template exists. Keep it by renaming profiles/${inlineTemplate} to an unused sibling on the same volume before trying again.`);
     const escapePort=prior.instances.web.publicPort??config.instancePort;
     if(!Number.isInteger(escapePort))throw fail('PORT_UNVERIFIED','The current Web browser port is not yet verified.');
@@ -194,7 +194,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     const declared=await readSettingsConnections(home,config), stock=declared.public.find(r=>r.role==='instance'&&r.profile==='web');
     const providerOnly=/^\s*(?:-\s+)?(?:name|id):.*(?:provider|agent-default-model)/m.test(await readFile(join(src,'cordis.patch.yml'),'utf8'));
     const instances={web:{autoStart:false,publicPort:escapePort,publish:false,httpsPort:null},[inlineTemplate]:{autoStart:true,publicPort,publish:false,httpsPort:null}};
-    return {input:{policy:inlinePolicy,workProfiles:[inlineTemplate],defaultProfile:inlineTemplate,workspaceRules,overlayFiles:config.overlayFiles??[],instances,escapePort},seal,
+    return {input:{policy:inlinePolicy,workProfiles:[inlineTemplate],defaultProfile:inlineTemplate,workspaceRules,overlayFiles:config.overlayFiles??[],instances,escapePort,...(admin?{adminReinstall:true}:{})},seal,
       origin:{escape:stock?.origin??`http://127.0.0.1:${escapePort}`,template:`http://127.0.0.1:${publicPort}`},entries,providerOnly,docs:{ws,ts},storageSeal:storageApprovalHashes(files)};
   }
   const inlineBundleFacts=input=>Promise.all(['web',input.defaultProfile].map(async k=>JSON.parse(await runner(['profiles','composition-facts',k]))));
@@ -315,14 +315,15 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     if(b.direction==='apply'){
       if(!usesPrivateWorker(input.policy)){
         await runner(['profiles','bootstrap-clean-host']);
-        const fresh=JSON.parse(await runner(['profiles','bootstrap-source','web']));
-        if(fresh.seal!==b.sourceSeal||!same(await overlayRead(input),overlays)||!same(JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile])),b.installed)||!await portIsFree(input.instances[input.defaultProfile].publicPort))throw fail('STALE_PLAN','The source, template, or reviewed browser entry changed.');
+        const fresh=JSON.parse(await runner(['profiles','switch-source','web']));
+        if(!!fresh.admin!==!!input.adminReinstall||fresh.seal!==b.sourceSeal||!same(await overlayRead(input),overlays)||!same(JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile])),b.installed)||!await portIsFree(input.instances[input.defaultProfile].publicPort))throw fail('STALE_PLAN','The source, template, or reviewed browser entry changed.');
         approved((await planProfileState(relocation)).id,b.custodyId,'Profile custody');
         approved((await planMigration(storage)).id,b.migrationId,'Native migration');
         if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline,b.custodySeal),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
-        await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:null},profileState:{id:b.custodyId},instancePolicy:input.instances,
+        await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:null},profileState:{id:b.custodyId},instancePolicy:input.instances,adminReinstall:input.adminReinstall===true,
           connections:await readSettingsConnections(home,config),native:{entry,exe,env},onStep:step,beforeMutation:mark,
           async inspectComposition({profile,overlay}){const result=await seal(input,profile,overlay,{custody:b.custodySeal,after:true});approved(result.digest,b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return result.text;}},adapter);
+        await step('restart');
         return;
       }
       if(!same(await readCutoverInput(home,port),input)||!same(await overlayRead(input),overlays))throw fail('STALE_PLAN','Cutover configuration or overlay bytes changed after confirmation.');
@@ -484,6 +485,13 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
       if(!forward)return;
       must(same(await overlayRead(input),b.overlays),'Common overlay contents differ from the exact approval.');
       if(!exact)return;
+      if(!usesPrivateWorker(input.policy)){
+        const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile};
+        await verifyInlineProfileState(relocation,b.custodyId,await inlineBundleFacts(input));
+        const facts=JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile]));
+        must(same(facts,b.installed),'Installed template facts do not match the exact approval.');
+        return;
+      }
       const facts=await profileFacts(input);
       const custody=await loadPartitionRecord(paths,paths.profileState);
       const expected=structuredClone(b.installed);
@@ -529,7 +537,7 @@ export async function runCutoverWorker({home,port,registration,serviceId}){
     if(r.worker){
       if(sameIdentity(await adapter.inspect(r.worker.pid),r.worker))throw Error('The verified cutover worker is already running');
       const stopped=interruptedCutover(r,fail('CUTOVER_INTERRUPTED','Cutover worker exited. No action was retried.'));
-      await j.save(stopped);return stopped;
+      await j.save(stopped);return stopped.exact?.input?.policy?.worker==='inline'?{...stopped,interruptedOnBoot:true}:stopped;
     }
     const own=await adapter.inspect(process.pid);
     if(!own?.creationKey||!own.ownerId||!own.sessionId||!own.executable||!own.commandLine?.includes(`--service-id ${serviceId}`)||!own.commandLine.includes(home))throw Error('Unable to attest the registered cutover worker');

@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {parse as parseYaml} from 'yaml';
+import {isMap,parse as parseYaml,parseDocument} from 'yaml';
 import {writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
@@ -121,6 +121,10 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       return JSON.stringify({bundles:bundles.map(({id,version,enabled})=>({id,version,enabled})),bundleLayers:hashes,
         versions:Object.fromEntries([...bundles.map(x=>[x.id,x.version]),...resolution.entries.map(x=>[x.name,x.version??null])])});
     }
+    if(argv[0]==='profiles'&&argv[1]==='widgets-routing'&&argv.length===3){
+      const profile=await describe(n,argv[2],true);
+      return JSON.stringify({widgetsRouting:widgetsSupportsRouting(profile.bundles.find(row=>row.id===WIDGETS_ROW))});
+    }
     if(argv[0]==='profiles'&&argv[1]==='capabilities'&&argv.length===3){
       const p=await describe(n,argv[2],true);
       return JSON.stringify(p.bundles.filter(r=>r.enabled&&/^oh-my-bbff(?:-|$)/.test(r.id)).map(({id,sharedHome})=>({id,sharedHome})));
@@ -128,22 +132,45 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-source-stamp'&&argv.length===3){
       return await bootstrapSourceStamp(await profileDir(n,argv[2]),n.boot.PROFILE_PATCH_FILENAME);
     }
-    if(argv[0]==='profiles'&&argv[1]==='bootstrap-source'&&argv.length===3){
+    if(argv[0]==='profiles'&&['bootstrap-source','switch-source'].includes(argv[1])&&argv.length===3){
       const dir=await profileDir(n,argv[2]);
       const profile=await describe(n,argv[2]);
       if(!profile.isWeb)throw sourceBlocked('The source is not a verified native Web profile.');
-      if(profile.bundles.some(x=>x.id===ADMIN_BUNDLE))throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
+      const admin=profile.bundles.find(x=>x.id===ADMIN_BUNDLE);
+      if(admin){
+        if(argv[1]!=='switch-source'||argv[2]!=='web')throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
+        await verifyAdminPackage(await realpath(n.boot.resolveBundleDir('Hub',ADMIN_BUNDLE,n.bin,dir)));
+      }
       const {seal}=await readBootstrapSource(dir,n.boot.PROFILE_PATCH_FILENAME);
-      return JSON.stringify({seal});
+      return JSON.stringify({seal,...(admin?{admin:true}:{})});
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-create'&&argv.length===7){
       const [, ,name,kind,source,expectedSeal,pin]=argv;
       const switchCopy=kind==='switch-copy', copy=kind==='profile'||switchCopy;
       if(!isInstanceProfile(name)||!['profile','switch-copy','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
       const original=copy?await describe(n,source):null;
-      if(original?.bundles.some(x=>x.id===ADMIN_BUNDLE))throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
       const sourceDir=copy?await profileDir(n,source):null;
       const plan=copy?await readBootstrapSource(sourceDir,n.boot.PROFILE_PATCH_FILENAME):null;
+      if(original?.bundles.some(x=>x.id===ADMIN_BUNDLE)){
+        if(!switchCopy||source!=='web')throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
+        await verifyAdminPackage(await realpath(n.boot.resolveBundleDir('Hub',ADMIN_BUNDLE,n.bin,sourceDir)));
+        original.bundles=original.bundles.filter(x=>x.id!==ADMIN_BUNDLE);
+        plan.bundles=plan.bundles.filter(id=>id!==ADMIN_BUNDLE);
+        const at=plan.ids.indexOf(ADMIN_BUNDLE);if(at>=0){plan.ids.splice(at,1);plan.specs.splice(at,1);}
+      }
+      if(switchCopy&&plan.patch){
+        const id='bbff-hub-admin-mcp', text=plan.patch.toString('utf8');
+        const doc=parseDocument(text,{strict:true,uniqueKeys:true,customTags:tags=>tags});
+        const rows=(doc.contents?.items??[]).filter(r=>isMap(r)&&r.get('id')===id);
+        let patch=text;
+        for(const row of rows.reverse()){
+          const start=text.lastIndexOf('\n',row.range[0]-1)+1;
+          if(!/^\s*-\s*$/.test(text.slice(start,row.range[0])))throw sourceBlocked('Hub admin configuration is not a separable top-level patch row.',[id]);
+          patch=patch.slice(0,start)+patch.slice(row.range[2]);
+        }
+        if(patch.includes(id)||patch.includes(ADMIN_BUNDLE))throw sourceBlocked('An indirect Hub admin configuration cannot be separated from the Web patch.',[id]);
+        plan.patch=Buffer.from(patch);
+      }
       let installs=plan?.specs;
       if(switchCopy){
         if(source!=='web'||!original?.isWeb||original.bundles.some(b=>!b.enabled||!b.version))throw sourceBlocked('The Web template has unresolved installed bundle versions.');

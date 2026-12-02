@@ -93,11 +93,11 @@ export async function refreshAdminOptOut(paths,profile,installed,credentials){
   if(marker?.profile===profile&&!installed){await removeAdminGrant(paths,credentials);return true;}
   return false;
 }
-export async function provisionAdminEscape({paths,profile,kind='stock',run,step=()=>{}}){
+export async function provisionAdminEscape({paths,profile,kind='stock',run,step=()=>{},replaceVerifiedSource=false}){
   if(!await adminGrant(paths))return false;
   const markerPath=installFile(paths), marker=await readJson(markerPath);
   const before=JSON.parse(await run(['profiles',kind,profile]));
-  if(marker&&marker.profile===profile&&!before.adminInstalled)return false; // user explicitly removed it
+  if(marker&&marker.profile===profile&&!before.adminInstalled&&!replaceVerifiedSource)return false; // user explicitly removed it
   if(!before.adminInstalled){
     step('artifact');
     // pnpm can hardlink installed Hub files on the same volume. This read

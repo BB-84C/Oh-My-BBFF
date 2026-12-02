@@ -43,7 +43,7 @@ import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
 import {navigationForHub,resolveOpenIntent} from './hub-open-intent.mjs';
 import {normalizeDreamingManage,writesDreaming} from './dreaming-manage.mjs';
-import {createCutover,cutoverTopology,cutoverFrozen,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
+import {createCutover,cutoverTopology,cutoverFrozen,cutoverJournal,terminalPartitionMatches,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
@@ -167,7 +167,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(!base||meta?.createdByHub!==true||meta.derivedFrom!==base.name)throw failure('PARTITION_UNVERIFIED');
       const p=JSON.parse(await profileRunner(['profiles','derivative-root',key,base.name]));
       if(p.storageRoot!==join(paths.home,'profiles',key,'storages')||p.profileDir!==join(paths.home,'profiles',key))throw failure('PARTITION_UNVERIFIED');
-      derivatives.set(key,{...p,name:key,role:'interactive',armSchedules:true});
+      derivatives.set(key,{...p,name:key,role:'interactive',armSchedules:true,...(base.inline?{inline:true}:{})});
     }
     const binding=bindingFor(key), live=row(key)?.launch;
     if(live&&(live.activationDigest!==binding.activationDigest||live.storageRoot!==binding.storageRoot))throw failure('PARTITION_UNVERIFIED');
@@ -178,6 +178,9 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     if(!peers.length)return;
     if(bootstrapRoot(key)&&peers.every(p=>bootstrapRoot(p)))return; // only one customized profile; verified stock recovery mounts no BBFF bundle
     for(const p of [...peers,key]){
+      // Only the stock validator may admit the exact, non-writing admin
+      // bundle. A similarly named bundle in a work profile is not exempt.
+      if(p===snapshot().escapeProfile){await profileRunner(['profiles',recovery(p)?'bootstrap-recovery':'stock',p]);continue;}
       let items;
       try{items=JSON.parse(await profileRunner(['profiles','capabilities',p]));}catch{throw Object.assign(failure('SHARED_HOME_UNVERIFIED'),{message:`Cannot verify installed BBFF capabilities for ${p}.`});}
       if(!Array.isArray(items)||items.some(x=>typeof x?.id!=='string'||typeof x.sharedHome!=='boolean'))throw failure('SHARED_HOME_UNVERIFIED');
@@ -195,14 +198,14 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     // Policy comes from the verified partition receipt, not the profile name
     // or the request. The original work profile preserves its inline plugins.
     const established=partitionRow(key);
-    if(established?.inline){
-      const overlayOptions={armSchedules:true};
-      return {...binding,overlay:partition.overlayFor(established,overlayOptions),assertComposition:stdout=>partition.assertComposition(stdout,established,overlayOptions)};
-    }
     let installed;
-    try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
-    catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
-    const p=partition.verifyMemoryRole(partitionRow(key),installed);
+    if(established?.inline){
+      installed=await profileRunner(['profiles','widgets-routing',key]).then(JSON.parse,()=>({widgetsRouting:false}));
+    }else{
+      try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
+      catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
+    }
+    const p=established?.inline?established:partition.verifyMemoryRole(established,installed);
     const rules=workspaceMoves?.committedRules(snapshot());
     let routingProof=proof;
     if(rules){
@@ -448,7 +451,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       await authorized(key);await assertConcurrency(key);
       const client=await liveManager(key,generation);
       if(remove)return removeLiveBundle(client,remove);
-      return installLiveBundle(client,spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'?key:null});
+      return installLiveBundle(client,spec,{onSaved,sharedHome:launched().length>1,memoryRole:partitionRow(key)?.role==='interactive'&&!partitionRow(key).inline?key:null});
     },
     busy:key=>pending.has(key)||key===DREAMING_PROFILE&&(pending.has('dreaming')||!!workerSupervisor?.isActionPending())||!!supervisors.get(key)?.isActionPending()});
   try{profileEscrow=await openProfileEscrow({paths,store,inspect:key=>profiles.inspect(key),
@@ -779,7 +782,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
           if(ready&&v.status==='READY'&&!v.verificationPending){
             if(requested==='restart'&&v.pid===before.pid)throw failure('LIFECYCLE_UNVERIFIED');
             if(restart)await verifyLiveBundle(await liveManager(key,ready.launch.generation),{name:restart.bundle,version:restart.version},
-              {memoryRole:partitionRow(key)?.role==='interactive'?key:null});
+              {memoryRole:partitionRow(key)?.role==='interactive'&&!partitionRow(key).inline?key:null});
             return;
           }
           if(['CONFLICT','FAILED','UNHEALTHY','BLOCKED'].includes(v.status)&&!startDeferred(v))await rejectStart(ctl);
@@ -942,11 +945,11 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     let actualHome;
     try{actualHome=await realpath(requested.home);}catch(e){if(e.code!=='ENOENT')throw e;actualHome=requested.home;}
     paths=hubPaths(actualHome,profile);
-    let boot=options.cutoverBoot, native, identity;
+    let boot=options.cutoverBoot??await cutoverJournal(actualHome).read(), native, identity;
     if(serviceId&&options.registration&&!relay){
       const {cutoverNative}=await import('./cutover-native.mjs');
       native=cutoverNative({home:actualHome,port,registration:options.registration,adapter,env:options.env});
-      if(boot?.phase==='held'){
+      if(boot?.phase==='held'&&!boot.interruptedOnBoot){
         identity=await adapter.inspect(process.pid);
         if(identity){
           boot=await finishRepairedCutover({home:actualHome,check:()=>native.checkTarget({hubIdentity:identity,requireStopped:true})});
@@ -956,7 +959,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     }
     const pendingPartition=await partition.partitionFence({home:actualHome});
     const maintenance=cutoverFrozen(boot);
-    if(pendingPartition.phase==='pending'&&!options.authorizeTopology&&!maintenance)throw Error('Partition migration is pending; no DSH process was started');
+    if(!options.authorizeTopology&&!maintenance&&(pendingPartition.phase==='pending'||!terminalPartitionMatches(pendingPartition,boot)))throw Error('Partition and switch receipts do not prove a committed topology; no DSH process was started');
     const handoff=join(paths.run,'adopt-only.json');
     let adoptionStamp;
     const discardHandoff=async reason=>{

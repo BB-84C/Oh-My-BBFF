@@ -1,12 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {zstdCompressSync} from 'node:zlib';
+import {waitProcessExit} from '../lib/native-handle.mjs';
+import {ensureAdminGrant,provisionAdminEscape} from '../lib/admin-provision.mjs';
+import {hubPaths} from '../lib/hub-paths.js';
+import {nativeProfileRunner} from '../lib/profiles.mjs';
+import {nativeFixtureActors} from './native-fixture-actors.mjs';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {request} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
-import {applyHubCutover} from '../lib/managed.mjs';
+import {applyHubCutover,managedCommand} from '../lib/managed.mjs';
 import {mkdir,mkdtemp,readFile,writeFile,realpath,rename,lstat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -15,7 +22,7 @@ import {partitionFence} from '../lib/partition-launch.mjs';
 import {applyMigration,partitionPaths,planMigration,applyStorageRollback,planStorageRollback,fingerprint,digest} from '../lib/migrate-storages.mjs';
 import {applyProfileState,planProfileState,planProfileStateRollback,rollbackProfileState} from '../lib/profile-state.mjs';
 import {cutoverJournal,interruptedCutover} from '../lib/cutover.mjs';
-import {cutoverNative,cutoverParentPredatesWorker} from '../lib/cutover-native.mjs';
+import {cutoverNative,cutoverParentPredatesWorker,runCutoverWorker} from '../lib/cutover-native.mjs';
 
 test('cutover refuses a parent PID with a birth newer than the worker',()=>{
   const worker={creationKey:'639000000000000010'};
@@ -176,23 +183,71 @@ test('after applied cutover: configured routes stay verified during a blocked ad
 });
 
 
-test('native Option B creates and seals an inline work template in the normal switch journal',gated,async()=>{
-  const f=await sample(), web=join(f.home,'profiles','web');
+async function stockModel(f,port,tmp){
+  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(SYSTEMROOT|WINDIR|PATH|PATHEXT|COMSPEC|SYSTEMDRIVE|USERNAME|USERDOMAIN|DEEPSEEK_API_KEY)$/i.test(key))),DSH_HOME:f.home,HOME:f.home,USERPROFILE:f.home,APPDATA:f.home,LOCALAPPDATA:f.home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,DSH_TELEMETRY_DISABLED:'1',NO_COLOR:'1'};
+  assert.ok(env.DEEPSEEK_API_KEY,'Authorized machine credential missing');
+  const child=spawn(process.execPath,[f.nativeFile,'--profile','web','--host','127.0.0.1','--port',String(port),'--no-open'],{env,cwd:f.home,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  let launch, output='', errors='';child.stdout.on('data',b=>{output=(output+b).slice(-16384);launch??=output.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/)?.[1];});child.stderr.on('data',b=>{errors=(errors+b).slice(-16384);});
+  let h, probe;
+  try{
+    await once(child,'spawn');const handles=windowsAdapter().handles;
+    probe=handles.open(child.pid);
+    assert.equal(probe?.metadata().parentPid,process.pid);
+    h=handles.open(child.pid,{filetime:probe.filetime,signal:true});
+    assert.ok(h?.active());
+    const wait=async(read)=>{const end=Date.now()+45000;do{assert.ok(h.active(),'Stock Web exited');const x=await read();if(x)return x;await delay(250);}while(Date.now()<end);throw Error('Stock Web observation timed out');};
+    const url=await wait(()=>launch), origin=new URL(url).origin, signed=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(8000)});
+    assert.equal(signed.status,303);const cookie=signed.headers.get('set-cookie').split(';')[0];await signed.body?.cancel();
+    const rpc=async(method,request)=>{const r=await fetch(origin+'/api/'+method,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method,payload:{args:{request}}}),signal:AbortSignal.timeout(8000)});const x=await r.json();assert.equal(r.status,200);assert.equal(x.result?.ok,true,`${method}: ${x.result?.error?.code??'unknown'}`);return x.result.value;};
+    const modelCwd=join(f.home,'model');await mkdir(modelCwd);
+    const {sessionId}=await wait(async()=>{try{return await rpc('session/create',{cwd:modelCwd});}catch(e){if(!e.message.includes('gateway/service-unavailable'))throw e;return null;}});
+    const requestId=randomUUID(), text='Reply with exactly the single word STOCKTURN. No tools or other text.';
+    assert.equal((await rpc('session/prompt',{sessionId,requestId,mode:'queue',content:[{type:'text',text}]})).accepted,true);
+    const proof=await wait(async()=>{
+      const page=await rpc('session/events',{address:{kind:'session',sessionId}}), events=page.records.map(x=>x.event);
+      const assistant=events.find(x=>JSON.stringify(x.data).includes('STOCKTURN')&&JSON.stringify(x.data).includes('"assistant"'));
+      const ended=events.find(x=>x.seq>=0&&/turn.*end$/.test(x.type));
+      if(!ended)return null;
+      assert.ok(assistant,`No Assistant response; events: ${events.map(x=>x.type).join(', ')}`);
+      const configured=events.some(x=>JSON.stringify(x.data).includes('deepseek-official')&&JSON.stringify(x.data).includes('deepseek-flash'));
+      assert.ok(configured,'Persisted turn metadata must identify official DeepSeek Flash');
+      return {sessionId,requestId,origin,pid:child.pid,creationKey:h.filetime,provider:'deepseek-official',model:'deepseek-flash',assistantSeq:assistant.seq,turnEndSeq:ended.seq};
+    });
+    await writeFile(join(f.home,'stock-turn-evidence.json'),JSON.stringify(proof,null,2));console.log('Native stock Web completed one official DeepSeek Flash turn.');
+  }catch(e){
+    const scrub=s=>s.replaceAll(env.DEEPSEEK_API_KEY,'[credential]').replace(/([?&]token=)[\w-]+/g,'$1[redacted]');
+    await writeFile(join(f.home,'stock-boot.log'),scrub(output+'\n'+errors));throw e;
+  }finally{try{if(h?.active())h.terminate();else if(!h&&child.exitCode===null&&child.signalCode===null)child.kill();if(h)assert.ok(await waitProcessExit(h,5000));}finally{h?.close();probe?.close();}}
+}
+
+async function stageOptionB({admin=false}={}){
+  const f=await sample(), web=join(f.home,'profiles','web'), tmp=join(f.home,'fixture-tmp');await mkdir(tmp);
+  const env={...process.env,DSH_HOME:f.home,HOME:f.home,USERPROFILE:f.home,APPDATA:f.home,LOCALAPPDATA:f.home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(f.home,'store'),npm_config_cache:join(f.home,'npm-cache')};
+  if(admin){
+    let secret;
+    const paths=hubPaths(f.home), run=nativeProfileRunner({home:f.home,entry:f.nativeFile,dshNode:process.execPath,env});
+    await ensureAdminGrant(paths,{resolve:async()=>secret?{value:secret}:null,set:async(_key,v)=>{secret=v;}});
+    assert.equal(await provisionAdminEscape({paths,profile:'web',run}),true);
+  }
   const entryPort=await ephemeral();f.restore.instances.web.publicPort=entryPort;
   await json(join(f.home,'hub','state.json'),f.restore);
-  await mkdir(join(f.home,'hub','run'));
+  await mkdir(join(f.home,'hub','run'));await mkdir(join(f.home,'profiles','bbff-hub'));
   await writeFile(join(web,'cordis.patch.yml'),'- id: client-hmr\n  disabled: true\n');
   const registration={home:f.home,entry:f.nativeFile,exe:process.execPath,config:{profile:'web',instancePort:entryPort,overlayFiles:[]}};
-  const tmp=join(f.home,'fixture-tmp');await mkdir(tmp);
   for(const [id,cwd] of Object.entries(f.own.sessionCwds)){
     const dir=join(f.home,'sessions','fixture',id);await mkdir(dir,{recursive:true});
-    await writeFile(join(dir,'session.v4.jsonl'),JSON.stringify({type:'session',version:4,id,cwd})+'\n');
+    await writeFile(join(dir,'session.v4.jsonl.zstd'),zstdCompressSync(Buffer.from(JSON.stringify({type:'session',version:4,id,cwd})+'\n')));
   }
-  const native=cutoverNative({home:f.home,port:f.port,registration,adapter:f.adapter,env:{...process.env,DSH_HOME:f.home,HOME:f.home,USERPROFILE:f.home,APPDATA:f.home,LOCALAPPDATA:f.home,TEMP:tmp,TMP:tmp,TMPDIR:tmp}});
+  const native=cutoverNative({home:f.home,port:f.port,registration,adapter:f.adapter,env});
   const prior=f.restore, preview=await native.planDraft('apply',{prior},null,'copy-reset-web');
   const record={direction:'apply',prior,plan:preview};
   const original=(await lstat(f.paths.legacy,{bigint:true})).ino;
   const approved=await native.planExact('apply',record,f.cfg.inspectOffline);
+  return {f,native,record,approved,preview,original,entryPort,tmp,registration};
+}
+
+test('native Option B creates and seals an inline work template in the normal switch journal',gated,async()=>{
+  const {f,native,record,approved,preview,original,entryPort,tmp}=await stageOptionB();
   const steps=[];let firstMarker=false;
   await native.boot({...record,exact:approved.binding},async step=>steps.push(step),async()=>{firstMarker=true;});
   assert.equal(firstMarker,true);assert.deepEqual(steps.slice(0,3),['verify','profile-state','storage']);
@@ -201,7 +256,8 @@ test('native Option B creates and seals an inline work template in the normal sw
   assert.equal((await partitionFence({home:f.home})).phase,'armed');
   const previous={direction:'apply',phase:'applied',exact:approved.binding,plan:{id:fingerprint(approved.binding),direction:'apply'},accepted:'fixture',mutated:true};
   for(const name of ['workspace.json','schedule.json'])assert.deepEqual(await readFile(join(f.home,'profiles',state.defaultWorkProfile,'storages',name)),await readFile(join(f.paths.frozen,name)));
-  await mkdir(f.paths.legacy);
+  if(process.env.DSH_HUB_B_MODEL_FIXTURE==='1')await stockModel(f,entryPort,tmp);
+  await mkdir(f.paths.legacy,{recursive:true});
   const empty={unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}};
   await json(join(f.paths.legacy,'workspace.json'),empty);
   const extra={record:{id:'escape-only',title:'Escape only',scheduledAt:'2039-12-24T12:00:00.000Z'},status:'paused',target:{kind:'new'}};
@@ -214,4 +270,140 @@ test('native Option B creates and seals an inline work template in the normal sw
   assert.deepEqual(restored.tables.tasks['escape-only'],extra);
   assert.deepEqual(restored.tables.tasks.ordinary,f.doc.tables.tasks.ordinary);
   assert.equal((await load(join(f.home,'hub','state.json'))).schemaVersion,1);
+});
+
+test('native Option B restores unused Web by identity and names sealed changes on both sides',gated,async()=>{
+  const {f,native,record,approved,preview}=await stageOptionB(), web=join(f.home,'profiles','web');
+  const sourceBytes=await readFile(join(web,'cordis.patch.yml')), sourceBirth=(await lstat(web,{bigint:true})).ino;
+  await native.boot({...record,exact:approved.binding},async()=>{},async()=>{});
+  const state=await load(join(f.home,'hub','state.json'));
+  const previous={direction:'apply',phase:'applied',exact:approved.binding,plan:{id:fingerprint(approved.binding),direction:'apply'},accepted:'fixture',mutated:true};
+  const reverse={direction:'rollback',prior:state,previous,plan:await native.planDraft('rollback',{prior:state},previous)};
+  const edits=[join(web,'owner-note.txt'),join(f.home,'profiles',preview.input.defaultProfile,'owner-note.txt')];
+  for(const file of edits)await writeFile(file,'independent edit');
+  const beforeFile=await readFile(f.paths.journal);
+  await assert.rejects(native.planExact('rollback',reverse,f.cfg.inspectOffline),e=>e.code==='UNDO_PROFILE_CHANGED'&&/web\/owner-note.txt/.test(e.message)&&/template\/owner-note.txt/.test(e.message)&&/Keep this setup/.test(e.message));
+  assert.deepEqual(await readFile(f.paths.journal),beforeFile);
+  for(const [i,file] of edits.entries())await rename(file,join(f.home,`parked-fixture-edit-${i}`));
+  const undo=await native.planExact('rollback',reverse,f.cfg.inspectOffline);
+  await native.boot({...reverse,exact:undo.binding},async()=>{},async()=>{});
+  assert.equal((await lstat(web,{bigint:true})).ino,sourceBirth);
+  assert.deepEqual(await readFile(join(web,'cordis.patch.yml')),sourceBytes);
+  assert.deepEqual(await load(join(f.paths.legacy,'schedule.json')),f.doc);
+  assert.equal((await partitionFence({home:f.home})).phase,'rolled-back');
+});
+
+test('native Option B keeps stock Web separate, installs admin only there, and refuses a manual template writer',gated,async()=>{
+  const {f,native,record,approved,preview,registration,tmp}=await stageOptionB({admin:true}), {home,port}=f;
+  const template=preview.input.defaultProfile, stock=join(home,'profiles','web');
+  assert.equal(approved.binding.input.adminReinstall,true);
+  await native.boot({...record,exact:approved.binding},async()=>{},async()=>{});
+  const env={...process.env,DSH_HOME:home,HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp};
+  const run=nativeProfileRunner({home,entry:f.nativeFile,dshNode:process.execPath,env});
+  assert.equal(JSON.parse(await run(['profiles','stock','web'])).adminInstalled,true);
+  assert.ok(!JSON.parse(await run(['profiles','composition-facts',template])).bundles.some(b=>b.id==='oh-my-bbff-hub-admin'));
+  assert.ok((await lstat(join(stock,'node_modules','oh-my-bbff-hub-admin','package.json'))).isFile());
+  const exact=approved.binding, plan={...preview,id:fingerprint(exact),direction:'apply',exact:true};
+  await cutoverJournal(home).save({...record,phase:'applied',accepted:new Date().toISOString(),mutated:true,plan,progress:[],exact});
+  const actors=nativeFixtureActors(f.adapter), manually=new Set();
+  const adapter={...f.adapter,inventory:async reason=>{const r=await windowsAdapter().inventory(reason);return {...r,processes:r.processes.filter(p=>actors.owns(p)||[...manually].some(h=>h.pid===p.pid&&h.metadata().creationKey===p.creationKey)||p.commandLine?.toLowerCase().includes(home.toLowerCase())),uninspectablePids:[]};}};
+  const wait=async(label,fn)=>{const end=Date.now()+30000;let last;do{const r=await fn();if(r)return r;await delay(150);}while(Date.now()<end);throw Error(label+' was not observed');};
+  let hub, latest;
+  const startManually=async(profile,exercise)=>{
+    const p=await ephemeral(), args=[f.nativeFile,'--profile',profile,'--host','127.0.0.1','--port',String(p),'--no-open'];
+    const child=spawn(process.execPath,args,{env,cwd:home,windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let probe,handle,stdout='';child.stdout.on('data',x=>{stdout=(stdout+x).slice(-4000);});child.stderr.resume();
+    try{
+      await once(child,'spawn');probe=f.adapter.handles.open(child.pid);assert.equal(probe?.metadata().parentPid,process.pid);
+      handle=f.adapter.handles.open(child.pid,{filetime:probe.filetime,signal:true});assert.ok(handle?.active());manually.add(handle);
+      const url=await wait(profile+' manual login',()=>{assert.ok(handle.active());return stdout.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/)?.[1];});
+      const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(6000)});assert.equal(response.status,303);await response.body?.cancel();
+      return await exercise(handle,p);
+    }finally{try{if(handle?.active())handle.terminate();else if(!handle&&child.exitCode===null&&child.signalCode===null)child.kill();if(handle)assert.ok(await waitProcessExit(handle,5000));}finally{manually.delete(handle);handle?.close();probe?.close();}}
+  };
+  try{
+    hub=await serveHub({home,port,registration,serviceId:'4'.repeat(32),adapter,env,entry:f.nativeFile,launchOps:actors.launchOps});
+    const signin=await fetch(await hub.launchUrl(),{redirect:'manual'}), cookie=signin.headers.get('set-cookie').split(';')[0], origin=`http://127.0.0.1:${port}`;
+    const request=async(path,value)=>{const r=await fetch(origin+path,{method:value?'POST':'GET',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:value?JSON.stringify(value):null,signal:AbortSignal.timeout(7000)});return {status:r.status,value:await r.json()};};
+    const rows=async()=>{latest=(await request('/api/v1/instances')).value.instances;return latest;};
+    const ready=await wait('template READY',async()=>{const row=(await rows())?.find(x=>x.profile===template);return row?.status==='READY'&&row;});
+    const active=await load(join(home,'hub','state.json'));
+    const templateStorage=join(home,'profiles',template,'storages');
+    assert.equal(active.instances[template].launch.storageRoot,templateStorage);
+    const expected=await readFile(join(templateStorage,'schedule.json'));
+    await startManually('web',async()=>{
+      assert.equal(ready.pid,(await rows()).find(x=>x.profile===template).pid);
+      assert.ok((await lstat(f.paths.legacy)).isDirectory());
+      assert.deepEqual(await readFile(join(templateStorage,'schedule.json')),expected);
+    });
+    await startManually(template,async h=>{
+      const action=await request('/api/v1/instances/web/actions',{action:'start'});
+      assert.ok([202,409].includes(action.status),JSON.stringify(action));
+      const refused=await wait('escape Start refused',async()=>{const row=(await rows()).find(x=>x.profile==='web');return ['BLOCKED','CONFLICT','FAILED'].includes(row.status)&&row;});
+      const evidence=JSON.stringify(refused);
+      assert.match(evidence,/writer/i);assert.match(evidence,new RegExp(`\\b${h.pid}\\b`));assert.equal(refused.pid,null);
+    });
+  }catch(e){throw Error(`${e.message}; last instance states ${JSON.stringify(latest)}`,{cause:e});}
+  finally{try{await hub?.close();}finally{await actors.dispose();}}
+  assert.deepEqual((await adapter.inventory()).processes,[]);
+});
+
+for(const cut of ['profile-state','storage','restart'])test(`native Option B cold stop at ${cut} launches no ordinary profile`,gated,async()=>{
+  const {f,record,approved,preview,original,registration,tmp}=await stageOptionB(), {home,port}=f;
+  const originalWeb=(await lstat(join(home,'profiles','web'),{bigint:true})).ino;
+  const serviceId='3'.repeat(32), marker=join(home,'cutpoint.json'), journal=cutoverJournal(home);
+  const exact=approved.binding, plan={...preview,id:fingerprint(exact),direction:'apply',exact:true};
+  const operation={id:randomUUID(),direction:'apply',state:'pending'};
+  await journal.save({...record,phase:'applying',accepted:new Date().toISOString(),mutated:false,plan,operation,progress:[],exact});
+  const imports=p=>new URL('../lib/'+p,import.meta.url).href;
+  const code=`
+    import {writeFile} from 'node:fs/promises';
+    import {cutoverNative} from ${JSON.stringify(imports('cutover-native.mjs'))};
+    import {cutoverJournal,executeCutover} from ${JSON.stringify(imports('cutover.mjs'))};
+    import {windowsAdapter} from ${JSON.stringify(imports('windows.mjs'))};
+    const {home,port,registration,marker,cut}=JSON.parse(process.argv[1]), raw=windowsAdapter(), worker=await raw.inspect(process.pid);
+    const adapter={...raw,inventory:async reason=>{const r=await raw.inventory(reason);return {...r,processes:r.processes.filter(p=>p.pid!==process.pid&&p.commandLine?.toLowerCase().includes(home.toLowerCase())),uninspectablePids:[]};}};
+    const j=cutoverJournal(home), r=await j.read();await j.save({...r,worker});
+    const native=cutoverNative({home,port,registration,adapter});
+    await executeCutover({home,async apply(rec,step,mark){await native.boot(rec,async id=>{await step(id);if(id===cut){await writeFile(marker,JSON.stringify({id,pid:process.pid}));await new Promise(()=>setInterval(()=>{},60000));}},mark);}});
+  `;
+  const env={...process.env,DSH_HOME:home,HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp};
+  const child=spawn(process.execPath,['--input-type=module','-e',code,JSON.stringify({home,port,registration,marker,cut})],{env,cwd:home,windowsHide:true,stdio:'ignore'});
+  let h,probe;
+  try{
+    await once(child,'spawn');probe=f.adapter.handles.open(child.pid);assert.equal(probe?.metadata().parentPid,process.pid);
+    h=f.adapter.handles.open(child.pid,{filetime:probe.filetime,signal:true});assert.ok(h?.active());
+    const deadline=Date.now()+25000;
+    for(;;){
+      const hit=await load(marker).catch(e=>['ENOENT','SyntaxError'].includes(e.code??e.name)?null:Promise.reject(e));
+      if(hit){assert.deepEqual(hit,{id:cut,pid:child.pid});break;}
+      assert.ok(h.active()&&Date.now()<deadline,`Cut point ${cut} was not reached: ${JSON.stringify((await journal.read())?.operation)}`);await delay(40);
+    }
+    const live=await journal.read(), fence=await partitionFence({home});
+    assert.equal(live.phase,'applying');assert.equal(live.mutated,true);assert.equal(fence.activationId,exact.activationId);
+    if(cut==='restart'){
+      assert.equal(fence.phase,'armed');assert.equal((await load(join(home,'hub','state.json'))).defaultWorkProfile,preview.input.defaultProfile);
+      assert.equal((await lstat(join(home,'profiles',preview.input.defaultProfile,'storages'),{bigint:true})).ino,original);
+    }else{
+      assert.equal(fence.phase,'pending');assert.equal((await lstat(f.paths.legacy,{bigint:true})).ino,original);
+      assert.equal((await lstat(join(home,'profiles','web'),{bigint:true})).ino===originalWeb,cut==='profile-state');
+    }
+    h.terminate();assert.equal(await waitProcessExit(h,5000),true);
+    const boot=await runCutoverWorker({home,port,registration,serviceId});
+    assert.equal(boot.phase,'held');assert.equal(boot.interruptedOnBoot,true);
+    const seen=[];
+    const hub=await serveHub({home,port,serviceId,registration,cutoverBoot:boot,adapter:f.adapter,env,entry:f.nativeFile,launchOps(){seen.push('ordinary launch constructed');throw Error(seen[0]);}});
+    try{
+      const login=await fetch(await hub.launchUrl(),{redirect:'manual'}), cookie=login.headers.get('set-cookie').split(';')[0];
+      const r=await fetch(`http://127.0.0.1:${port}/api/v1/cutover`,{headers:{Cookie:cookie}}), body=await r.json();
+      assert.equal(r.status,200);assert.equal(body.phase,'held');assert.equal(body.repair.status,'STOPPED');
+      assert.equal(hub.supervisor.view().pid,null);assert.deepEqual(seen,[]);
+      for(const command of ['setup','uninstall'])await assert.rejects(managedCommand(command,{},{home,adapter:f.adapter,service(){throw Error('Lifecycle should not be invoked');}}),/Finish cutover recovery/);
+    }finally{await hub.close();}
+    if(cut==='restart'){
+      await writeFile(join(home,'hub','cutover.json'),'{unreadable');
+      await assert.rejects(serveHub({home,port,adapter:f.adapter,entry:f.nativeFile,launchOps(){throw Error('ordinary start');}}),/JSON/);
+      for(const command of ['setup','uninstall'])await assert.rejects(managedCommand(command,{},{home,adapter:f.adapter,service(){throw Error('Lifecycle should not be invoked');}}),/Finish cutover recovery/);
+    }
+  }finally{try{if(h?.active())h.terminate();else if(!h&&child.exitCode===null&&child.signalCode===null)child.kill();if(h)assert.ok(await waitProcessExit(h,5000));}finally{h?.close();probe?.close();}}
 });

@@ -26,7 +26,7 @@ import {createLaunchOps} from './launch.mjs';
 import {connectionRoutes,effectiveConnections,normalizeConnections,readLegacyExposure} from './remote/connections.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
-import {cutoverJournal,cutoverFrozen} from './cutover.mjs';
+import {cutoverJournal,cutoverFrozen,terminalPartitionMatches} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
 import {adminGrant,adminSetupWarning,ensureAdminGrant,hasVerifiedAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
@@ -179,7 +179,7 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
 
 /** Consumes two explicitly approved offline digests. There is no automatic
  * upgrade or destructive public CLI path to this function. */
-export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,connections,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=windowsAdapter()){
+export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,connections,adminReinstall=false,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=windowsAdapter()){
   home=await realpath(home);
   const inspectOffline=cutoverInspector(adapter,{hubPort});
   await requireOffline(inspectOffline,home);
@@ -195,7 +195,7 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,act
     await onStep('profile-state');await applyProfileState(relocation,profileState.id);
     await onStep('storage');await applyMigration(migration,activation.id);
     const paths=hubPaths(home), run=nativeProfileRunner({home,entry:native.entry,dshNode:native.exe,env:native.env});
-    if(await adminGrant(paths))await provisionAdminEscape({paths,profile:PROFILE,run});
+    if(await adminGrant(paths))await provisionAdminEscape({paths,profile:PROFILE,run,replaceVerifiedSource:adminReinstall});
     const facts=await Promise.all([PROFILE,ownership.defaultProfile].map(async key=>JSON.parse(await run(['profiles','composition-facts',key]))));
     await sealInlineProfileState(relocation,profileState.id,facts);
   }else{
@@ -292,7 +292,8 @@ export async function managedCommand(command,options={},deps={}){
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);
     const cutover=await cutoverJournal(home).read().catch(()=>({phase:'held'}));
-    if(cutoverFrozen(cutover)||(await partitionFence({home})).phase==='pending')throw Error('Finish cutover recovery before changing the Hub installation. No service was stopped.');
+    const cutoverFence=await partitionFence({home});
+    if(cutoverFrozen(cutover)||cutoverFence.phase==='pending'||!terminalPartitionMatches(cutoverFence,cutover))throw Error('Finish cutover recovery before changing the Hub installation. No service was stopped.');
     if(command==='uninstall'){
       if(!saved)return {installed:false};
       const cutover=await cutoverJournal(home).read();
