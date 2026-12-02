@@ -2,8 +2,8 @@
 
 This page lists what does not work yet, what is bounded on purpose, and what comes from DeepSeek
 Harness itself rather than from Oh-My-BBFF. It applies to the current release family, which
-requires **DeepSeek Harness 0.2.2 or newer**. Facts only. Nothing here is a promise about a future
-release.
+requires **DeepSeek Harness 0.2.2-rc.2 or newer**. Facts only. Nothing here is a promise about a
+future release.
 
 ## First run and clean install
 
@@ -32,22 +32,23 @@ release.
 
 ## Installing the family bundle
 
-1. **The Plugins page lists only `oh-my-bbff` when the bundle is installed.** The five member
+1. **The Plugins page lists only `oh-my-bbff` when the bundle is installed.** The four member
    packages are dependencies of the bundle and do not get their own rows there. To switch a single
    module off, add a disable entry for its row to the profile patch
    (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`), or install that module on its own instead of
    the bundle.
-2. **The bundle pins the five member packages to one release.** Updating one member on its own can
+2. **The bundle pins the four member packages to one release.** Updating one member on its own can
    leave the profile with a version the bundle was not tested with. Update the bundle instead.
 3. **Install either the bundle or the individual packages, not both.** A mixed install keeps one
    loader row per plugin and the later layer wins, so the result works but the version that runs
    may not be the one you expect.
-4. **Removing the bundle removes the five member packages from the profile as well.** Nothing of
+4. **Removing the bundle removes the four member packages from the profile as well.** Nothing of
    the family stays loaded afterwards.
 5. **The Web UI Add-plugin path uses the running DSH server's package manager settings.** If the
    profile's package store was created with different package manager settings, the install can
    fail with an unexpected-store error. Install from the same DSH installation that will run the
    plugins, or use the terminal command.
+
 ## Agent Teams
 
 1. **Agent Teams must be on in the conversation before the Lead can hire core seats.** The Team
@@ -91,14 +92,6 @@ release.
 4. **Notes never enter a prompt automatically.** The model can read them only through the
    `read_user_notes` tool, and only when you explicitly ask.
 
-## Scope
-
-1. **Scope is an availability control, not a sandbox or a secrecy boundary.** It decides what a
-   workspace exposes. It does not restrict what a process can read or execute.
-2. **Path matching is textual.** Symlinks and junctions are not resolved, and matching is
-   case-insensitive on Windows.
-3. **A session's root scope is fixed when the session starts.**
-
 ## Superpowers and the SDK
 
 1. **Superpowers skill metadata is cached by DSH.** Skill bodies reload on every load, but catalog
@@ -111,11 +104,11 @@ release.
 1. **Cold session reads are not incremental.** Reading a session that is not loaded decodes its
    whole compressed log. Oh-My-BBFF's routine team, roster and card views avoid these reads. The
    native subagent panel still performs them, so very large teams can feel slower there.
-2. **Tools, MCP servers and skills are scoped per profile, not per workspace.** Oh-My-BBFF Scope
-   adds workspace availability rules on top. It cannot change the native scoping.
+2. **Tools, MCP servers and skills are scoped per profile, not per workspace.** Oh-My-BBFF cannot
+   change the native scoping.
 3. **DSH disables a plugin whose declared DSH version range does not match the running DSH.** The
-   packages declare `engines.dsh >= 0.2.2`, so a DSH upgrade beyond that range re-enables them
-   normally, and a DSH downgrade disables them.
+   packages declare `engines.dsh >= 0.2.2-rc.2`, so 0.2.2 release candidates and every later
+   version satisfy them, and a DSH downgrade below that range disables them.
 4. **A hot reload during an in-flight agent turn can stop that turn.** Nothing runs and nothing is
    corrupted, so re-send the task. Install or upgrade while no agent turn is running.
 5. **Custom presets that name a plugin row retired by a DSH upgrade fail validation** for every
