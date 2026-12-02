@@ -4,10 +4,10 @@ import {basename,isAbsolute,join} from 'node:path';
 import {writeFileAtomic} from './atomic.mjs';
 import {vetPartitionPath} from './migrate-storages.mjs';
 import {WORKSPACE_FILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
-import {isInstanceProfile} from './state.mjs';
-import {planWorkspaceMove} from './workspace-move.mjs';
-import {workspaceAuthority} from './bootstrap-topology.mjs';
-import {containsPath,pathKey} from './workspace-routing.js';
+import {DREAMING_PROFILE,isInstanceProfile} from './state.mjs';
+import {planWorkspaceMove,replaceArchiveSlice} from './workspace-move.mjs';
+import {keptWebLayout,workspaceAuthority} from './bootstrap-topology.mjs';
+import {containsPath,pathKey,workspaceOwner} from './workspace-routing.js';
 
 const names=[WORKSPACE_FILE,SCHEDULE_FILE];
 const fail=(code,message=code,status=409)=>Object.assign(Error(message),{code,status});
@@ -17,9 +17,10 @@ const shape=x=>digest(JSON.stringify(x));
 const ruleShape=rules=>shape(rules.map(({path,profile})=>({path:pathKey(path),profile})).sort((a,b)=>b.path.length-a.path.length||a.path.localeCompare(b.path)));
 const absent=async file=>{try{await lstat(file);return false;}catch(e){if(e.code==='ENOENT')return true;throw e;}};
 const isAdd=r=>r.kind==='add'&&r.from===null;
-const affected=r=>isAdd(r)?[r.to]:[r.from,r.to];
+const affected=r=>[...new Set([...(isAdd(r)?[r.to]:[r.from,r.to]),...(r.related??[])])];
 const applied=r=>r.phase==='committed'||r.phase==='resolved'&&r.resolution==='after';
-const runtime=(s,keys)=>keys.map(k=>[s.instances[k]?.desired,s.instances[k]?.launch?.generation??null]);
+const instance=(s,key)=>key===DREAMING_PROFILE?s.worker:s.instances[key];
+const runtime=(s,keys)=>keys.map(k=>[instance(s,k)?.desired,instance(s,k)?.launch?.generation??null]);
 const ended=r=>!!r&&!r.launch&&!r.process&&!r.operation&&r.desired==='stopped';
 const hashPair=(a,b)=>[...names.map(n=>digest(a[n])),...names.map(n=>digest(b[n]))];
 async function bytes(home,file,limit=16*1024*1024){
@@ -55,7 +56,7 @@ export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,
 
 /** One confirmed move, one preserved receipt. Interrupted writes are held
  * for the recovery manual, never replayed automatically. */
-export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verifyOffline,start,readSessionCwds,busy=()=>false,writeNative=save,now=Date.now}){
+export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verifyOffline,start,readSessionCwds,readArchiveCwds, extraParticipants=()=>[],guardWidgets=async()=>{},busy=()=>false,writeNative=save,now=Date.now}){
   const root=join(paths.run,'workspace-moves'), plans=new Map(), receipts=new Map();
   const receiptFile=id=>join(root,id,'receipt.json');
   const writeReceipt=async record=>{await save(paths.home,receiptFile(record.id),JSON.stringify(record)+'\n');receipts.set(record.id,record);};
@@ -64,11 +65,20 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     for(const name of await readdir(root))if(guid.test(name)){
       const file=receiptFile(name);if(await absent(file))continue;
       const r=JSON.parse(await bytes(paths.home,file,256*1024));
-      if(r?.version!==1||r.id!==name||r.homeId!==store.snapshot().homeId||!(isAdd(r)||isInstanceProfile(r.from)&&r.from!==r.to)||!isInstanceProfile(r.to)||!['prepared','committed','resolved'].includes(r.phase)||r.phase==='resolved'&&!['before','after'].includes(r.resolution))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','A workspace move receipt is unreadable.');
+      if(r?.version!==1||r.id!==name||r.homeId!==store.snapshot().homeId||r.related!==undefined&&(!Array.isArray(r.related)||r.related.some(k=>!isInstanceProfile(k)&&k!==DREAMING_PROFILE))||!(isAdd(r)||isInstanceProfile(r.from)&&r.from!==r.to)||!isInstanceProfile(r.to)||!['prepared','committed','resolved'].includes(r.phase)||r.phase==='resolved'&&!['before','after'].includes(r.resolution))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','A workspace move receipt is unreadable.');
       receipts.set(name,r);
     }
   }
-  const held=key=>[...receipts.values()].some(r=>r.phase==='prepared'&&(r.from===key||r.to===key));
+  const held=key=>[...receipts.values()].some(r=>r.phase==='prepared'&&affected(r).includes(key));
+  const currentParties=(p,s)=>[...new Set([...(isAdd(p)?[p.to,...(p.owner!==p.to?[p.owner]:[])]:[p.from,p.to]),...extraParticipants(s)])];
+  const related=r=>r.related?.length?{related:r.related}:{};
+  const readyToWrite=async(keys)=>{
+    for(const key of keys)if(!ended(instance(store.snapshot(),key))||!await verifyOffline(key))throw fail('WORKSPACE_WRITER_UNVERIFIED','The affected profiles could not be verified stopped.');
+  };
+  function priorOwnerRoot(key,s){
+    if(keptWebLayout(s)&&key===s.profile)return join(paths.home,'storages');
+    return verifiedRoot(key,s);
+  }
   function verifiedRoot(key,state){
     const p=binding(key);
     if(!isInstanceProfile(key)||key===state.escapeProfile||!state.instances[key]||p?.role!=='interactive'||p.storageRoot!==join(paths.home,'profiles',key,'storages'))throw fail('WORKSPACE_MOVE_UNVERIFIED','Choose two verified work storage roots.');
@@ -91,19 +101,31 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
       return {path:physical,key:pathKey(physical),birth:String(st.dev)+':'+String(st.ino)};
     }catch{throw fail('WORKSPACE_DIRECTORY_UNVERIFIED','Select an existing folder without a symbolic link or junction.');}
   }
-  async function addPreimage(root){
-    await vetPartitionPath(paths.home,root,{required:true});
+  async function addPreimage(root,{rootMayBeAbsent=false}={}){
+    await vetPartitionPath(paths.home,root,{required:!rootMayBeAbsent});
     const file=join(root,WORKSPACE_FILE);
     if(await absent(file))return null;
     return bytes(paths.home,file);
   }
-  function addBytes(before,path,id,at){
-    const w=before===null?{unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}}:JSON.parse(before);
-    const emptySchedule=Buffer.from(JSON.stringify({unit:{name:'schedule',version:2},global:null,tables:{tasks:{}}}));
-    const {g,ws}=readStorages({[WORKSPACE_FILE]:Buffer.from(JSON.stringify(w)),[SCHEDULE_FILE]:emptySchedule});
-    if(Object.values(ws).some(r=>pathKey(r.path)===pathKey(path)))throw fail('WORKSPACE_ALREADY_ASSIGNED','This folder is already registered; move its workspace instead.');
-    ws[id]={path,title:basename(path),sessionIds:[],createdAt:at,updatedAt:at};g.workspaceIds.push(id);
-    return Buffer.from(JSON.stringify({...w,global:g,tables:{workspaces:ws}},null,2)+'\n');
+  function workspaceBytes(bytes){
+    const w=bytes===null?{unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}}:JSON.parse(bytes);
+    const schedule=Buffer.from(JSON.stringify({unit:{name:'schedule',version:2},global:null,tables:{tasks:{}}}));
+    return readStorages({[WORKSPACE_FILE]:Buffer.from(JSON.stringify(w)),[SCHEDULE_FILE]:schedule});
+  }
+  async function planAdd(p,s){
+    const storage=verifiedRoot(p.to,s), sourceRoot=priorOwnerRoot(p.owner,s), before=await addPreimage(storage);
+    const source=sourceRoot===storage?before:await addPreimage(sourceRoot,{rootMayBeAbsent:keptWebLayout(s)&&p.owner===s.profile});
+    const {w,g,ws,pins,archives}=workspaceBytes(before), sourceArchives=workspaceBytes(source).archives;
+    if(Object.values(ws).some(r=>pathKey(r.path)===p.folder.key))throw fail('WORKSPACE_ALREADY_ASSIGNED','This folder is already registered; move its workspace instead.');
+    if(sourceRoot!==storage){
+      const transferred=new Set(), old={defaultProfile:p.defaultProfile,workspaceRules:s.workspaceRules}, next={...old,workspaceRules:p.workspaceRules};
+      const sessionCwds=await readArchiveCwds?.([...new Set([...sourceArchives,...archives])])??{};
+      for(const [id,cwd] of Object.entries(sessionCwds))if(containsPath(p.folder.key,pathKey(cwd))&&workspaceOwner(old,cwd)===p.owner&&workspaceOwner(next,cwd)===p.to)transferred.add(id);
+      if(transferred.size)g.archivedSessionIds=replaceArchiveSlice(sourceArchives,archives,transferred);
+      if(pins.some(id=>g.archivedSessionIds?.includes(id)))throw fail('WORKSPACE_MOVE_COLLISION','Resolve conflicting pin and archive markers at the destination first.');
+    }
+    ws[p.workspaceId]={path:p.folder.path,title:basename(p.folder.path),sessionIds:[],createdAt:p.at,updatedAt:p.at};g.workspaceIds.push(p.workspaceId);
+    return {storage,sourceRoot,source,before,next:Buffer.from(JSON.stringify({...w,global:g,tables:{workspaces:ws}},null,2)+'\n')};
   }
   const addHash=b=>b===null?null:digest(b);
   function guard(s,p){
@@ -121,7 +143,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     const s=store.snapshot(), keys=affected(r), stamp=ruleShape(s.workspaceRules);
     try{
       const authority=isAdd(r)?workspaceAuthority(s):s.topology?.phase==='partitioned'?s.topology.activationId:null;
-      if(!authority||authority!==r.activationId||keys.some(k=>!ended(s.instances[k])))return failed('The affected profiles must be verified stopped under the original storage authority.');
+      if(!authority||authority!==r.activationId||keys.some(k=>!ended(instance(s,k))))return failed('The affected profiles must be verified stopped under the original storage authority.');
       for(const k of keys)if(!await verifyOffline(k))return failed('A possible writer has not been ruled out.');
       if(isAdd(r)){
         const root=join(paths.home,'profiles',r.to,'storages'), b=await addPreimage(root), fp=addHash(b);
@@ -138,7 +160,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
       if(typeof ws!=='string'||!Array.isArray(ids)||!Object.hasOwn(docs[target].ws,ws)||Object.hasOwn(docs[1-target].ws,ws)||pathKey(docs[target].ws[ws].path)!==pathKey(r.path)||
         docs.flatMap(d=>Object.values(d.ws)).filter(w=>pathKey(w.path)===pathKey(r.path)).length!==1||
         ids.some(id=>!Object.hasOwn(docs[target].ts,id)||Object.hasOwn(docs[1-target].ts,id)))return failed('The saved workspace or tasks do not have exactly one verified owner.');
-      const now=store.snapshot();if(workspaceAuthority(now)!==r.activationId||ruleShape(now.workspaceRules)!==stamp||keys.some(k=>!ended(now.instances[k])))return failed('The registered state changed during this check.');
+      const now=store.snapshot();if(workspaceAuthority(now)!==r.activationId||ruleShape(now.workspaceRules)!==stamp||keys.some(k=>!ended(instance(now,k))))return failed('The registered state changed during this check.');
       return {id,kind:'workspace-move',from:r.from,to:r.to,canResolve:true,outcome,manualUrl:'/api/v1/cutover/manual'};
     }catch{return failed('Could not verify both physical storage roots and their receipt.');}
   }
@@ -150,7 +172,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
   }
   return {
     held,check,resolve:resolveRepair,
-    repairs:()=>[...receipts.values()].filter(r=>r.phase==='prepared').map(r=>({id:r.id,from:r.from,to:r.to})),
+    repairs:()=>[...receipts.values()].filter(r=>r.phase==='prepared').map(r=>({id:r.id,from:r.from,to:r.to,...related(r)})),
     committedRules(s){
       const authority=workspaceAuthority(s);
       const newest=[...receipts.values()].filter(r=>applied(r)&&r.homeId===s.homeId&&r.activationId===authority).sort((a,b)=>b.finishedRevision-a.finishedRevision)[0];
@@ -164,75 +186,82 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     },
     async previewAdd({profile,path,expectedRevision},actor){
       if(!isInstanceProfile(profile)||typeof actor!=='string'||typeof expectedRevision!=='string')throw fail('BAD_REQUEST','Choose a profile and an existing folder.',400);
-      const observed=await catalog(), s=store.snapshot(), requiresStop=!ended(s.instances[profile]);
+      const observed=await catalog(), s=store.snapshot();let profilesToStop=[];
       if(observed.revision!==expectedRevision)throw fail('STALE_REVISION','Workspace ownership changed; review the folder again.');
       try{
         const activationId=workspaceAuthority(s);
         if(!activationId||[...receipts.values()].some(r=>r.phase==='prepared'))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','A verified setup without pending workspace recovery is required.');
-        if(busy(profile))throw fail('ACTION_PENDING','Wait for the profile’s current action to finish.');
         const folder=await newFolder(path), routeConflict=s.workspaceRules.some(r=>pathKey(r.path)===folder.key||r.profile!==profile&&(containsPath(pathKey(r.path),folder.key)||containsPath(folder.key,pathKey(r.path))));
         const owner=observed.items.find(r=>pathKey(r.path)===folder.key||r.profile!==profile&&(containsPath(pathKey(r.path),folder.key)||containsPath(folder.key,pathKey(r.path))));
         if(owner||routeConflict)throw fail('WORKSPACE_ALREADY_ASSIGNED',owner?`This folder overlaps a workspace in ${owner.profile}; use Move for its existing workspace.`:'This folder overlaps an existing workspace assignment; use Move for an existing workspace.');
-        const storage=verifiedRoot(profile,s), before=await addPreimage(storage), workspaceId=randomUUID(), at=new Date(now()).toISOString();
-        const after=addBytes(before,folder.path,workspaceId,at), rules=[...s.workspaceRules,{path:folder.path,profile}].sort((a,b)=>pathKey(b.path).length-pathKey(a.path).length||pathKey(a.path).localeCompare(pathKey(b.path)));
-        const p={kind:'add',from:null,to:profile,actor,folder,storage,workspaceId,at,homeId:s.homeId,activationId,rulesBefore:ruleShape(s.workspaceRules),rulesAfter:ruleShape(rules),workspaceRules:rules,before:addHash(before),after:addHash(after),priorRuntime:runtime(s,[profile]),expectedRevision,until:now()+120_000};
+        const defaultProfile=keptWebLayout(s)?s.profile:s.defaultWorkProfile;
+        const priorOwner=workspaceOwner({defaultProfile,workspaceRules:s.workspaceRules},folder.path);
+        const rules=[...s.workspaceRules,{path:folder.path,profile}].sort((a,b)=>pathKey(b.path).length-pathKey(a.path).length||pathKey(a.path).localeCompare(pathKey(b.path)));
+        const p={kind:'add',from:null,to:profile,owner:priorOwner,defaultProfile,actor,folder,workspaceId:randomUUID(),at:new Date(now()).toISOString(),homeId:s.homeId,activationId,rulesBefore:ruleShape(s.workspaceRules),rulesAfter:ruleShape(rules),workspaceRules:rules,expectedRevision,until:now()+120_000};
+        const parties=currentParties(p,s);profilesToStop=parties.filter(k=>!ended(instance(s,k)));
+        if(parties.some(busy))throw fail('ACTION_PENDING','Wait for the affected profiles to finish their current actions.');
+        await guardWidgets();
+        const {storage,sourceRoot,source,before,next}=await planAdd(p,s);
+        Object.assign(p,{parties,storage,sourceRoot,sourceHash:addHash(source),before:addHash(before),after:addHash(next),priorRuntime:runtime(s,parties)});
         for(const [id,other] of plans)if(other.until<=now())plans.delete(id);
         if(plans.size>=64)throw fail('ACTION_PENDING','Wait for an earlier workspace review to expire.');
         const planId=randomUUID();plans.set(planId,p);
-        return {planId,profile,path:folder.path,requiresStop,canApply:true,blockers:[]};
-      }catch(e){return {planId:null,profile,path,requiresStop,canApply:false,blockers:[{code:e.status?e.code:'WORKSPACE_MOVE_UNVERIFIED',reason:e.status?e.message:'The workspace storage could not be verified.'}]};}
+        return {planId,profile,path:folder.path,profilesToStop,requiresStop:!!profilesToStop.length,canApply:true,blockers:[]};
+      }catch(e){return {planId:null,profile,path,profilesToStop,requiresStop:!!profilesToStop.length,canApply:false,blockers:[{code:e.status?e.code:'WORKSPACE_MOVE_UNVERIFIED',reason:e.status?e.message:'The workspace storage could not be verified.'}]};}
     },
     prepareAdd({planId,confirm},actor){
       if(confirm!==true||typeof planId!=='string')throw fail('CONFIRMATION_REQUIRED','Confirm adding this folder.');
       const p=plans.get(planId);
       if(!p||!isAdd(p)||p.actor!==actor||p.until<=now())throw fail('STALE_PLAN','Review the folder again.');
       plans.delete(planId);
-      return {to:p.to,run:async()=>{
-        const s=store.snapshot(), key=p.to;guard(s,p);
-        if(shape(runtime(s,[key]))!==shape(p.priorRuntime)||(await catalog()).revision!==p.expectedRevision||[...receipts.values()].some(r=>r.phase==='prepared'))throw fail('STALE_PLAN','Workspace ownership or instance state changed; review the folder again.');
-        const resume=s.instances[key].desired==='running';
-        let record,stoppedHere=false;
+      return {to:p.to,participants:p.parties,run:async()=>{
+        const s=store.snapshot(), key=p.to, keys=p.parties;guard(s,p);
+        if(shape(currentParties(p,s))!==shape(keys)||shape(runtime(s,keys))!==shape(p.priorRuntime)||(await catalog()).revision!==p.expectedRevision||[...receipts.values()].some(r=>r.phase==='prepared'))throw fail('STALE_PLAN','Workspace ownership or instance state changed. Review the folder again.');
+        await guardWidgets();
+        const resume=keys.filter(k=>instance(s,k)?.desired==='running'), stoppedHere=[];
+        let record;
         try{
-          if(!ended(store.snapshot().instances[key])){await stop(key);stoppedHere=true;}
-          const current=store.snapshot();guard(current,p);
-          if(!ended(current.instances[key])||!await verifyOffline(key))throw fail('WORKSPACE_WRITER_UNVERIFIED','The profile’s writer could not be ruled out.');
-          if(verifiedRoot(key,current)!==p.storage||shape(await newFolder(p.folder.path))!==shape(p.folder))throw fail('STALE_PLAN','The directory changed; review the folder again.');
-          const before=await addPreimage(p.storage), next=addBytes(before,p.folder.path,p.workspaceId,p.at);
-          if(addHash(before)!==p.before||addHash(next)!==p.after||(await catalog()).revision!==p.expectedRevision)throw fail('STALE_PLAN','Native storage changed while stopping; review the folder again.');
+          for(const k of keys)if(!ended(instance(store.snapshot(),k))){await stop(k);stoppedHere.push(k);}
+          const current=store.snapshot();guard(current,p);await readyToWrite(keys);
+          if(shape(await newFolder(p.folder.path))!==shape(p.folder))throw fail('STALE_PLAN','The directory changed. Review the folder again.');
+          const {storage,sourceRoot,source,before,next}=await planAdd(p,current);
+          if(storage!==p.storage||sourceRoot!==p.sourceRoot||addHash(source)!==p.sourceHash||addHash(before)!==p.before||addHash(next)!==p.after||(await catalog()).revision!==p.expectedRevision)throw fail('STALE_PLAN','Native storage or session ownership changed while stopping. Review the folder again.');
           await vetPartitionPath(paths.home,paths.run,{required:true});await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await vetPartitionPath(paths.home,root,{required:true});
           const id=randomUUID(), slot=join(root,id);await mkdir(slot,{mode:0o700});
           if(before!==null)await save(paths.home,join(slot,'0-before-'+WORKSPACE_FILE),before);
           await save(paths.home,join(slot,'0-after-'+WORKSPACE_FILE),next);
-          if(!await verifyOffline(key)||addHash(await addPreimage(p.storage))!==p.before)throw fail('WORKSPACE_WRITER_UNVERIFIED','A possible writer appeared before the workspace write.');
-          record={version:1,kind:'add',id,from:null,to:key,path:p.folder.path,workspaceId:p.workspaceId,homeId:p.homeId,activationId:p.activationId,phase:'prepared',before:p.before,after:p.after,rulesBefore:p.rulesBefore,rulesAfter:p.rulesAfter,workspaceRules:p.workspaceRules,taskIds:[]};
+          await readyToWrite(keys);await guardWidgets();
+          if(addHash(await addPreimage(p.storage))!==p.before||addHash(await addPreimage(p.sourceRoot,{rootMayBeAbsent:keptWebLayout(s)&&p.owner===s.profile}))!==p.sourceHash)throw fail('STALE_PLAN','Archive ownership changed before writing. Review the folder again.');
+          record={version:1,kind:'add',id,from:null,to:key,related:keys.filter(k=>k!==key),path:p.folder.path,workspaceId:p.workspaceId,homeId:p.homeId,activationId:p.activationId,phase:'prepared',before:p.before,after:p.after,rulesBefore:p.rulesBefore,rulesAfter:p.rulesAfter,workspaceRules:p.workspaceRules,taskIds:[]};
           await writeReceipt(record);
           await writeNative(paths.home,join(p.storage,WORKSPACE_FILE),next);
           if(addHash(await addPreimage(p.storage))!==p.after)throw fail('WORKSPACE_MOVE_UNVERIFIED');
-          let revision;await store.mutate(state=>{guard(state,p);if(!ended(state.instances[key]))throw fail('WORKSPACE_WRITER_UNVERIFIED');state.workspaceRules=p.workspaceRules;revision=state.revision+1;});
+          let revision;await store.mutate(state=>{guard(state,p);if(keys.some(k=>!ended(instance(state,k))))throw fail('WORKSPACE_WRITER_UNVERIFIED');state.workspaceRules=p.workspaceRules;revision=state.revision+1;});
           await writeReceipt({...record,phase:'committed',finishedRevision:revision});
         }catch(e){
           if(record&&receipts.get(record.id)?.phase==='prepared')throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','Workspace registration stopped after writing; use the recovery guide before starting this profile.');
-          if(stoppedHere&&resume&&ended(store.snapshot().instances[key]))await store.mutate(state=>{if(ended(state.instances[key]))state.instances[key].desired='running';});
+          if(stoppedHere.length)await store.mutate(state=>{for(const k of stoppedHere)if(resume.includes(k)&&ended(instance(state,k)))instance(state,k).desired='running';});
           throw e;
         }
-        if(resume)try{await start(key);}catch{throw fail('WORKSPACE_MOVED_START_FAILED','The folder was added, but the profile did not restart; open its status for details.');}
+        const result=await Promise.allSettled(resume.map(start));
+        if(result.some(r=>r.status==='rejected'))throw fail('WORKSPACE_MOVED_START_FAILED','The folder was added, but an affected profile did not restart. Check its status.');
       }};
     },
     async preview({workspaceId,from,to,expectedRevision},actor){
       if(typeof actor!=='string'||!isInstanceProfile(from)||!isInstanceProfile(to)||from===to||typeof workspaceId!=='string'||typeof expectedRevision!=='string')throw fail('BAD_REQUEST','Choose a workspace and a different profile.',400);
       const observed=await catalog(), s=store.snapshot(), item=observed.items.find(x=>x.workspaceId===workspaceId&&x.profile===from);
       if(observed.revision!==expectedRevision||!item)throw fail('STALE_REVISION','Workspace ownership changed. Review it again.');
-      const keys=[from,to], profilesToStop=keys.filter(k=>!ended(s.instances[k]));
-      const p={from,to,path:item.path,workspaceId,actor,priorRuntime:runtime(s,keys),homeId:s.homeId,activationId:s.topology?.activationId,rulesBefore:ruleShape(s.workspaceRules),until:now()+120_000};
+      const keys=currentParties({from,to},s), profilesToStop=keys.filter(k=>!ended(instance(s,k)));
+      const p={from,to,path:item.path,workspaceId,actor,parties:keys,priorRuntime:runtime(s,keys),homeId:s.homeId,activationId:s.topology?.activationId,rulesBefore:ruleShape(s.workspaceRules),until:now()+120_000};
       let plan;try{
         guard(s,p);
         if([...receipts.values()].some(r=>r.phase==='prepared'))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','Resolve the held workspace move first.');
-        if([from,to].some(busy))throw fail('ACTION_PENDING','Wait for both profiles to finish their current actions.');
-        plan=await planFor(p,s);
+        if(keys.some(busy))throw fail('ACTION_PENDING','Wait for the affected profiles to finish their current actions.');
+        await guardWidgets();plan=await planFor(p,s);
       }catch(e){return {planId:null,from,to,path:item.path,profilesToStop,canApply:false,blockers:[{code:e.status?e.code:'WORKSPACE_MOVE_UNVERIFIED',reason:e.status?e.message:'The native storage could not be verified.'}]};}
       for(const [id,value] of plans)if(value.until<=now())plans.delete(id);
       if(plans.size>=64)throw fail('ACTION_PENDING');
-      const planId=randomUUID();plans.set(planId,{...p,before:plan.before,roots:plan.roots});
+      const planId=randomUUID();plans.set(planId,{...p,before:plan.before,roots:plan.roots,after:hashPair(plan.result.source,plan.result.target)});
       return {planId,from,to,path:item.path,profilesToStop,canApply:true,blockers:[]};
     },
     prepare({planId,confirm},actor){
@@ -240,28 +269,29 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
       const p=plans.get(planId);
       if(!p||isAdd(p)||p.actor!==actor||p.until<=now())throw fail('STALE_PLAN','Review the move again.');
       plans.delete(planId);
-      return {from:p.from,to:p.to,run:async()=>{
-        const keys=[p.from,p.to], prior=store.snapshot();guard(prior,p);
-        if(shape(runtime(prior,keys))!==shape(p.priorRuntime))throw fail('STALE_PLAN','Instance state changed. Review the move again.');
-        const resumeKeys=keys.filter(k=>prior.instances[k]?.desired==='running');
+      return {from:p.from,to:p.to,participants:p.parties,run:async()=>{
+        const keys=p.parties, prior=store.snapshot();guard(prior,p);
+        if(shape(currentParties(p,prior))!==shape(keys)||shape(runtime(prior,keys))!==shape(p.priorRuntime))throw fail('STALE_PLAN','Instance state changed. Review the move again.');
+        await guardWidgets();
+        const resumeKeys=keys.filter(k=>instance(prior,k)?.desired==='running');
         if([...receipts.values()].some(r=>r.phase==='prepared'))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','An earlier move still needs recovery.');
         const initial=await planFor(p,store.snapshot());
         if(shape(initial.before)!==shape(p.before)||shape(initial.roots)!==shape(p.roots))throw fail('STALE_PLAN','Workspace or schedules changed. Review the move again.');
         const stoppedHere=[];let record, touchedNative=false;
         try{
-        for(const key of keys)if(!ended(store.snapshot().instances[key])){stoppedHere.push(key);await stop(key);}
+        for(const key of keys)if(!ended(instance(store.snapshot(),key))){await stop(key);stoppedHere.push(key);}
         for(const key of keys)if(!await verifyOffline(key))throw fail('WORKSPACE_WRITER_UNVERIFIED','Could not verify both profile writers stopped.');
         const s=store.snapshot();guard(s,p);
-        if(keys.some(key=>!ended(s.instances[key])))throw fail('WORKSPACE_WRITER_UNVERIFIED');
+        if(keys.some(key=>!ended(instance(s,key))))throw fail('WORKSPACE_WRITER_UNVERIFIED');
         const final=await planFor(p,s);
-        if(shape(final.before)!==shape(p.before)||shape(final.roots)!==shape(p.roots))throw fail('STALE_PLAN','Storage changed while stopping the profiles. Review the move again.');
+        if(shape(final.before)!==shape(p.before)||shape(final.roots)!==shape(p.roots)||shape(hashPair(final.result.source,final.result.target))!==shape(p.after))throw fail('STALE_PLAN','Storage changed while stopping the profiles. Review the move again.');
         await vetPartitionPath(paths.home,paths.run,{required:true});await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
         await vetPartitionPath(paths.home,root,{required:true});
         const id=randomUUID(), slot=join(root,id);await mkdir(slot,{mode:0o700});
         const backups=[final.source,final.target], outputs=[final.result.source,final.result.target];
         for(let i=0;i<2;i++)for(const name of names){await save(paths.home,join(slot,`${i}-before-${name}`),backups[i][name]);await save(paths.home,join(slot,`${i}-after-${name}`),outputs[i][name]);}
-        for(const key of keys)if(!await verifyOffline(key))throw fail('WORKSPACE_WRITER_UNVERIFIED','A writer appeared during workspace move preparation.');
-        record={version:1,id,homeId:p.homeId,activationId:p.activationId,from:p.from,to:p.to,path:p.path,workspaceId:p.workspaceId,taskIds:final.result.taskIds,phase:'prepared',before:p.before,after:hashPair(...outputs),rulesBefore:p.rulesBefore,rulesAfter:ruleShape(final.result.workspaceRules),workspaceRules:final.result.workspaceRules};
+        await readyToWrite(keys);await guardWidgets();
+        record={version:1,id,homeId:p.homeId,activationId:p.activationId,from:p.from,to:p.to,related:keys.filter(k=>k!==p.from&&k!==p.to),path:p.path,workspaceId:p.workspaceId,taskIds:final.result.taskIds,phase:'prepared',before:p.before,after:hashPair(...outputs),rulesBefore:p.rulesBefore,rulesAfter:ruleShape(final.result.workspaceRules),workspaceRules:final.result.workspaceRules};
         await writeReceipt(record);
         let revision;
           for(let i=0;i<2;i++)for(const name of names){
@@ -271,7 +301,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
             if(digest(await bytes(paths.home,dest))!==digest(outputs[i][name]))throw fail('WORKSPACE_MOVE_UNVERIFIED');
           }
           await store.mutate(next=>{
-            guard(next,p);if(keys.some(k=>!ended(next.instances[k])))throw fail('WORKSPACE_WRITER_UNVERIFIED');
+            guard(next,p);if(keys.some(k=>!ended(instance(next,k))))throw fail('WORKSPACE_WRITER_UNVERIFIED');
             next.workspaceRules=final.result.workspaceRules;revision=next.revision+1;
           });
           await writeReceipt({...record,phase:'committed',finishedRevision:revision});
@@ -280,7 +310,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
             if(record&&receipts.get(record.id)?.phase==='prepared')try{await resolveRepair(record.id);}catch{throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','The prepared move is held until the saved preimages verify.');}
             // No native bytes were issued. Restore the prior intent for only
             // those profiles successfully stopped; leave uncertain stops held.
-            await store.mutate(s=>{for(const key of stoppedHere)if(ended(s.instances[key]))s.instances[key].desired=prior.instances[key].desired;});
+            await store.mutate(s=>{for(const key of stoppedHere)if(ended(instance(s,key)))instance(s,key).desired=instance(prior,key).desired;});
             throw e;
           }
           throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','The move needs repair. Both original storage preimages were preserved and both profiles are held stopped.');

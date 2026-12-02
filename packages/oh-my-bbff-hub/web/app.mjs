@@ -1341,6 +1341,7 @@ function paintAtlas(){
 
 const when=ms=>new Date(ms).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'});
 const DREAM_HEALTH={
+  'archive-policy-unavailable':'Dreaming skipped its review because the archived sessions could not be verified.',
   'writer-held':'Another DeepSeek Harness has the Dreaming session open. Dreaming cannot run a review until that session is released.',
   'state-unavailable':'The Hub could not read Dreaming’s state.',
   'schedule-unavailable':'The Hub could not read the review schedule.',
@@ -2235,7 +2236,7 @@ async function profileToolsSubmit(){
     $('profileToolsForm').hidden=true;$('profileToolsReview').hidden=false;
     put($('profileToolsTitle'),bring?'Review workspace move':'Review folder assignment');
     put($('profileToolsIntro'),bring?`${profileDisplay(prior.profile)} → ${profileDisplay(to)}`:`Add a new workspace to ${profileDisplay(to)}.`);
-    cutoverList($('profileToolsReview'),[p.path,...(p.profilesToStop?.length?[`The Hub will briefly stop ${p.profilesToStop.map(profileDisplay).join(' and ')}.`]:[]),...(!bring&&p.requiresStop===true?[`The Hub will briefly stop ${profileDisplay(to)}.`]:[]),...blockers]);
+    cutoverList($('profileToolsReview'),[p.path,...(p.profilesToStop?.length?[`The Hub will briefly stop ${p.profilesToStop.map(profileDisplay).join(' and ')}.`]:[]),...(!bring&&!p.profilesToStop?.length&&p.requiresStop===true?[`The Hub will briefly stop ${profileDisplay(to)}.`]:[]),...blockers]);
     next.hidden=p.canApply!==true||!!blockers.length;
     if(!next.hidden){profileTools.plan={id:p.planId,path:p.path,workspaceId:prior?.workspaceId,revision};put(next,bring?'Move workspace':'Add folder');}
     $('profileToolsBack').focus();

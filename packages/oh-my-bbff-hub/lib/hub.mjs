@@ -42,6 +42,8 @@ import {adminPortOverride,provisionAdminEscape} from './admin-provision.mjs';
 import {openProfileEscrow} from './profile-escrow.mjs';
 import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
+import {archivePolicyFor,inlineArchiveOverlay,assertArchiveOverlay} from './dreaming-archive-policy.mjs';
+import {requireWorkspaceArchiveCapability} from './workspace-archive-capability.mjs';
 import {navigationForHub,resolveOpenIntent} from './hub-open-intent.mjs';
 import {normalizeDreamingManage,writesDreaming} from './dreaming-manage.mjs';
 import {createCutover,cutoverTopology,cutoverFrozen,cutoverJournal,terminalPartitionMatches,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput,timeCutover} from './cutover.mjs';
@@ -76,7 +78,7 @@ const actionReasons={
   WORKSPACE_KEEP_REQUIRED:'Keep the current setup before assigning folders to a profile created after the switch, so an older Undo cannot miss the new profile.',CONFIRMATION_REQUIRED:'Review and explicitly confirm this change.',PROFILE_PINNED:'Keep the current setup before deleting this profile.',PROFILE_ESCROW_UNVERIFIED:'Hub could not verify the profile’s directory or recovery storage.',WORKSPACE_MOVE_UNVERIFIED:'Hub could not verify the native storage for this folder.',NATIVE_PROFILE_CHANGED:'The running profile changed; open a new review.',PARTITION_UNVERIFIED:'Hub could not verify a separate storage root for this profile.',
   NATIVE_PLUGIN_REFUSED:'DSH refused this plugin change; check the bundle and review again.',NATIVE_PLUGIN_UNAVAILABLE:'Hub could not verify the running profile’s plugin manager.',NATIVE_PLUGIN_RESTART_PENDING:'Restart this profile to finish its pending plugin change.',NATIVE_PLUGIN_OUTCOME_UNKNOWN:'DSH did not confirm the result; reload the installed plugins before retrying.',NATIVE_BBFF_ARCHIVE_REQUIRED:'Use a verified local BBFF archive for this live change.',NATIVE_ARCHIVE_UNVERIFIED:'Hub could not verify the selected local archive.',BASE_UNAVAILABLE:'The recorded base profile is unavailable.'
 };
-const trustedReasonCodes=new Set(['PROFILE_WRITER_UNVERIFIED','PROFILE_MAPPED','PROFILE_TEMPLATE','PROFILE_RUNNING','PROFILE_PENDING','PROFILE_STORAGE_UNVERIFIED','PROFILE_ESCROW_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','WORKSPACE_DIRECTORY_UNVERIFIED','WORKSPACE_ALREADY_ASSIGNED','WORKSPACE_MOVE_UNVERIFIED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED']);
+const trustedReasonCodes=new Set(['WORKSPACE_WIDGETS_UPDATE_REQUIRED','WORKSPACE_MOVE_COLLISION','PROFILE_WRITER_UNVERIFIED','PROFILE_MAPPED','PROFILE_TEMPLATE','PROFILE_RUNNING','PROFILE_PENDING','PROFILE_STORAGE_UNVERIFIED','PROFILE_ESCROW_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','WORKSPACE_DIRECTORY_UNVERIFIED','WORKSPACE_ALREADY_ASSIGNED','WORKSPACE_MOVE_UNVERIFIED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED']);
 const actionReason=(e,kind,local)=>local&&e.startIssue?.message||local&&trustedReasonCodes.has(e.code)&&e.message!==e.code&&e.message||actionReasons[e.code]||({['profile-delete']:'Hub could not move this profile to recovery storage; check its current status and recovery details.', ['profile-restore']:'Hub could not restore this profile; check its name and recovery receipt.', ['workspace-add']:'Hub could not register this folder; check the target profile and reopen the review.', ['base-sync']:'Hub could not finish the base update; review what is now installed in the target profile.', bundles:'Hub could not verify the plugin change; reload its installed plugin list before retrying.'})[kind]||'Hub could not verify the result; reload the affected item before retrying.';
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local,profileEscrow:local,moveWorkspaces:local,openIntent:true});
 
@@ -190,7 +192,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   const profileRunner=options.profileRunner??nativeProfileRunner({home:paths.home,entry:options.entry,dshNode:options.dshNode,env:options.env});
   const authorized=async(key,{start=false}={})=>{
     if(profileEscrow?.holds(key))throw failure('PROFILE_ESCROW_REPAIR_REQUIRED');
-    if(workspaceMoves?.held(key))throw failure('WORKSPACE_MOVE_REPAIR_REQUIRED');
+    if(workspaceMoves?.held(key)||start&&key===residentProfile(snapshot())&&workspaceMoves?.repairs().length)throw failure('WORKSPACE_MOVE_REPAIR_REQUIRED');
     const current=snapshot(), role=key===current.escapeProfile?'escape':key===DREAMING_PROFILE?'dreaming':'work';
     if(start&&role==='work'&&recoveryCatalogHold)throw Object.assign(failure('RECOVERY_CATALOG_UNVERIFIED',503),{message:catalogReason});
     if(current.profiles[key]?.unverified)throw failure('PROFILE_READBACK_FAILED');
@@ -246,15 +248,40 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const p={name:key,role:'interactive'}, foreignSessionRouting=optionalLaunchRouting(p,{profiles:[p],routingOwnership:{workProfiles,defaultProfile:PROFILE,workspaceRules:rules??[]}},{widgetsAvailable:supported.widgetsRouting===true,onWarning:onError});
     return foreignSessionRouting?{foreignSessionRouting,hubNavigation:navigationForHub(hubRoute(),port)}:{};
   }
+  function residentProfile(s){
+    if(keptWebLayout(s))return PROFILE;
+    return proof?.inline?proof.routingOwnership.defaultProfile:proof?.profiles.some(p=>p.name===DREAMING_PROFILE)?DREAMING_PROFILE:null;
+  }
+  const confirmedWorkKeys=s=>Object.keys(s.instances).filter(k=>k!==s.escapeProfile&&(keptWebLayout(s)?keptWeb(k)||copy(k):!needsBinding(k)&&!s.profiles[k]?.unverified));
+  async function dreamingArchiveFor(key){
+    const s=snapshot();
+    if(key!==residentProfile(s)||!workspaceAuthority(s)||!await profileRunner(['profiles','dreaming-archive-capability',key]).then(JSON.parse))return null;
+    if(recoveryCatalogHold||!workspaceMoves||workspaceMoves.repairs().length)throw failure('WORKSPACE_MOVE_REPAIR_REQUIRED');
+    const inlineWeb=keptWebLayout(s), policy=inlineWeb?{defaultProfile:PROFILE,workspaceRules:[]}:proof.routingOwnership;
+    const rules=workspaceMoves.committedRules(s)??policy.workspaceRules;
+    const workProfiles=[];
+    for(const name of confirmedWorkKeys(s)){
+      const r=inlineWeb?{storageRoot:bootstrapRoot(name)}:(partitionRow(name)??(await authorized(name),partitionRow(name)));
+      if(!r?.storageRoot)throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+      workProfiles.push({name,storageRoot:r.storageRoot,mayBeAbsent:inlineWeb&&name===PROFILE});
+    }
+    if(snapshot().revision!==s.revision)throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+    return archivePolicyFor(paths.home,{defaultProfile:policy.defaultProfile,workspaceRules:rules,...(policy.dreamingCwd?{privateWorkspace:{path:policy.dreamingCwd,profile:DREAMING_PROFILE}}:{})},workProfiles);
+  }
+  async function inlineArchive(key,policy){
+    if(!policy)return '';
+    return inlineArchiveOverlay(await profileRunner(['profiles','dreaming-archive-base',key,...options.overlayFiles??[]]),policy);
+  }
   async function launchBinding(key){
     const binding=await authorized(key,{start:true});
     if(keptWeb(key)){
-      const {foreignSessionRouting:policy,hubNavigation}=await aRouting(key);
-      return {overlay:policy?routingOverlay(policy,hubNavigation):'[]\n',assertComposition:dump=>{
+      const {foreignSessionRouting:policy,hubNavigation}=await aRouting(key), archives=await dreamingArchiveFor(key), archive=await inlineArchive(key,archives);
+      return {overlay:((policy?routingOverlay(policy,hubNavigation):'')+archive)||'[]\n',assertComposition:dump=>{
         const found=dump.split(/^(?=- id: )/m).find(section=>/^- id: storage-json\s*$/m.test(section));
         if(!found||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
         if(!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')"))throw failure('KEEP_WEB_CUSTOM_STORAGE');
         if(policy&&!assertForeignRouting(dump,policy,hubNavigation))throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
+        if(archive)assertArchiveOverlay(dump,'oh-my-bbff-memory',archives);
       }};
     }
     if(copy(key)){
@@ -298,9 +325,13 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     }
     const foreignSessionRouting=optionalLaunchRouting(p,routingProof,{widgetsAvailable:installed.widgetsRouting===true,onWarning:onError});
     const hubNavigation=foreignSessionRouting?navigationForHub(hubRoute(),port):undefined;
-    const overlayOptions={armSchedules:true,foreignSessionRouting,hubNavigation};
-    return {...binding,overlay:partition.overlayFor(p,overlayOptions),assertComposition:stdout=>{
-      try{partition.assertComposition(stdout,p,overlayOptions);}
+    const archives=await dreamingArchiveFor(key), archive=p.inline?await inlineArchive(key,archives):'';
+    const overlayOptions={armSchedules:true,foreignSessionRouting,hubNavigation,...(key===DREAMING_PROFILE&&archives?{dreamingArchivePolicy:archives}:{})};
+    return {...binding,overlay:partition.overlayFor(p,overlayOptions)+archive,assertComposition:stdout=>{
+      try{
+        partition.assertComposition(stdout,p,overlayOptions);
+        if(archive)assertArchiveOverlay(stdout,'oh-my-bbff-memory',archives);
+      }
       catch{throw partition.memoryRoleFailure(`Cannot start ${key}: live composition does not match the verified storage, Memory, or Widgets overlay.`);}
     }};
   }
@@ -604,30 +635,56 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     return {revision:createHash('sha256').update(JSON.stringify([defaultProfile,items])).digest('hex'),defaultProfile,items};
   }
   const aWorkKeys=()=>Object.keys(snapshot().instances).filter(key=>copy(key)||keptWeb(key));
-  const aFolderRoutingQuiet=target=>aWorkKeys().filter(key=>key!==target).every(stopped);
+  const aFolderRoutingQuiet=target=>aWorkKeys().filter(key=>key!==target&&key!==PROFILE).every(stopped);
   const supportedMoveRoot=key=>topology().kept||!!proof?.profiles.some(p=>p.name===key&&p.role==='interactive');
   const canRegisterFolder=key=>!recoveryCatalogHold&&(copy(key)||topology().phase==='partitioned'&&!!proof&&key!==snapshot().escapeProfile&&!!row(key)&&!needsBinding(key)&&!snapshot().profiles[key]?.unverified);
+  async function readArchiveCwds(ids){
+    const {readWorkspaceMoveSessionCwds,literalNativeSessionId}=await import('./cutover-native.mjs');
+    const literal=[...new Set(ids)].filter(literalNativeSessionId), result=Object.create(null);
+    for(let offset=0;offset<literal.length;offset+=4096)Object.assign(result,await readWorkspaceMoveSessionCwds(paths.home,literal.slice(offset,offset+4096)));
+    return result;
+  }
+  async function verifyArchiveWidgets(){
+    const s=snapshot(), workKeys=Object.keys(s.instances).filter(k=>k!==s.escapeProfile);
+    await Promise.all(workKeys.map(key=>requireWorkspaceArchiveCapability(key,{
+      running:!stopped(key),installed:async()=>JSON.parse(await profileRunner(['profiles','widgets-routing',key])),
+      async live(){
+        const generation=liveGeneration(key);if(!generation)throw failure('NATIVE_PROFILE_CHANGED');
+        const r=exactReady(key), client=await liveManager(key,generation), auth=await opsByName.get(key).handshake(r), origin=`http://127.0.0.1:${r.backendPort}`;
+        if(auth.state!=='verified'||liveGeneration(key)!==generation)throw failure('NATIVE_PROFILE_CHANGED');
+        const res=await fetch(origin+'/oh-my-bbff-widgets/v6/api',{method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),headers:{Origin:origin,Cookie:auth.cookie,'Content-Type':'application/json'},body:JSON.stringify({action:'family'})});
+        let family=null,graph;
+        if(res.ok)family=await res.json();
+        else{await res.body?.cancel();if(res.status!==404)throw failure('NATIVE_PROFILE_CHANGED');graph=await client.call('listPlugins',{},3000);}
+        if(liveGeneration(key)!==generation)throw failure('NATIVE_PROFILE_CHANGED');
+        return {family,graph};
+      }
+    })));
+  }
   try{workspaceMoves=await openWorkspaceMoves({paths,store,catalog:workspaces,
     // Only the safe roots already sealed in the active partition can move
     // native workspace storage. This action never creates a storage binding.
-    binding:key=>copyProfile(key)??partitionRow(key),verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,
-    busy:key=>pending.has(key)||!!supervisors.get(key)?.isActionPending(),
+    binding:key=>copyProfile(key)??partitionRow(key),verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,readArchiveCwds,guardWidgets:verifyArchiveWidgets,
+    extraParticipants:s=>{const key=residentProfile(s);return key&&row(key)?[key]:[];},
+    busy:key=>pending.has(key)||!!(key===DREAMING_PROFILE?workerSupervisor:supervisors.get(key))?.isActionPending(),
     async readSessionCwds(_path,source,target){
       const a=readStorages(source), b=readStorages(target), sessionCwds=Object.create(null), missing=new Set();
       for(const ws of [...Object.values(a.ws),...Object.values(b.ws)])for(const id of ws.sessionIds){
         if(Object.hasOwn(sessionCwds,id)&&sessionCwds[id]!==ws.path)throw failure('WORKSPACE_TASK_OWNER_UNKNOWN');sessionCwds[id]=ws.path;
       }
       for(const t of Object.values(a.ts))for(const id of [t.target?.sessionId??t.sessionId,t.pendingDelivery?.targetSessionId])if(typeof id==='string'&&!Object.hasOwn(sessionCwds,id))missing.add(id);
-      if(missing.size){const {readWorkspaceMoveSessionCwds}=await import('./cutover-native.mjs');Object.assign(sessionCwds,await readWorkspaceMoveSessionCwds(paths.home,missing));}
+       // An archive-only session needs its actual v4 cwd; workspace membership
+       // cannot describe nested, subagent or unregistered session directories.
+       Object.assign(sessionCwds,await readArchiveCwds([...missing,...a.archives,...b.archives]));
       return {sessionCwds,...(proof?.routingOwnership?.dreamingCwd?{privateWorkspace:{path:proof.routingOwnership.dreamingCwd,profile:DREAMING_PROFILE}}:{})};
     },
     async stop(key){
-      const ctl=supervisors.get(key);if(!ctl)throw failure('WORKSPACE_WRITER_UNVERIFIED');
+      const ctl=key===DREAMING_PROFILE?workerSupervisor:supervisors.get(key);if(!ctl)throw failure('WORKSPACE_WRITER_UNVERIFIED');
       if(!stopped(key)&&await ctl.action('stop')===false)throw failure('WORKSPACE_WRITER_UNVERIFIED');
       if(!stopped(key))throw failure('WORKSPACE_WRITER_UNVERIFIED');
     },
     async start(key){
-      const ctl=supervisors.get(key);if(!ctl||!hasGate(key))throw failure('PORT_CONFLICT');
+      const ctl=key===DREAMING_PROFILE?workerSupervisor:supervisors.get(key);if(!ctl||key!==DREAMING_PROFILE&&!hasGate(key))throw failure('PORT_CONFLICT');
       await launchBinding(key);await assertConcurrency(key);
       if(await ctl.action('start')===false)throw failure('LIFECYCLE_UNVERIFIED');
       const deadline=Date.now()+60_000;
@@ -666,7 +723,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(method==='GET')return [200,await driver.check(id)];
         if(method==='POST'){
           const x=await body();if(!keys(x,'confirm')||x.confirm!==true)throw failure('CONFIRMATION_REQUIRED',400);
-          const profiles=r.profile?[r.profile]:[r.from,r.to];
+          const profiles=r.profile?[r.profile]:[r.from,r.to,...r.related??[]];
           if(profiles.some(key=>supervisors.get(key)?.isActionPending()))throw failure('ACTION_PENDING');
           return queue('offline-recovery',kind,viewer,()=>exclusive(()=>driver.resolve(id)),{resource:'offline-recovery',also:profiles});
         }
@@ -705,7 +762,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(!copy(job.to)&&!supportedMoveRoot(job.to))throw failure('WORKSPACE_KEEP_REQUIRED');
         const peers=copy(job.to)?aWorkKeys().filter(key=>key!==job.to):[];
         if(copy(job.to)&&!aFolderRoutingQuiet(job.to))throw failure('PROFILE_ROUTING_STOP_REQUIRED');
-        return queue('workspace-add',job.to,viewer,job.run,{also:['workspace-move-catalog',...peers]});
+        return queue('workspace-add',job.to,viewer,job.run,{also:['workspace-move-catalog',...peers,...job.participants,...confirmedWorkKeys(snapshot())]});
       }
       if(method==='POST'&&['/api/v1/workspaces/move','/api/v1/workspaces/move/preview'].includes(path)){
         if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
@@ -718,7 +775,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         }
         if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
         const job=workspaceMoves.prepare(input,viewer.session);
-        return queue('workspace-move',job.from,viewer,job.run,{also:[job.to,'workspace-move-catalog']});
+        return queue('workspace-move',job.from,viewer,job.run,{also:[...job.participants,'workspace-move-catalog',...confirmedWorkKeys(snapshot())]});
       }
       if(method==='GET'&&path==='/api/v1/workspaces'){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {randomInt,randomUUID} from 'node:crypto';
+import {createHash,randomInt,randomUUID} from 'node:crypto';
 import {execFile,spawn} from 'node:child_process';
 import {waitProcessExit} from '../lib/native-handle.mjs';
 import {createServer} from 'node:net';
@@ -229,7 +229,14 @@ test('native already-partitioned state is not re-bootstrapped; clean Create rema
 test('real dsh setup: Keep Web, create its isolated copy, add a folder, Start and Open', {...settings,timeout:240_000},async t=>{
   const registry=process.env.DSH_HUB_BOOTSTRAP_TEST_REGISTRY;
   assert.match(registry??'',/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/);
-  const f=await fixture(t,{registry}), web=await stageWeb(f,['oh-my-bbff-widgets@1.0.16','oh-my-bbff-memory@1.0.14']), home=f.home, commandDir=join(home,'profiles','bbff-hub');
+  const pins=await Promise.all([['WIDGETS','widgets-1.0.17'],['MEMORY','memory-1.0.15']].map(async ([key,name])=>{
+    const file=await realpath(process.env[`DSH_HUB_BOOTSTRAP_${key}_ARCHIVE`]??'');
+    assert.match(file,/[\\/]\.dsh[\\/]artifacts[\\/]/i);assert.ok(file.endsWith(`/oh-my-bbff-${name}.tgz`)||file.endsWith(`\\oh-my-bbff-${name}.tgz`));
+    const digest=process.env[`DSH_HUB_BOOTSTRAP_${key}_SHA256`];assert.match(digest??'',/^[a-f0-9]{64}$/);
+    assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'),digest);
+    return file;
+  }));
+  const f=await fixture(t,{registry}), web=await stageWeb(f,pins.map(p=>'file:'+p.replaceAll('\\','/'))), home=f.home, commandDir=join(home,'profiles','bbff-hub');
   const installation=join(commandDir,'node_modules','oh-my-bbff-hub');
   const source=fileURLToPath(new URL('../',import.meta.url)), require=createRequire(native), boot=await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')));
   await mkdir(commandDir,{recursive:true});boot.initProfile(commandDir,['@deepseek-ai/dsh-base','oh-my-bbff-hub']);
@@ -330,14 +337,26 @@ return {...result,source:text};}});`;
       const next=new URL(current);assert.equal(next.hostname,'127.0.0.1');assert.equal(Number(next.port),instance.publicPort);
       headers={...headers,Cookie:[cookie,...jar.values()].join('; ')};await gate.body?.cancel();
     }
-      assert.equal(gate?.status,200);assert.match(await gate.text(),/DeepSeek Harness/);
-      return {origin:new URL(current).origin,cookie:headers.Cookie};
+      assert.equal(gate?.status,200);const html=await gate.text();assert.match(html,/DeepSeek Harness/);
+      return {origin:new URL(current).origin,cookie:headers.Cookie,html};
     };
     async function nativeRpc(browser,method,args){
       const r=await fetch(browser.origin+'/api/'+method,{method:'POST',headers:{Origin:browser.origin,Cookie:browser.cookie,'Content-Type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method,payload:{args}}),signal:AbortSignal.timeout(8000)});
       const result=(await r.json()).result;assert.equal(result?.ok,true,JSON.stringify(result?.error));return result.value;
     }
     const workBrowser=await open(work), webBrowser=await open(instances.find(r=>r.profile==='web'));
+    const {stdout:clientBytes}=await exec('tar.exe',['-xOf',pins[0],'package/client.js'],{cwd:home,env:f.env,windowsHide:true,encoding:'buffer',maxBuffer:16*1024*1024,timeout:10000});
+    for(const browser of [workBrowser,webBrowser]){
+      const advertised=browser.html.replaceAll('&amp;','&').match(/["']\/?(plugins\/\?\?oh-my-bbff-widgets\/client\.js&rev=([a-f0-9]{12}))(?=["'])/);
+      assert.ok(advertised,'running Web must advertise Widgets client');
+      const res=await fetch(browser.origin+'/'+advertised[1],{headers:{Cookie:browser.cookie},signal:AbortSignal.timeout(8000)});assert.equal(res.status,200);
+      const wire=Buffer.from(await res.arrayBuffer()), trailer=Buffer.from(`;\n//# sourceMappingURL=??oh-my-bbff-widgets/client.js.map&rev=${advertised[2]}\n`);
+      assert.ok(wire.equals(Buffer.concat([clientBytes,trailer])),'served Widgets bytes must match the pinned archive with native framing');
+      t.diagnostic(`Widgets served proof ${JSON.stringify({version:'1.0.17',rev:advertised[2],clientSha256:createHash('sha256').update(clientBytes).digest('hex'),wireSha256:createHash('sha256').update(wire).digest('hex')})}`);
+    }
+    const dumped=await f.cli(['--profile','web','--patch',f.paths.generation(state.instances.web.launch.generation).overlay,'--dump-config']);
+    const {assertArchiveOverlay}=await import('../lib/dreaming-archive-policy.mjs');
+    assertArchiveOverlay(dumped.stdout,'oh-my-bbff-memory',{schemaVersion:1,defaultProfile:'web',workspaceRules:[{path:folder,profile:'work-copy'}],workProfiles:[{name:'web',storageRoot:join(home,'storages')},{name:'work-copy',storageRoot:isolatedRoot}]});
     const {sessionId:sid}=await nativeRpc(workBrowser,'session/create',{request:{workspaceId:assigned.workspaceId}});
     const {sessionId:webId}=await nativeRpc(webBrowser,'session/create',{request:{cwd:home}});
     assert.ok((await read(join(isolatedRoot,'workspace.json'))).tables.workspaces[assigned.workspaceId].sessionIds.includes(sid));

@@ -10,6 +10,7 @@ import {sameIdentity} from './windows.mjs';
 import {parseDocument} from 'yaml';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages,usesPrivateWorker,partitionOwners} from './storage-domains.mjs';
 import {routingOverlay,assertForeignRouting} from './foreign-routing.mjs';
+import {assertArchiveOverlay} from './dreaming-archive-policy.mjs';
 import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionArchivePending,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
 export const WORKER=WORKER_PROFILE;
@@ -214,13 +215,13 @@ export function verifyMemoryRole(profile,installed){
   return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${persistenceId}\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
-export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting,hubNavigation}={}){
+export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting,hubNavigation,dreamingArchivePolicy}={}){
   if((!p?.rolePatch&&p?.inline!==true)||!['interactive','dreaming'].includes(p.role)||armSchedules&&p.armSchedules!==true)throw Error('A verified partition role and arming proof are required');
   let rolePatch=p.rolePatch?.trimEnd()??'';
   if(p.name===WORKER){
     const row='      name: oh-my-bbff-memory/dreaming';
     if(!rolePatch.includes(row)||!hex.test(p.commissioningId??'')||typeof p.commissioningResume!=='boolean')throw Error('Missing Dreaming commissioning input');
-    rolePatch=rolePatch.replace(row,`${row}\n      config:\n        commissioningId: '${p.commissioningId}'\n        commissioningResume: ${p.commissioningResume}`);
+    rolePatch=rolePatch.replace(row,`${row}\n      config:\n        commissioningId: '${p.commissioningId}'\n        commissioningResume: ${p.commissioningResume}${dreamingArchivePolicy?'\n        dreamingArchivePolicy: '+JSON.stringify(dreamingArchivePolicy):''}`);
   }
   const blocks=[rolePatch,`- id: storage-json\n  config:\n    root: !!js ${STORAGE}`,`- id: schedule\n  disabled: ${!armSchedules}`];
   if(p.name===WORKER)for(const id of disabledRows)if(id!=='session-controller')blocks.push(`- id: ${id}\n  disabled: true`);
@@ -233,7 +234,7 @@ export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionR
   }
   return blocks.filter(Boolean).join('\n')+'\n';
 }
-export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false,foreignSessionRouting,hubNavigation}={}){
+export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false,foreignSessionRouting,hubNavigation,dreamingArchivePolicy}={}){
   if(typeof dump!=='string'||dump.length>16*1024*1024)throw Error('Invalid native composition readback');
   const sections=new Map();let current;
   for(const line of dump.split(/\r?\n/)){
@@ -251,6 +252,7 @@ export function assertComposition(dump,profile,{armSchedules=profile.armSchedule
   for(const id of sections.keys())if(named(id,'oh-my-bbff-scope')&&!down(id))throw Error('Scope must be inactive in the partitioned topology');
   if(foreignSessionRouting)assertForeignRouting(dump,foreignSessionRouting,hubNavigation);
   if(worker){
+    if(dreamingArchivePolicy)assertArchiveOverlay(dump,'bbff-memory-worker',dreamingArchivePolicy);
     if(!down('session-controller'))throw Error('Unsafe enabled worker Session controller');
     for(const id of disabledRows)if(sections.has(id)&&!down(id))throw Error(`Unsafe enabled worker row: ${id}`);
     const cfg=sections.get('bbff-memory-worker');
@@ -338,10 +340,11 @@ export function createDreamingControl({proof,getEndpoint,getSecret,fetchImpl=fet
     if(schedule?.taskId!==proof.residentTaskId||typeof commissioning?.armed!=='boolean'||typeof data.autoWake!=='boolean'||typeof data.enabled!=='boolean'||!commissioning.armed&&data.residentSessionId!==proof.residentSessionId)throw error('DREAMING_IDENTITY_UNVERIFIED');
     const state=schedule.available&&['active','paused'].includes(schedule.status)?schedule.status:'unavailable';
     const nextDueAt=state==='active'&&Number.isFinite(schedule.nextDueAt)?schedule.nextDueAt:null;
-    const codes=['writer-held','state-unavailable','schedule-unavailable','commissioning-required','commissioning-recovery-required'];
+    const codes=['writer-held','state-unavailable','schedule-unavailable','commissioning-required','commissioning-recovery-required','archive-policy-unavailable'];
     const health=codes.includes(data.health?.code)?{code:data.health.code}:null;
     const recovery=proof.commissioningRecovery===true&&health?.code==='commissioning-recovery-required'&&!commissioning.armed;
-    const caps={pause:commissioning.armed&&state==='active'&&health===null,resume:state==='paused'&&(health===null||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)||recovery&&['paused','active'].includes(state)};
+    const archiveOnly=health?.code==='archive-policy-unavailable';
+    const caps={pause:commissioning.armed&&state==='active'&&(health===null||archiveOnly),resume:state==='paused'&&(health===null||archiveOnly||health?.code==='commissioning-required')&&(!commissioning.armed||data.enabled)||recovery&&['paused','active'].includes(state)};
     const lastRun=lastDreamingRun(data.lastRun);
     const revision=fingerprint([proof.activationId,data.residentSessionId,state,nextDueAt,commissioning.armed,health?.code,data.autoWake,data.enabled,lastRun===undefined?'unavailable':lastRun]);
     return {view:{revision,schedule:{state,nextDueAt},commissioning:{armed:commissioning.armed},health,can:caps,...(data.manageVersion===1?{manageVersion:1}:{}),...(lastRun===undefined?{}:{lastRun})},autoWake:data.autoWake};

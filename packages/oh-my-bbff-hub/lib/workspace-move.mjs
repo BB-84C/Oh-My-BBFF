@@ -6,6 +6,7 @@ const fail=(code,message)=>Object.assign(Error(message),{code,status:409});
 const encode=v=>Buffer.from(JSON.stringify(v,null,2)+'\n');
 const has=(o,k)=>Object.hasOwn(o,k);
 const order=rows=>rows.slice().sort((a,b)=>pathKey(b.path).length-pathKey(a.path).length);
+export const replaceArchiveSlice=(source,target,transferred)=>[...new Set([...target.filter(id=>!transferred.has(id)),...source.filter(id=>transferred.has(id))])];
 function render(input,ws,tasks,global){
   return {...input.cache,[WORKSPACE_FILE]:encode({...input.w,global,tables:{workspaces:ws}}),[SCHEDULE_FILE]:encode({...input.s,tables:{tasks}})};
 }
@@ -52,9 +53,12 @@ export function planWorkspaceMove({source,target,workspacePath,from,to,workspace
   delete srcWs[workspaceId];for(const id of taskIds){dstTasks[id]=srcTasks[id];delete srcTasks[id];}
   const srcGlobal={...src.g,workspaceIds:src.g.workspaceIds.filter(id=>id!==workspaceId)}, dstGlobal={...dst.g,workspaceIds:[...dst.g.workspaceIds,workspaceId]};
   if(srcGlobal.defaultWorkspaceId===workspaceId)delete srcGlobal.defaultWorkspaceId;
-  for(const [field,old,existing] of [['pinnedSessionIds',src.pins,dst.pins],['archivedSessionIds',src.archives,dst.archives]]){
-    srcGlobal[field]=old.filter(id=>!moved.has(id));dstGlobal[field]=[...new Set([...existing,...old.filter(id=>moved.has(id))])];
-  }
+  srcGlobal.pinnedSessionIds=src.pins.filter(id=>!moved.has(id));
+  dstGlobal.pinnedSessionIds=[...new Set([...dst.pins,...src.pins.filter(id=>moved.has(id))])];
+  const carried=new Set(moved);
+  for(const [id,cwd] of Object.entries(sessionCwds))if(typeof cwd==='string'&&movesPath(cwd))carried.add(id);
+  srcGlobal.archivedSessionIds=src.archives.filter(id=>!carried.has(id));
+  dstGlobal.archivedSessionIds=replaceArchiveSlice(src.archives,dst.archives,carried);
   if(dstGlobal.pinnedSessionIds.some(id=>dstGlobal.archivedSessionIds.includes(id)))throw fail('WORKSPACE_MOVE_COLLISION','Resolve conflicting pin and archive markers at the destination first.');
   return {workspaceId,workspaceRules:rules,taskIds,source:render(src,srcWs,srcTasks,srcGlobal),target:render(dst,dstWs,dstTasks,dstGlobal)};
 }

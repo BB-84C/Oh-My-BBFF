@@ -30,6 +30,16 @@ test('workspace transfer filter-copies records, tasks and receipts and moving ba
   assert.equal(readStorages(f.source).g.defaultWorkspaceId,'alpha','planning does not mutate its inputs');
 });
 
+test('move replaces destination archive bits using owner bits, including an archive-only subagent',async()=>{
+  const {planWorkspaceMove}=await import('../lib/workspace-move.mjs'), f=fixture(), s=readStorages(f.source);
+  const source=files(s.ws,s.ts,{archivedSessionIds:['session-alpha','agent-descendant']}),
+    target=files({}, {},{archivedSessionIds:['session-alpha','session-auto-child','session-unknown','session-beta']});
+  const sessionCwds={...f.owner.sessionCwds,'agent-descendant':join(a,'nested'),'session-auto-child':join(a,'nested')};
+  const result=planWorkspaceMove({...f.owner,source,target,sessionCwds});
+  assert.deepEqual(readStorages(result.source).archives,[]);
+  assert.deepEqual(readStorages(result.target).archives,['session-unknown','session-beta','session-alpha','agent-descendant']);
+});
+
 test('duplicate target rows, ambiguous task ownership and in-flight delivery refuse the move',async()=>{
   const {planWorkspaceMove}=await import('../lib/workspace-move.mjs'), f=fixture();
   assert.throws(()=>planWorkspaceMove({...f.owner,source:f.source,target:files({alpha:f.alpha},{})}),{code:'WORKSPACE_MOVE_COLLISION'});

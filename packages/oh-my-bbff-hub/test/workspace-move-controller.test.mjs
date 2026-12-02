@@ -8,11 +8,14 @@ import {newInstance} from '../lib/state.mjs';
 import {WORKSPACE_FILE,SCHEDULE_FILE} from '../lib/storage-domains.mjs';
 import {writeFileAtomic} from '../lib/atomic.mjs';
 import {openWorkspaceMoves} from '../lib/workspace-move-controller.mjs';
+import {readWorkspaceMoveSessionCwds,literalNativeSessionId} from '../lib/cutover-native.mjs';
+import {requireWorkspaceArchiveCapability} from '../lib/workspace-archive-capability.mjs';
+import {DREAMING_PROFILE} from '../lib/state.mjs';
 const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase2/workspace-move/',import.meta.url));
 const work=(root,items)=>({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:Object.keys(items)},tables:{workspaces:items}});
 const sched=tasks=>({unit:{name:'schedule',version:2},global:null,tables:{tasks}});
 
-async function fixture({interrupt=false,fromStopped=false,failBeforeWrite=false,failAfterRules=false}={}){
+async function fixture({interrupt=false,fromStopped=false,failBeforeWrite=false,failAfterRules=false,worker=false,guardWidgets}={}){
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'move-'))), paths=hubPaths(home);
   const rows={base:join(home,'profiles','base','storages'),re:join(home,'profiles','re','storages')};
   for(const dir of [paths.run,...Object.values(rows)])await mkdir(dir,{recursive:true});
@@ -24,11 +27,16 @@ async function fixture({interrupt=false,fromStopped=false,failBeforeWrite=false,
   const events=[], before=[...await Promise.all(Object.values(rows).flatMap(r=>[readFile(join(r,WORKSPACE_FILE)),readFile(join(r,SCHEDULE_FILE))]))];
   for(const key of Object.keys(s.instances))s.instances[key].desired='running';
   if(fromStopped)s.instances.base.desired='stopped';
+  if(worker)s.worker={...newInstance(),desired:'running'};
+  const instance=key=>key===DREAMING_PROFILE?s.worker:s.instances[key];
+  const readArchiveCwds=ids=>readWorkspaceMoveSessionCwds(home,ids.filter(literalNativeSessionId));
   const args={paths,store:{snapshot:()=>structuredClone(s),async mutate(f){f(s);s.revision++;if(failAfterRules&&s.workspaceRules.length)throw Error('fixture lost terminal receipt');}},binding:key=>rows[key]?{role:'interactive',storageRoot:rows[key]}:null,
     catalog:async()=>({revision:'fixture-revision',items:[{workspaceId:'alpha',profile:'base',path}]}),
-    async stop(key){events.push(['stop',key]);s.instances[key].desired='stopped';},
-    async verifyOffline(key){events.push(['prove',key]);return !(failBeforeWrite&&key==='re')&&s.instances[key].desired==='stopped';},
-    async start(key){events.push(['start',key]);s.instances[key].desired='running';},
+    guardWidgets,extraParticipants:()=>worker?[DREAMING_PROFILE]:[],readArchiveCwds,
+    async readSessionCwds(_path,source,target){const [a,b]=[source,target].map(x=>JSON.parse(x[WORKSPACE_FILE]));return {sessionCwds:await readArchiveCwds([...a.global.archivedSessionIds??[],...b.global.archivedSessionIds??[]])};},
+    async stop(key){events.push(['stop',key]);instance(key).desired='stopped';},
+    async verifyOffline(key){events.push(['prove',key]);return !(failBeforeWrite&&key==='re')&&instance(key).desired==='stopped';},
+    async start(key){events.push(['start',key]);instance(key).desired='running';},
     async writeNative(_home,file,content){if(interrupt&&file.startsWith(rows.re))throw Error('fixture interrupted second root');await writeFileAtomic(file,content);}};
   return {paths,rows,s,events,before,task,path,ctl:await openWorkspaceMoves(args),reopen:()=>openWorkspaceMoves(args)};
 }
@@ -100,10 +108,43 @@ test('add folder writes one stopped work root and admits its ownership after reo
   assert.equal(preview.canApply,true);assert.equal(preview.requiresStop,true);assert.deepEqual(f.events,[]);
   assert.throws(()=>f.ctl.prepareAdd({planId:preview.planId,confirm:true},'not-owner'),{code:'STALE_PLAN'});
   await f.ctl.prepareAdd({planId:preview.planId,confirm:true},'owner').run();
-  assert.deepEqual(f.events.filter(([kind])=>kind!=='prove'),[['stop','re'],['start','re']]);
+  assert.deepEqual(f.events.filter(([kind])=>kind!=='prove'),[['stop','re'],['stop','base'],['start','re'],['start','base']]);
   const index=JSON.parse(await readFile(join(f.rows.re,WORKSPACE_FILE)));assert.equal(index.global.workspaceIds.length,1);
   assert.equal(index.tables.workspaces[index.global.workspaceIds[0]].path,folder);
   for(const [i,key] of ['base','re'].entries())assert.deepEqual(await readFile(join(f.rows[key],SCHEDULE_FILE)),f.before[2*i+1]);
   assert.deepEqual(await readFile(join(f.rows.base,WORKSPACE_FILE)),f.before[0]);
   assert.deepEqual(await (await f.reopen()).committedRules(f.s),[{path:folder,profile:'re'}]);
+});
+
+for(const mode of ['move','add'])test(`${mode}: bare UUID and subagent carry the previous owner’s archive choices; worker reloads`,async()=>{
+  const f=await fixture({worker:true}), home=f.paths.home, folder=mode==='move'?f.path:join(home,'new-folder');
+  await mkdir(folder,{recursive:true});
+  const source=['b9a79916-c2c3-4dde-a18c-da64cd457906','agent-subfolder'], stale=['57a1747e-9d08-4b13-823f-5757fdb808a8'], unknown='session-pre-v4';
+  for(const [id,v4] of [...source,...stale,unknown].map(id=>[id,id!==unknown])){
+    const dir=join(home,'sessions','fixture',id);await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,v4?'session.v4.jsonl':'session.v3.jsonl'),JSON.stringify({type:'header',version:v4?4:3,id,cwd:join(folder,'nested')})+'\n');
+  }
+  for(const [key,archives] of [['base',source],['re',[...stale,unknown]]]){
+    const file=join(f.rows[key],WORKSPACE_FILE), record=JSON.parse(await readFile(file));record.global.archivedSessionIds=archives;
+    await writeFile(file,JSON.stringify(record));
+  }
+  const add=mode==='add', preview=await (add?f.ctl.previewAdd({profile:'re',path:folder,expectedRevision:req.expectedRevision},'owner'):f.ctl.preview(req,'owner'));
+  assert.equal(preview.canApply,true,JSON.stringify(preview));assert.ok(preview.profilesToStop.includes(DREAMING_PROFILE));
+  await (add?f.ctl.prepareAdd:f.ctl.prepare)({planId:preview.planId,confirm:true},'owner').run();
+  const target=JSON.parse(await readFile(join(f.rows.re,WORKSPACE_FILE)));
+  assert.deepEqual(target.global.archivedSessionIds,[unknown,...source]);
+  assert.deepEqual(f.events.filter(([,key])=>key===DREAMING_PROFILE).filter(([kind])=>kind!=='prove'),[['stop',DREAMING_PROFILE],['start',DREAMING_PROFILE]]);
+});
+
+test('a Widgets-free work profile passes, but an installed or unverified Host with no live capability refuses',async()=>{
+  const absent=async()=>({widgetsInstalled:false});
+  await requireWorkspaceArchiveCapability('clean',{running:false,installed:absent});
+  await requireWorkspaceArchiveCapability('clean',{running:true,live:async()=>({graph:[{moduleName:'native',enabled:true}]})});
+  await requireWorkspaceArchiveCapability('capable',{running:true,live:async()=>({family:{foreignSessionRoutingNoRevisionRestore:true}})});
+  for(const check of [{running:false,installed:async()=>({widgetsInstalled:true})},{running:true,installed:absent,live:async()=>{throw Error('unreachable');}},{running:true,live:async()=>({graph:[{moduleName:'oh-my-bbff-widgets',enabled:true}]})}])
+    await assert.rejects(requireWorkspaceArchiveCapability('research',check),e=>e.code==='WORKSPACE_WIDGETS_UPDATE_REQUIRED'&&/research.*Update Widgets/.test(e.message));
+  let enabled=true;const guardWidgets=()=>requireWorkspaceArchiveCapability('research',{running:true,live:async()=>({family:{foreignSessionRoutingNoRevisionRestore:enabled}})});
+  const f=await fixture({guardWidgets}), preview=await f.ctl.preview(req,'owner');assert.equal(preview.canApply,true);
+  enabled=false;await assert.rejects(f.ctl.prepare({planId:preview.planId,confirm:true},'owner').run(),{code:'WORKSPACE_WIDGETS_UPDATE_REQUIRED'});
+  assert.deepEqual(f.events,[]);assert.deepEqual(await readFile(join(f.rows.re,WORKSPACE_FILE)),f.before[2]);
 });

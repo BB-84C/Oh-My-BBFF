@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.12
+
+- Carry the previous owning profile’s archive choices when adding or moving a workspace. Replace any automatic archive bits at the destination for sessions whose owner changes.
+- Workspace changes require any installed Widgets to support the new archive behavior. Compatible Dreaming runtimes receive verified work profile storage and routing when launched.
+- Remove the obsolete Not yet available card. When workspace Open cannot be verified, show the manual route through Processes.
+
 ## 0.8.11
 
 - A starting Hub reports that it is not ready rather than asking a signed-in browser to sign in again before its grant store has loaded.

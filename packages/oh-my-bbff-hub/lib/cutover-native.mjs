@@ -61,9 +61,13 @@ export async function inspectCutover({home,port,snapshot,adapter,hubIdentity}){
   return {prior,stop,blockers,stamp:runtimeStamp(prior)};
 }
 const SESSION=/^(?:session|worker|agent)-[a-zA-Z0-9_-]{1,172}$/;
+// DSH brands arbitrary IDs, then encodes them for storage. Admit the literal
+// native segment subset (including bare UUIDs); do not infer encoded/legacy
+// identity, and directIds still insists on an exact v4 header ID and cwd.
+export const literalNativeSessionId=id=>typeof id==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,179}$/.test(id)&&!id.endsWith('.');
 export async function readWorkspaceMoveSessionCwds(home,ids){
-  const wanted=new Set(ids);if(wanted.size>4096||[...wanted].some(id=>!SESSION.test(id)))throw fail('WORKSPACE_TASK_OWNER_UNKNOWN','Verify the native session targets before reassigning this workspace.');
-  if(!wanted.size)return {};
+  const wanted=new Set(ids);if(wanted.size>4096||[...wanted].some(id=>!literalNativeSessionId(id)))throw fail('WORKSPACE_TASK_OWNER_UNKNOWN','Verify the native session targets before reassigning this workspace.');
+  if(!wanted.size||!await maybe(join(home,'sessions')))return {};
   const {headers}=await directIds(home,wanted);return Object.fromEntries(Object.entries(headers).filter(([,h])=>typeof h.cwd==='string').map(([id,h])=>[id,h.cwd]));
 }
 const headerLimit=64*1024;

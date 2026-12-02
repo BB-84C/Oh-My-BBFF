@@ -110,6 +110,15 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     return {name,isWeb:fixed.every(x=>bundles.includes(x)),bundles:rows};
   }
+  async function capabilityManifest(n,dir,profile,id){
+    const declared=profile.bundles.find(x=>x.id===id);
+    if(declared&&!declared.enabled)throw error('COMPOSITION_UNVERIFIED');
+    const layers=profile.bundles.filter(x=>x.enabled).map(({id:packageName})=>({packageName,packageDir:n.boot.resolveBundleDir('Hub',packageName,n.bin,dir)}));
+    const resolution=await n.boot.createRuntimeResolution({installAnchor:n.installAnchor(),home,profile:{dir,layers,skippedBundles:profile.bundles.filter(x=>!x.enabled).map(x=>({packageName:x.id}))}});
+    const chosen=resolution.entries.find(x=>x.name===id);
+    const root=chosen?.packageDir??(declared?n.boot.resolveBundleDir('Hub',id,n.bin,dir):null);
+    return root?n.boot.readProfileManifest('Hub',root):null;
+  }
   async function stockPackages(n,dir){
     const m=n.boot.readProfileManifest('Hub',dir), selected=m.dsh?.profile?.bundles, deps=Object.keys(m.dependencies??{}), bare=n.templates.web.bundles;
     if(JSON.stringify(selected)===JSON.stringify(bare)&&!deps.length)return false;
@@ -158,8 +167,18 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         versions:Object.fromEntries([...bundles.map(x=>[x.id,x.version]),...resolution.entries.map(x=>[x.name,x.version??null])])});
     }
     if(argv[0]==='profiles'&&argv[1]==='widgets-routing'&&argv.length===3){
-      const profile=await describe(n,argv[2],true);
-      return JSON.stringify({widgetsRouting:widgetsSupportsRouting(profile.bundles.find(row=>row.id===WIDGETS_ROW))});
+      const name=argv[2], dir=await profileDir(n,name,true), profile=await describe(n,name,true);
+      const meta=await capabilityManifest(n,dir,profile,WIDGETS_ROW);
+      return JSON.stringify({widgetsRouting:widgetsSupportsRouting(meta&&{enabled:true,version:meta.version}),widgetsInstalled:!!meta,foreignSessionRoutingNoRevisionRestore:meta?.['oh-my-bbff']?.foreignSessionRoutingNoRevisionRestore===1});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='dreaming-archive-capability'&&argv.length===3){
+      const name=argv[2], dir=await profileDir(n,name,true), profile=await describe(n,name,true);
+      const meta=await capabilityManifest(n,dir,profile,'oh-my-bbff-memory');
+      return JSON.stringify(meta?.bbff?.dreamingArchivePolicy===1);
+    }
+    if(argv[0]==='profiles'&&argv[1]==='dreaming-archive-base'&&argv.length>=3){
+      await profileDir(n,argv[2]);
+      return n.launcher(['--profile',argv[2],...argv.slice(3).flatMap(p=>['--patch',p]),'--dump-config']);
     }
     if(argv[0]==='profiles'&&argv[1]==='capabilities'&&argv.length===3){
       const p=await describe(n,argv[2],true);
