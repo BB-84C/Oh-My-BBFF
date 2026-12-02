@@ -1,5 +1,5 @@
 import {watch as watchDirectory} from 'node:fs'
-import {basename} from 'node:path'
+import {basename,dirname} from 'node:path'
 import {pathKey,workspaceOwner} from './workspace-routing.js'
 
 // Local Session events cannot observe another profile's writes. If the
