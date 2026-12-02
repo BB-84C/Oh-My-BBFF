@@ -3,6 +3,9 @@
 ## 0.8.5
 
 - Skip escape admin provisioning when the installed bundle and its credential grant already verify. Provisioning and repair still require the stopped-profile and writer checks.
+- Keep native bundle order and patch rows when copying an existing profile. Compare the effective set when reviewing changes from a base, without removing independently added plugins.
+- Give work profiles display names, register a new folder or move an existing workspace, and reuse plugins already selected in local profiles.
+- Explain when a possible writer prevents profile removal. Enable the clean template with BBFF 1.1.0.
 - Document that a single-entry relay is outside Hub’s product scope.
 
 ## 0.8.3–0.8.4

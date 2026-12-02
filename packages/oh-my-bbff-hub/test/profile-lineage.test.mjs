@@ -100,3 +100,23 @@ test('labels update only owner metadata and local bundle discovery exposes opaqu
   await assert.rejects(m.setLabel('re',{label:'Stale',expectedRevision:before.revision}),{code:'STALE_REVISION'});
   const {items:[item]}=await m.localBundles('re');assert.equal(item.id,local.id);assert.deepEqual(item.profiles,['base']);assert.equal(item.spec,undefined);assert.equal(await m.resolveLocalBundle(item.sourceId),local.spec);
 });
+
+
+test('a reviewed live base sync installs exact changes without editing personal extras or stopping the profile',async()=>{
+  const original=row('base',[bundle('old-inherited'),bundle('core-fixture')]);
+  let actual=row('work',[...original.bundles,bundle('personal-plugin')]);
+  const source=row('base',[bundle('new-plugin','2.0.1'),bundle('core-fixture','2.3.0')]);
+  const s={defaultWorkProfile:'base',profiles:{work:profiles.recordProfileLineage(original,actual,{trackInheritance:true})}}, edits=[];
+  const m=profiles.profileManager({store:{snapshot:()=>s,mutate:async fn=>fn(s)},run:async argv=>{
+    assert.deepEqual(argv,['profiles','list']);return JSON.stringify({profiles:[source,actual],names:['base','work']});
+  },stopped:()=>false,verifyOffline:()=>assert.fail('live sync does not stop'),liveGeneration:()=> 'fixture-generation',async editLive(key,{spec,remove,onSaved},generation){
+    assert.equal(key,'work');assert.equal(generation,'fixture-generation');edits.push(spec??'remove:'+remove);
+    if(remove)actual=row('work',actual.bundles.filter(b=>b.id!==remove));
+    else{const [id,version]=spec.split('@');actual=row('work',[...actual.bundles.filter(b=>b.id!==id),bundle(id,version)]);}
+    const out={application:'applied',bundle:remove??spec.split('@')[0],version:null};await onSaved(out);return out;
+  }});
+  const v=await m.inspect('work'), p=await m.previewSync('work',v.revision);assert.equal(p.canApply,true);
+  await (await m.prepareSync('work',p.planId))();assert.deepEqual(edits,['new-plugin@2.0.1','core-fixture@2.3.0','remove:old-inherited']);
+  assert.deepEqual(actual.bundles.map(x=>x.id).sort(),['core-fixture','new-plugin','personal-plugin']);
+  assert.equal((await m.inspect('work')).sync,'current');
+});
