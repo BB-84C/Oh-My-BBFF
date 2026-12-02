@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.8.5
+
+- Skip escape admin provisioning when the installed bundle and its credential grant already verify. Provisioning and repair still require the stopped-profile and writer checks.
+- Document that a single-entry relay is outside Hub’s product scope.
+
+## 0.8.3–0.8.4
+
+- Replace automatic external route management with declared public addresses and editable Hub and Door listeners. Preserve existing addresses and pairing during migration.
+- Keep the default Door unchanged. Opt in to the newer Door for LAN or multiple public origins. Require explicit acknowledgement before using unencrypted HTTP addresses.
+- Report actionable Start refusals and preserve the reason for a generation replacement. Retry transient verification failures with bounded backoff.
+
+## 0.8.0–0.8.2
+
+- Move workspaces and their schedules between work profiles. Move unused profiles into recoverable storage and restore them stopped.
+- Verify interrupted operations before clearing their recovery holds. Preserve independent workspace and schedule changes when undoing a switch after escape use.
+- Keep the current setup without restarting instances when switch Undo is no longer needed.
+- Open authorized workspace and session links through compatible Widgets. Manage Dreaming from the local Hub through a compatible worker.
+
+## 0.7.x
+
+- Add the optional loopback-only escape admin bundle, per-profile bundle inspection and upgrade impact previews, and revocable local browser sign-ins.
+- Display the last Dreaming run and its outcome. Verify the pinned admin bundle and native package-store identity on setup and repair.
+
+## 0.5.x–0.6.x
+
+- Move the instance proxy into the independent Door so Hub-only restarts do not interrupt instance connections.
+- Add setup for existing Web profiles and work-profile templates. Reuse saved workspace ownership rules through compatible Widgets.
+
+## 0.2.x–0.4.x
+
+- Add Windows setup, status, pairing and uninstall commands, and an offline switch to separate profile storage roots.
+- Verify managed processes by native birth identity and endpoint handshake. Add direct local Open and reduce background process scans.
