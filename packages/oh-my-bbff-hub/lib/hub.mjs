@@ -42,7 +42,7 @@ import {adminPortOverride,provisionAdminEscape} from './admin-provision.mjs';
 import {openProfileEscrow} from './profile-escrow.mjs';
 import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
-import {archivePolicyFor,inlineArchiveOverlay,assertArchiveOverlay} from './dreaming-archive-policy.mjs';
+import {archivePolicyFor,inlineArchiveOverlay,assertArchiveOverlay,probeDreamingArchiveCapability} from './dreaming-archive-policy.mjs';
 import {requireWorkspaceArchiveCapability} from './workspace-archive-capability.mjs';
 import {navigationForHub,resolveOpenIntent} from './hub-open-intent.mjs';
 import {normalizeDreamingManage,writesDreaming} from './dreaming-manage.mjs';
@@ -255,7 +255,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   const confirmedWorkKeys=s=>Object.keys(s.instances).filter(k=>k!==s.escapeProfile&&(keptWebLayout(s)?keptWeb(k)||copy(k):!needsBinding(k)&&!s.profiles[k]?.unverified));
   async function dreamingArchiveFor(key){
     const s=snapshot();
-    if(key!==residentProfile(s)||!workspaceAuthority(s)||!await profileRunner(['profiles','dreaming-archive-capability',key]).then(JSON.parse))return null;
+    if(key!==residentProfile(s)||!workspaceAuthority(s)||!await probeDreamingArchiveCapability(profileRunner,key,onError))return null;
     if(recoveryCatalogHold||!workspaceMoves||workspaceMoves.repairs().length)throw failure('WORKSPACE_MOVE_REPAIR_REQUIRED');
     const inlineWeb=keptWebLayout(s), policy=inlineWeb?{defaultProfile:PROFILE,workspaceRules:[]}:proof.routingOwnership;
     const rules=workspaceMoves.committedRules(s)??policy.workspaceRules;
@@ -263,7 +263,8 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     for(const name of confirmedWorkKeys(s)){
       const r=inlineWeb?{storageRoot:bootstrapRoot(name)}:(partitionRow(name)??(await authorized(name),partitionRow(name)));
       if(!r?.storageRoot)throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
-      workProfiles.push({name,storageRoot:r.storageRoot,mayBeAbsent:inlineWeb&&name===PROFILE});
+      const mayBeAbsent=inlineWeb&&name===PROFILE&&await lstat(r.storageRoot).then(()=>false,e=>{if(e.code==='ENOENT')return true;throw e;});
+      workProfiles.push({name,storageRoot:r.storageRoot,mayBeAbsent});
     }
     if(snapshot().revision!==s.revision)throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
     return archivePolicyFor(paths.home,{defaultProfile:policy.defaultProfile,workspaceRules:rules,...(policy.dreamingCwd?{privateWorkspace:{path:policy.dreamingCwd,profile:DREAMING_PROFILE}}:{})},workProfiles);

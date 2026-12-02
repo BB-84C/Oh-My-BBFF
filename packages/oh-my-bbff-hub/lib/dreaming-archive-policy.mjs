@@ -2,13 +2,26 @@ import {isMap,isSeq,parseDocument} from 'yaml';
 import {fingerprint,vetPartitionPath} from './migrate-storages.mjs';
 import {pathKey} from './workspace-routing.js';
 
+/** This is an optional feature probe, not the required Memory role proof. */
+export async function probeDreamingArchiveCapability(run,profile,onWarning){
+  try{
+    const value=JSON.parse(await run(['profiles','dreaming-archive-capability',profile]));
+    if(typeof value!=='boolean')throw Object.assign(Error('Unexpected capability result'),{code:'INVALID_READBACK'});
+    return value;
+  }catch(error){
+    const reason=/^[A-Z][A-Z0-9_]{0,63}$/.test(error?.code??'')?error.code:'PROBE_FAILED';
+    try{onWarning?.(Error(`Dreaming archive capability for ${profile} could not be verified (${reason}). Starting without the optional policy.`));}catch{/* Optional diagnostics cannot prevent launch. */}
+    return false;
+  }
+}
+
 /** One closed projection from the verified native ownership and roots. */
 export async function archivePolicyFor(home,{defaultProfile,workspaceRules,privateWorkspace},profiles){
   const names=new Set(), roots=new Set(), workProfiles=[];
   for(const {name,storageRoot,mayBeAbsent=false} of profiles){
     const path=await vetPartitionPath(home,storageRoot,{required:!mayBeAbsent}), key=pathKey(path);
     if(names.has(name)||roots.has(key))throw Error('Dreaming profile roots are ambiguous');
-    names.add(name);roots.add(key);workProfiles.push({name,storageRoot:path});
+    names.add(name);roots.add(key);workProfiles.push({name,storageRoot:path,...(mayBeAbsent?{mayBeAbsent:true}:{})});
   }
   if(!names.has(defaultProfile)||workspaceRules.some(r=>!names.has(r.profile)))throw Error('Dreaming workspace ownership has no verified work root');
   return {schemaVersion:1,defaultProfile,workspaceRules:workspaceRules.map(({path,profile})=>({path,profile})),...(privateWorkspace?{privateWorkspace}:{}),workProfiles};
