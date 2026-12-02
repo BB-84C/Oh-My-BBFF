@@ -3,6 +3,9 @@ import {zeroRetry} from './state.mjs';
 
 const startCauses={
   CONFLICT:'A competing DSH writer could not be ruled out.',PORT_CONFLICT:'The assigned listening port is unavailable.',
+  DOOR_ROUTE_PENDING:'The Door has not verified this listening port yet. Try again when it is ready.',
+  PROFILE_ISOLATION_REQUIRED:'Use a verified multi-profile setup, or copy the kept Web profile instead.',
+  WORKSPACE_MOVE_ROUTING_UNVERIFIED:'The saved workspace routing could not be verified.',
   START_CENSUS_UNAVAILABLE:'Windows could not verify the current DSH writers.',
   GENERATION_UNVERIFIED:'The saved DSH identity could not be verified.',
   PARTITION_UNVERIFIED:'The profile storage root could not be verified.',PARTITION_RECOVERY_REQUIRED:'Finish storage recovery before starting the profile.',
