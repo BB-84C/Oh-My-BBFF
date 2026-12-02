@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {createServer,Agent,request} from 'node:http';
 import {once} from 'node:events';
+import {setTimeout as wait} from 'node:timers/promises';
+import {writeFileAtomic} from '../lib/atomic.mjs';
 import {mkdir,mkdtemp,rename,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -88,7 +90,7 @@ test('actual Door v2 LAN sockets enforce pairing, authority and revocation, then
   await writeFile(logPath,`dsh web: http://127.0.0.1:${backendPort}/?token=${tok}\n`);
   await writeFile(join(paths.home,'.credentials.yaml'),JSON.stringify({version:1,records:{'client-connection/browser-session':{kind:'grant',payload:{version:1,secret:k.toString('base64url')}}}}));
   const slot={profile:'web',publicBind,entryUrl:`http://127.0.0.1:${hubPort}/`,authorities:[],pid:77,filetime,logPath,generation,backendPort};
-  const write=value=>writeFile(doorRoutesPath(paths),JSON.stringify(value));
+  const write=value=>writeFileAtomic(doorRoutesPath(paths),JSON.stringify(value)+'\n');
   const authority=ip+':'+publicBind, entryUrl=`http://${ip}:${hubPort}/`;
   await write({schema:2,revision:1,hubPort,bindHost:'0.0.0.0',remoteEntry:null,routes:[{...slot,endpoints:[{scheme:'http',authority,entryUrl}]}]});
   const handles={open(pid,proof){assert.equal(pid,77);assert.equal(proof.filetime,filetime);return {active:()=>true,close(){}};}};
@@ -104,7 +106,14 @@ test('actual Door v2 LAN sockets enforce pairing, authority and revocation, then
   const closed=once(paired.socket,'close',{signal:AbortSignal.timeout(2500)});await writer.revoke(grant.device.id);await door.refreshDevices();await closed;
   assert.equal((await hit(publicBind,'/api/fixture',{...headers,Cookie:device})).status,401);
   await write({schema:1,revision:2,hubPort,remoteEntry:'https://fixture.invalid/',routes:[{...slot,authorities:['fixture.invalid:'+publicBind]}]});
-  await door.refreshRoutes();assert.equal(door.status().routeRevision,2);
+  // A watch-triggered read may already be in flight. Wait for the exact
+  // published revision and rebound socket, not the first refresh promise.
+  const deadline=performance.now()+2500;
+  for(;;){
+    await door.refreshRoutes();const observed=door.status();
+    if(observed.routeRevision===2&&observed.ports.includes(publicBind))break;
+    assert.ok(performance.now()<deadline,'Door did not apply the exact v1 rollback and rebind');await wait(25);
+  }
   assert.equal((await hit(publicBind,'/',headers)).status,403);
   await door.close();
   const old=await mod.openInstanceDoor({paths,handles});t.after(()=>old.close());
