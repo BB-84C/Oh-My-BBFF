@@ -537,7 +537,9 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
         warn('systemPrompt.section failed', error)
       }
     }
-    if (cls.position === 'lead' && record.doctrineInstalled) {
+    // Native mode can change without recreating the root Agent or its policy.
+    // Mount for both positions and gate the current mode when rendering.
+    if (['lead', 'solo-root'].includes(cls.position) && record.doctrineInstalled) {
       try { installLeaderAssignments(agent, record) } catch (error) { warn('leader assignments registration failed', error) }
     }
     try { installListAgentsGuard(agent, record) } catch (error) { warn('list_agents guard failed', error) }
