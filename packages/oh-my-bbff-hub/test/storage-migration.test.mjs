@@ -228,13 +228,21 @@ test('Undo merges independent escape writes and preserves the complete stock pre
   const cwd=s.owners.sessionCwds['session-web'],stamp='2026-11-30T03:05:00Z', stockRow={path:cwd,title:basename(cwd),sessionIds:['session-web'],createdAt:stamp,updatedAt:stamp};
   const newCwd=join(f.home,'new-stock-workspace'), newId='session-stock';
   const stockTask=target('stock-task',newId);delete stockTask.pendingDelivery;
-  const stock=word({boot:stockRow,created:{...stockRow,path:newCwd,title:'New stock workspace',sessionIds:[newId]}},['boot','created']);
+  const stock=word({boot:stockRow,stockDream:{...stockRow,path:s.owners.dreamingCwd,title:'dreaming',sessionIds:['session-resident']},created:{...stockRow,path:newCwd,title:'New stock workspace',sessionIds:[newId]}},['boot','stockDream','created']);
   await fspec(f.legacy,{'workspace.json':stock,'schedule.json':sched({'stock-task':stockTask})});
   const rollback={...cfg,ownership:{...s.owners,sessionCwds:{...s.owners.sessionCwds,[newId]:newCwd}},direction:'merge',activationId:p.id};
+  const {routingForVerifiedWork}=await import('../lib/foreign-routing.mjs');
+  for(const name of ['re','aip']){
+    const dir=join(f.home,'profiles',name), path=join(dir,'storages','workspace.json'), doc=decode(await readFile(path));
+    doc.global.archivedSessionIds=['session-web'];await writeFile(path,codec(doc));
+    await fspec(dir,{'oh-my-bbff-widgets/foreign-session-policy.json':codec(routingForVerifiedWork({name,role:'interactive'},s.owners))});
+  }
   const approved=await svc.planMigration(rollback);await svc.applyMigration(rollback,approved.id);
   assert.deepEqual(await readFile(join(f.home,'storages.bbff-escape-before-rollback','workspace.json')),stock);
   const merged=decode(await readFile(join(f.legacy,'workspace.json')));
-  assert.equal(merged.tables.workspaces.boot,undefined);assert.deepEqual(merged.tables.workspaces.created.sessionIds,[newId]);
+  assert.equal(merged.tables.workspaces.boot,undefined);assert.equal(merged.tables.workspaces.stockDream,undefined);
+  assert.deepEqual(merged.tables.workspaces.dream.sessionIds,['session-resident']);assert.deepEqual(merged.tables.workspaces.created.sessionIds,[newId]);
+  assert.ok(merged.global.pinnedSessionIds.includes('session-web'));assert.ok(!merged.global.archivedSessionIds.includes('session-web'));
   assert.deepEqual(decode(await readFile(join(f.legacy,'schedule.json'))).tables.tasks['stock-task'],stockTask);
 });
 test('Undo refuses a competing escape schedule ID before writes',async()=>{

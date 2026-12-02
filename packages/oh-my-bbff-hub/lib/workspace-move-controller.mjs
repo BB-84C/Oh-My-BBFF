@@ -26,7 +26,7 @@ async function bytes(home,file,limit=16*1024*1024){
 }
 async function save(home,file,content){await vetPartitionPath(home,file,{file:true});await writeFileAtomic(file,content);}
 
-export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,after}){
+export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,after,onRules=()=>{}}){
   const root=join(paths.run,'workspace-moves');
   if(await absent(root))return ruleShape(before)===ruleShape(after);
   await vetPartitionPath(paths.home,root,{required:true});
@@ -41,11 +41,13 @@ export async function proveWorkspaceMoveChain(paths,{homeId,activationId,before,
     rows.push(r);
   }
   let current=ruleShape(before), last=-1;
+  const admitted=[];
   for(const row of rows.sort((a,b)=>a.finishedRevision-b.finishedRevision)){
     if(row.rulesBefore!==current||row.finishedRevision<=last)return false;
-    current=row.rulesAfter;last=row.finishedRevision;
+    current=row.rulesAfter;last=row.finishedRevision;admitted.push(row.workspaceRules);
   }
-  return current===ruleShape(after);
+  if(current!==ruleShape(after))return false;
+  for(const rules of admitted)onRules(rules);return true;
 }
 
 /** One confirmed move, one preserved receipt. Interrupted writes are held

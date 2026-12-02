@@ -1,3 +1,5 @@
+import {routingForVerifiedWork} from './foreign-routing.mjs';
+import {workspaceOwner} from './workspace-routing.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {mergeEscapeUndo} from './escape-undo-merge.mjs';
 import {isAbsolute,relative,resolve,join,dirname,basename,sep} from 'node:path';
@@ -189,12 +191,13 @@ async function rollbackFacts(c,journal){
   const {sessionCwds,residentSessionId,previousResidentSessionIds,...policy}=c.ownership;
   const {residentSessionId:prior,previousResidentSessionIds:retired,...saved}=activation.ownership;
   const {workspaceRules:currentRules,...rest}=policy, {workspaceRules:sealedRules,...restSaved}=saved;
+  const routedRules=[sealedRules];
   if(!same(c.roots,activation.destinations)||!same(rest,restSaved)||residentSessionId!==prior&&(restoring||!previousResidentSessionIds.includes(prior)))throw Error('Rollback ownership differs from approved partition');
   if(!restoring){
     const state=await loadPartitionRecord(c,join(c.home,'hub','state.json'));
     if(state?.topology?.kept===true)throw Error('Undo expired when the owner kept this setup');
     const {proveWorkspaceMoveChain}=await import('./workspace-move-controller.mjs');
-    if(!await proveWorkspaceMoveChain({home:c.home,run:join(c.home,'hub','run')},{homeId:state?.homeId,activationId:activation.id,before:sealedRules,after:currentRules}))throw Error('Workspace ownership differs from the approved reassignment receipts');
+    if(!await proveWorkspaceMoveChain({home:c.home,run:join(c.home,'hub','run')},{homeId:state?.homeId,activationId:activation.id,before:sealedRules,after:currentRules,onRules:rules=>routedRules.push(rules)}))throw Error('Workspace ownership differs from the approved reassignment receipts');
   }else if(!same(currentRules,sealedRules))throw Error('Compensation cannot include workspace reassignments');
   if(preimage==='already-live'&&(!restoring||await stat(c.frozen)))throw Error('Prepared split has conflicting original roots');
   const original=await snapshotStorages(c,preimage==='already-live'?c.legacy:c.frozen);
@@ -211,7 +214,20 @@ async function rollbackFacts(c,journal){
   const armed=await commissioned(c,activation);
   const virgin=!armed&&Object.entries(inputs).every(([name,hashes])=>hashes===null||same(hashes,authority(activation.outputs[name])));
   if(restoring&&!virgin)throw Error('Partition data changed; preview reverse merge rather than restoring stale bytes');
-  let files=restoring?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed});
+  const widgetPolicies=new Map();
+  if(!restoring&&c.ownership.workProfiles.length>1)for(const name of c.ownership.workProfiles){
+    const file=join(c.home,'profiles',name,'oh-my-bbff-widgets','foreign-session-policy.json');
+    const savedPolicy=await loadPartitionRecord(c,file);
+    if(savedPolicy&&routedRules.some(workspaceRules=>same(savedPolicy,routingForVerifiedWork({name,role:'interactive'},{...c.ownership,workspaceRules}))))widgetPolicies.set(name,savedPolicy);
+  }
+  const generatedArchive=(profile,id,owner)=>{
+    const p=widgetPolicies.get(profile), cwd=c.ownership.sessionCwds[id];
+    // Widgets receipts are compared against approved routing, not arbitrary
+    // owner config. Native headers, current ownership and prior policy must
+    // all agree the archive marker is foreign. Owner pins/archives still win.
+    return !!(p&&cwd&&owner!==profile&&workspaceOwner(p,cwd)===owner);
+  };
+  let files=restoring?original:mergeStorages(partitions,c.ownership,{original,restoreUnarmed:!armed,generatedArchive});
   let escapeHashes=null;
   if(preimage!=='already-live'){
     if(existing){

@@ -127,23 +127,26 @@ export function splitStorages(files,spec){
   return {partitions,residentPreviousStatus,taskOwners};
 }
 function combine(into,from,label){for(const [key,value] of Object.entries(from)){if(has(into,key))throw Error(`Duplicate ${label} in storage partitions: ${key}`);into[key]=value;}}
-export function mergeStorages(partitions,spec,{original,restoreUnarmed=false}={}){
+export function mergeStorages(partitions,spec,{original,restoreUnarmed=false,generatedArchive=()=>false}={}){
   const p=ownershipSpec(spec), profiles=[...p.workProfiles,WORKER_PROFILE];
   if(!object(partitions)||Object.keys(partitions).length!==profiles.length||profiles.some(profile=>!has(partitions,profile)))throw Error('Incomplete storage partitions');
   const ws=dict(),ts=dict(), byProfile=dict(), workspaceIds=[], pins=[], archives=[], cache=dict(), seen=new Set();
   for(const profile of profiles){
     const row=byProfile[profile]=readStorages(partitions[profile]);
     combine(ws,row.ws,'workspace');combine(ts,row.ts,'schedule');workspaceIds.push(...row.g.workspaceIds);
-    for(const [source,target] of [[row.pins,pins],[row.archives,archives]])for(const id of source){
-      if(seen.has(id))throw Error('Duplicate pinned or archived session ownership');seen.add(id);target.push(id);
-    }
   }
   const baseline=original?readStorages(original):null, first=byProfile[p.defaultProfile], r=owners(p,ws);
   if(!has(ts,p.residentTaskId))throw Error('Resident task missing from Dreaming partition');
   for(const profile of profiles){
     const row=byProfile[profile];
     if(row.s.unit.version!==first.s.unit.version)throw Error('Schedule domain versions disagree');
-    if(Object.values(row.ws).some(w=>r.workspace(w)!==profile)||Object.entries(row.ts).some(([id,t])=>r.task(id,t)!==profile)||[...row.pins,...row.archives].some(id=>r.session(id)!==profile))throw Error('Row is in the wrong partition');
+    if(Object.values(row.ws).some(w=>r.workspace(w)!==profile)||Object.entries(row.ts).some(([id,t])=>r.task(id,t)!==profile))throw Error('Row is in the wrong partition');
+    for(const [source,target] of [[row.pins,pins],[row.archives,archives]])for(const id of source){
+      const owner=r.session(id);
+      if(owner!==profile&&target===archives&&generatedArchive(profile,id,owner))continue;
+      if(owner!==profile)throw Error('Pinned or archived session is in the wrong partition');
+      if(seen.has(id))throw Error('Duplicate pinned or archived session ownership');seen.add(id);target.push(id);
+    }
     for(const [key,value] of Object.entries(row.cache)){
       // Prefer the session owner's current hint. Duplicated cache rows are never authoritative.
       if(!has(cache,key)||r.session(CACHE.exec(key)[1])===profile)cache[key]=value;
