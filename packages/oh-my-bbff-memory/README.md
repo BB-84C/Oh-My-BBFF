@@ -102,6 +102,15 @@ occurrence receives a fresh budget. The limit does not change the Resident's mod
 - **History and revert** — every committed change keeps its previous version. Archived entries are
   restored from the same panel.
 
+## Keep a session out of Dreaming
+
+Archive the session in its owning profile to keep its transcript out of future reviews.
+Automatic Hub archives that only hide a session from another profile do not count.
+Unarchive in the owning profile to let Dreaming resume from its previous review checkpoint.
+Archiving does not erase memories Dreaming already committed. If a required archive registry
+cannot be verified, Dreaming skips the review. The Hub-managed behavior requires a compatible
+Hub and Widgets release together with Memory.
+
 ## Settings you are likely to change
 
 | Setting | What it does |

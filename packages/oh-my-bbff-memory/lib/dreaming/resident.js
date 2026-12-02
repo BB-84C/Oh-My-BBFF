@@ -9,6 +9,7 @@ import { CommissioningError } from './commissioning.js'
 import { rotationBudget, rotationCapacity, rotationDecision, rotationHandoff, retiredResidentTitle } from './rotation.js'
 import { createDreamToolDefinitions, registerDreamTools, DREAM_TOOL_NAMES } from '../dream-tools.js'
 import { finishRun, RESIDENT_TITLE, WAKE_BUDGET_EXCEEDED } from './state.js'
+import { ARCHIVE_POLICY_CHANGED, ARCHIVE_POLICY_UNAVAILABLE } from './archive-policy.js'
 import { createLeaseHandle } from './lease.js'
 import { DEFAULT_DATA, PROMPT_DEFAULTS, renderPrompt, shippedSettings } from '../defaults.js'
 import { normalizeSettings, legacySettings } from '../settings.js'
@@ -226,8 +227,12 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   function observeError(agent, error) {
     if (!allowed() || String(agent.id) !== residentId()) return
     const name = typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(error.name) ? error.name : 'Error'
-    try { kernel.recordFailure({ scope: 'agent', message: 'Resident Agent reported ' + name + '; inspect its session/host diagnostics for native details. Uncommitted proposals/input were preserved.' }) } catch { warn('Failure state could not be persisted; original recovery evidence was preserved.') }
-    lastResult = { ran: false, reason: 'agent-error', error: name, at: now() }
+    const archiveFailure = [ARCHIVE_POLICY_UNAVAILABLE, ARCHIVE_POLICY_CHANGED].includes(error?.code)
+    try {
+      kernel.recordFailure(archiveFailure ? { scope: error.code, message: error.message } : { scope: 'agent', message: 'Resident Agent reported ' + name + '; inspect its session/host diagnostics for native details. Uncommitted proposals/input were preserved.' })
+    } catch { warn('Failure state could not be persisted; original recovery evidence was preserved.') }
+    if (archiveFailure) warn(error.message)
+    lastResult = { ran: false, reason: archiveFailure ? error.code : 'agent-error', error: name, at: now() }
   }
   function observeStatus(agent, status) {
     if (!allowed()) return

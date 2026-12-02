@@ -43,7 +43,7 @@ export function createSessionSource({ getPersistence, getQuery, getAgents, getRo
         const decoded = sessionHeaderFacts(record?.header)
         if (!decoded.complete || !decoded.value.sessionId) continue
         const facts = decoded.value
-        rows.push({ id: facts.sessionId, cwd: null, sourceCwd: facts.cwd || null, isSubagent: facts.isSubagent || !!facts.parentId || Number(facts.depth) > 0, revision: record.revision === undefined ? null : String(record.revision), eventCount: Number.isSafeInteger(record.eventCount) ? record.eventCount : null, createdAt: null })
+        rows.push({ id: facts.sessionId, cwd: null, sourceCwd: facts.cwd || null, parentId: facts.parentId || null, isSubagent: facts.isSubagent || !!facts.parentId || Number(facts.depth) > 0, revision: record.revision === undefined ? null : String(record.revision), eventCount: Number.isSafeInteger(record.eventCount) ? record.eventCount : null, createdAt: null })
       }
       return rows
     },
@@ -59,7 +59,7 @@ export function createSessionSource({ getPersistence, getQuery, getAgents, getRo
 }
 function excluded(row, exclude, includeSubagents) {
   if (!includeSubagents && row.isSubagent === true) return true
-  if (exclude?.sessionIds?.includes(row.id)) return true
+  if (exclude?.sessionIds?.has(row.id)) return true
   if ((row.sourceCwd || row.cwd) && Array.isArray(exclude?.cwdPrefixes)) {
     const normalize = value => { const path = String(value).replace(/\\/g, '/').replace(/\/+$/, '');return process.platform === 'win32' ? path.toLowerCase() : path }
     const path = normalize(row.sourceCwd || row.cwd)
@@ -79,8 +79,11 @@ export async function computeDelta({ source, checkpoint, now, limits, exclude, i
   try { rows = await source.list() }
   catch (error) { stats.failedReason = 'Session listing failed: ' + String(error?.message || error);return finish() }
   stats.sessionsListed = rows.length
+  // Add verified archive exclusions after metadata listing, before any log is opened.
+  const sessionIds = new Set([...(exclude?.sessionIds || []), ...(exclude?.selectArchived?.(rows, includeSubagents) || [])])
+  const selection = { ...exclude, sessionIds }
   // Provider order is retained unless a source supplies genuine creation facts; no native header layout is guessed.
-  const candidates = rows.filter(row => !excluded(row, exclude, includeSubagents)).sort((left, right) => (right.createdAt || 0) - (left.createdAt || 0))
+  const candidates = rows.filter(row => !excluded(row, selection, includeSubagents)).sort((left, right) => (right.createdAt || 0) - (left.createdAt || 0))
   for (let rowIndex = 0; rowIndex < candidates.length; rowIndex++) {
     const row = candidates[rowIndex], prior = previousSessions[row.id], priorCursor = Number.isSafeInteger(prior?.cursor) ? prior.cursor : 0
     stats.sessionsConsidered++

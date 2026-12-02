@@ -63,7 +63,7 @@ export function check(root = resolve(dirname(fileURLToPath(import.meta.url)), '.
   const groupIds = [...new Set(Object.values(data.fields).map(field => field.group))]
   for (const [key, field] of Object.entries(data.fields)) if (!Object.hasOwn(field, 'default') || !field.group || !groupIds.includes(field.group)) errors.push('Missing default/group for ' + key)
   for (const group of groupIds) if (!uiKeys.has('settings.group.' + group)) errors.push('Missing locale group title: ' + group)
-  const vendors = new Map([['lib/bbff-contract.js','contract.js'],['lib/dsh-adapter.js','dsh-adapter.js']]), candidates = [join(root,'index.js'),join(root,'interactive.js'),join(root,'dreaming.js'),join(root,'client.js'),join(root,'scripts/patch-profile-budget.mjs'),...files(join(root,'lib'))]
+  const vendors = new Map([['lib/bbff-contract.js','contract.js'],['lib/dsh-adapter.js','dsh-adapter.js'],['lib/workspace-routing.js','workspace-routing.js']]), candidates = [join(root,'index.js'),join(root,'interactive.js'),join(root,'dreaming.js'),join(root,'client.js'),join(root,'scripts/patch-profile-budget.mjs'),...files(join(root,'lib'))]
   for (const file of candidates) {
     const name = relative(root,file).replaceAll('\\','/')
     if (vendors.has(name)) continue

@@ -253,7 +253,10 @@ if (process.argv[2] === 'writer') {
     const services={agents,schedule,agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}}}
     const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
     const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
-    const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false,maxWakeAdmissions:3}
+    const storageRoot=join(home,'profiles','fixture','storages');mkdirSync(storageRoot,{recursive:true})
+    writeFileSync(join(storageRoot,'workspace.json'),JSON.stringify({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[],archivedSessionIds:[]},tables:{workspaces:{}}}))
+    const dreamingArchivePolicy={schemaVersion:1,defaultProfile:'fixture',workspaceRules:[],workProfiles:[{name:'fixture',storageRoot}]}
+    const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false,maxWakeAdmissions:3,dreamingArchivePolicy}
     let dispose=entry.apply(ctx,config)
     const lastRun=async()=>(await get(http.value,'',local)).data.lastRun
     const turnEnd=(turn,reason,endedAt=Date.now())=>{

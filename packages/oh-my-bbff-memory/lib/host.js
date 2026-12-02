@@ -58,7 +58,7 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
   const budget = createBudgetResolver({ getSettings: settings, getLlm: () => get('llm'), getDefaultModel: () => get('agentDefaultModel'),  })
   const tokenCounter = createTokenCounter(), measureReviewFile = createInstructionDisplayReader(tokenCounter)
   const injection = createMemoryInjection({ ctx, home, globalDir: paths.memoryRoot, getSettings: settings, resolveRoot, getToggles: toggles, readCache: sessionReads, resolveBudget: budget.resolve, tokenCounter, logger: ctx.logger })
-  const resident = createResident?.({ ctx, paths, settings, resolveRoot, sessionReads, sessionBudget, get, warn }) || null
+  const resident = createResident?.({ ctx, paths, settings, resolveRoot, sessionReads, sessionBudget, get, warn, archivePolicy: config.dreamingArchivePolicy }) || null
   const shared = options => ({ ...options, paths, settings: settings(), workspaceDirs: settings().workspaceMemoryDirs })
   const kernel = resident?.kernel || {
     history: options => historyPage(shared(options)),

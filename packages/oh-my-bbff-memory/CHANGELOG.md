@@ -1,5 +1,11 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.15 — leave manually archived sessions out of Dreaming
+
+- Dreaming skips a session archived in its owning profile before reading its transcript. Hub routing archives in other profiles do not opt out the session. If a session’s owner cannot be verified, an archive in any work profile opts it out. Unarchiving resumes from the previous review checkpoint. It does not erase memories already committed.
+- If any required archive registry cannot be verified, Dreaming skips the review instead of treating that registry as empty. Thanks to XinHu-001 for proposing the behavior and contributing the original tests in [PR #13](https://github.com/BB-84C/Oh-My-BBFF/pull/13).
+- Pre-release dry run: 3 owner archives and 11 older sessions with unverified owners corresponded to session directories. Nine additional unknown archive IDs had no session directory. Treating every profile’s archive marker as an opt-out would have selected 971 distinct IDs.
+
 ## 1.0.14 — recover safely from a rotation storage failure
 
 - If the replacement Agent is created but its identity cannot be saved, release that uncommitted Agent before restoring the retained Resident. A worker can repair the retained identity while uncommissioned without opening a session or editing the schedule.

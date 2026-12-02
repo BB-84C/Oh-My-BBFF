@@ -28,7 +28,7 @@ function mergeRanges(ranges) {
 }
 function coverageKey(sessionId, message) { return JSON.stringify([sessionId, message.index]) }
 
-export function createDreamingKernel({ paths, config = {}, getSettings, now = () => Date.now(), logger, source }) {
+export function createDreamingKernel({ paths, config = {}, getSettings, now = () => Date.now(), logger, source, readArchives }) {
   const settings = () => normalizeSettings({ ...legacySettings({ dream: config }), ...legacySettings(config), ...(getSettings?.() || {}) })
   const intervalMs = () => Math.round(settings().wakeIntervalHours * 3600000)
   const limits = () => { const value = settings();return { maxSessions: value.deltaMaxSessions, maxMessagesPerSession: value.deltaMaxMessagesPerSession, maxBytesPerSession: value.deltaMaxBytesPerSession, maxBytesTotal: value.deltaMaxBytesTotal } }
@@ -50,26 +50,32 @@ export function createDreamingKernel({ paths, config = {}, getSettings, now = ()
     write({ ...state, activeRun: { runId, deltaId: delta?.checkpointIdentity === identity(state.checkpoint) ? delta.deltaId : null, startedAt: now(), kind: 'manual' } })
     return runId
   }
+  function assertArchiveRevision(delta, archive) {
+    if (archive && delta.archiveRevision !== archive.revision) throw Object.assign(new Error('The archive set changed since this review began. The next new review will use the latest archive state.'), { code: 'archive-policy-changed' })
+  }
   async function ensureDelta({ force = false, newReview = false } = {}) {
     const state = readState().state
     if (state.stateUnavailable) throw new Error('Dreaming state is unavailable; no new review evidence window may be created.')
-    const existing = cachedDelta(), value = settings(), key = identity(state.checkpoint), inputKey = identity({ limits: limits(), includeSubagents: value.includeSubagentSessions })
+    const archive = await readArchives?.()
+    const existing = cachedDelta(), value = settings(), key = identity(state.checkpoint), inputKey = identity({ limits: limits(), includeSubagents: value.includeSubagentSessions, archive: archive?.revision })
     if (!newReview && state.activeRun?.deltaId && existing?.deltaId === state.activeRun.deltaId) {
       if (force) throw new Error('An active review is bound to its delta; refresh cannot replace its evidence.')
+      assertArchiveRevision(existing, archive)
       return existing
     }
     if (!newReview && state.activeRun?.deltaId) throw new Error('Active review delta is missing/mismatched; preserved stage/checkpoint require recovery or the next normal review.')
     if (!force && existing?.checkpointIdentity === key && existing?.inputIdentity === inputKey) return existing
     let delta
     if (!source?.available?.()) delta = { version: 2, deltaId: 'delta-' + randomUUID(), createdAt: now(), checkpointAt: state.checkpoint.at, checkpointBefore: state.checkpoint, entries: [], nextCheckpoint: state.checkpoint, stats: { sessionsListed: 0, sessionsRead: 0, messages: 0, bytes: 0, truncated: false, unavailable: true } }
-    else delta = await computeDelta({ source, checkpoint: state.checkpoint, now: now(), limits: limits(), includeSubagents: value.includeSubagentSessions, exclude: { sessionIds: [...(state.residentSessionId ? [state.residentSessionId] : []), ...(state.previousResidentSessionIds || [])], cwdPrefixes: [paths.residentWorkspace] }, logger })
-    Object.assign(delta, { checkpointIdentity: key, inputIdentity: inputKey, readCoverage: {} })
+    else delta = await computeDelta({ source, checkpoint: state.checkpoint, now: now(), limits: limits(), includeSubagents: value.includeSubagentSessions, exclude: { sessionIds: [...(state.residentSessionId ? [state.residentSessionId] : []), ...(state.previousResidentSessionIds || [])], cwdPrefixes: [paths.residentWorkspace], selectArchived: archive?.select }, logger })
+    Object.assign(delta, { checkpointIdentity: key, inputIdentity: inputKey, ...(archive ? { archiveRevision: archive.revision } : {}), readCoverage: {} })
     writeJsonAtomic(paths.deltaPath, delta);return delta
   }
   async function prepareWakeDelta({ retry = false } = {}) {
     if (retry) {
       const active = readState().state.activeRun, delta = cachedDelta()
       if (!active || delta?.deltaId !== active.deltaId) throw new Error('Failed review no longer has its bound delta.')
+      assertArchiveRevision(delta, await readArchives?.())
       return delta
     }
     return ensureDelta({ force: true, newReview: true })

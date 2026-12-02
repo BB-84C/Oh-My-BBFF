@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-memory",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "oh-my-bbff": { "sharedHome": 1 },
   "engines": { "dsh": ">=0.2.2-rc.2" },
   "type": "module",
@@ -63,6 +63,7 @@
   ],
   "bbff": {
     "contract": 1,
+    "dreamingArchivePolicy": 1,
     "id": "memory",
     "title": "Oh-My-BBFF Memory"
   },

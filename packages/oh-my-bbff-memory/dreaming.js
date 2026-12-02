@@ -37,7 +37,7 @@ export function apply(ctx, config = {}) {
   const sessionBudget = createMemorySessionBudget({ home, getSettings: settings })
   const sessionReads = createSessionReadCache(ctx, { getSettings: settings, sessionBudget })
   let closed = false
-  const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true, isArmed: () => commissioning.armed() })
+  const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true, isArmed: () => commissioning.armed(), archivePolicy: config.dreamingArchivePolicy })
   const commissioning = createWorkerCommissioning({ paths, id: config.commissioningId, resume: config.commissioningResume, readState: () => resident.kernel.readState().state, getSchedule: () => get('schedule'), verifyRoute: resident.verifyCommissioningRoute, isClosed: () => closed })
   const manage = createOwnerControl({ resident, settings, file, legacy: config, get, isArmed: commissioning.armed, isClosed: () => closed })
   const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
@@ -48,8 +48,8 @@ export function apply(ctx, config = {}) {
     try {
       if (req.method === 'GET') {
         const schedule = await resident.scheduleView(), state = resident.kernel.readState().state, value = settings()
-        const heldAt = resident.writerHeldAt(), commission = commissioning.view(), exhaustedAt = state.wakeBudget?.exhaustedAt
-        const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : commission.recoveryRequired ? { code:'commissioning-recovery-required' } : !commission.armed ? { code:'commissioning-required' } : Number.isFinite(exhaustedAt) ? { code:WAKE_BUDGET_EXCEEDED, at:exhaustedAt } : { code:schedule.error ? 'schedule-unavailable' : null }
+        const heldAt = resident.writerHeldAt(), commission = commissioning.view(), exhaustedAt = state.wakeBudget?.exhaustedAt, failure = state.execution?.lastError
+        const health = state.stateUnavailable ? { code:'state-unavailable' } : heldAt !== null ? { code:'writer-held', at:heldAt } : commission.recoveryRequired ? { code:'commissioning-recovery-required' } : !commission.armed ? { code:'commissioning-required' } : failure?.scope === 'archive-policy-unavailable' ? { code:failure.scope, at:failure.at } : Number.isFinite(exhaustedAt) ? { code:WAKE_BUDGET_EXCEEDED, at:exhaustedAt } : { code:schedule.error ? 'schedule-unavailable' : null }
         return respond(200, { ok:true, enabled:value.dreamEnabled, autoWake:value.dreamAutoWake, residentSessionId:state.residentSessionId, schedule:{ available:schedule.available, taskId:schedule.taskId, status:schedule.status ?? null, nextDueAt:schedule.nextDueAt }, review:{ status:await resident.residentStatus(), lastWakeAt:state.lastWakeAt, lastCommitAt:state.lastCommitAt, checkpointSessions:Object.keys(state.checkpoint.sessions).length }, ...(state.stateUnavailable ? {} : { lastRun:lastRunView(state.lastRun) }), manageVersion:MANAGE_VERSION, commissioning:commission, health })
       }
       if (req.method !== 'POST') return respond(405, { ok:false, code:'method-not-allowed' })
