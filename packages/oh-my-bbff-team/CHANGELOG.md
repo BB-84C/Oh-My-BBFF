@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.12 — member-view change notifications
+
+- The public Team service now exposes an optional monotonic revision and change subscription so consumers can refresh after binding, formation and role configuration commits without timer-driven roster rebuilds.
+
 ## 1.0.10 — strict capability check without the picker
 
 - A strict read-only role denies a verified native tool with no effect classification even before any settings page opens. An unverified third-party tool is not assumed to be native.

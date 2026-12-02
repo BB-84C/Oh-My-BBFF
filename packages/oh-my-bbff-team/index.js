@@ -69,7 +69,15 @@ export function apply(ctx, config = {}) {
   // Copy legacy crew state before any lazy store is first read. Existing team
   // files win, and the source remains intact for a safe rollback.
   migrateLegacyData(home, logger)
-  const bindings = createBindingStore(join(dataDir, 'bindings.json'), { getLimit: () => readTeamSettings({ home }).bindingLimit })
+  const changeListeners = new Set()
+  let changesRevision = 0, changesDisposed = false
+  const publishChange = rootId => {
+    if(changesDisposed)return
+    const change = Object.freeze({revision:++changesRevision,...(rootId?{rootId}:{})})
+    for(const callback of [...changeListeners])try{callback(change)}catch{}
+  }
+  ctx.effect(() => () => { changesDisposed = true; changeListeners.clear() }, 'team: member-view changes')
+  const bindings = createBindingStore(join(dataDir, 'bindings.json'), { getLimit: () => readTeamSettings({ home }).bindingLimit, onChange:publishChange })
 
   // File replacement by any profile invalidates the workspace's catalog immediately.
   const catalogs = new Map()
@@ -108,6 +116,7 @@ export function apply(ctx, config = {}) {
   const team = createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings, tree, pendingFile: join(dataDir, 'compaction-pending.json'), formationsFile: join(dataDir, 'formations.json'), reportFile: join(dataDir, 'report-checkpoints.json'), reportImportFile: join(dataDir, 'report-import.json'), sessionRoot: join(home, 'sessions') })
   const configStore = createConfigStore(ctx, { home, onCommit: () => {
     catalogs.clear()
+    publishChange()
     const registry=get('agents')
     if(registry && typeof registry.list==='function')for(const agent of registry.list()){
       try{enforcer.reinstall(agent)}catch(error){try{logger?.warn?.('Team config reapply failed',error)}catch{}}
@@ -209,7 +218,13 @@ export function apply(ctx, config = {}) {
   // await ctx.get('bbffTeam').members(rootAgent, { signal }) returns the same two-tier object as
   // the Team API `?action=team&sessionId=`. Owned by this plugin's fiber; removed when Team unloads.
   if (typeof ctx.provide === 'function') {
-    try { ctx.provide('bbffTeam', Object.freeze({ version: 1, members: (rootAgent, options = {}) => team.ops.teamView(rootAgent, options.signal) })) } catch (error) { ctx.logger?.warn?.('oh-my-bbff-team: provide bbffTeam failed', error) }
+    try { ctx.provide('bbffTeam', Object.freeze({ version: 1, members: (rootAgent, options = {}) => team.ops.teamView(rootAgent, options.signal),
+       revision: () => changesRevision,
+       subscribe(callback) {
+         if(changesDisposed||typeof callback!=='function')return ()=>{}
+         changeListeners.add(callback);return ()=>changeListeners.delete(callback)
+       },
+     })) } catch (error) { ctx.logger?.warn?.('oh-my-bbff-team: provide bbffTeam failed', error) }
   }
 
   // Diagnostics route (local): catalog, bindings, per-session doctrine preview.

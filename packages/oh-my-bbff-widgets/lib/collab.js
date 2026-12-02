@@ -64,7 +64,7 @@ export function readNativeTeam(ctx,agent,teamSource){
  return {id:leadId,leadId,role:agent.id===leadId?'lead':'teammate',name:subs.namesOf(agent).self,enabled,memberSource:source.available?'team-contract':'native',members,...(source.counts?{counts:source.counts}:{}),...(source.partial?{partial:source.partial}:{}),tasks:board?.tasks||[],...(board?.failure?{failure:board.failure}:{})}
 }
 export function createCollabReader(ctx,{family,teamSource,getSettings=()=>ROOT_SETTINGS_DEFAULTS,now=Date.now,readers=createStateReaders(ctx,{getSettings,now}),readRoute,rootResolver=createRootResolver({getAgents:()=>get(ctx,'agents'),getPersistence:()=>get(ctx,'sessionPersistence'),getSessionQuery:()=>get(ctx,'sessionQuery')})}={}){
- const opened=new Set(),liveAgent=id=>get(ctx,'agents')?.get?.(id),parts=createStateParts({now,maxEntries:()=>getSettings().stateMaxSessions||ROOT_SETTINGS_DEFAULTS.stateMaxSessions})
+ const opened=new Map(),liveAgent=id=>get(ctx,'agents')?.get?.(id),parts=createStateParts({now,maxEntries:()=>getSettings().stateMaxSessions||ROOT_SETTINGS_DEFAULTS.stateMaxSessions})
  let disposed=false
  const idle=()=>({rootId:'',team:null,teamIds:[],diagnostics:[]})
  // Measured guard counters: these must stay at zero for an unchanged live tree.
@@ -133,16 +133,32 @@ export function createCollabReader(ctx,{family,teamSource,getSettings=()=>ROOT_S
   return {team,subagents:(children?.subagents||[]).map(row),diagnostics:[...(members?.diagnostics||[]),...(children?.diagnostics||[]),...(routes?.diagnostics||[])]}
  }
  async function collabOf(id,signal){if(disposed)return {team:null,subagents:[],diagnostics:[]};const members=await membersOf(id,signal);if(disposed)return {team:null,subagents:[],diagnostics:[]};members.sessionId=id;const routes=await routesOf(members,signal);return compose(members,null,routes)}
- function request(id){
-  if(disposed)return {data:{team:null,subagents:[],diagnostics:[]},ready:false,part:{state:'error',reason:msg('diag.collab-disposed'),hasValue:false,revision:null}}
-  opened.delete(id);opened.add(id)
-  while(opened.size>(getSettings().stateMaxSessions||ROOT_SETTINGS_DEFAULTS.stateMaxSessions))opened.delete(opened.values().next().value)
-  // Coalesced recompute window: one Team-card refresh per 1-2 s, never per
-  // committed event. The lower bound keeps bursts from decoding anything.
-  const configured=Number(getSettings().refreshIntervalMs)||ROOT_SETTINGS_DEFAULTS.refreshIntervalMs,recomputeMs=Math.min(2000,Math.max(1000,configured))
-  const result=parts.request(id,'collaboration',{revision:Math.floor(now()/recomputeMs),reuseMs:recomputeMs,reason:msg('diag.team-refresh'),load:signal=>{counts.collaborationLoads++;return collabOf(id,signal)}})
-  return {data:result.value||{team:null,subagents:[],diagnostics:[]},ready:result.part.hasValue,part:result.part}
- }
- return {collabOf,routeOf,membersOf,childrenOf,routesOf,compose,request,counts,settled:id=>parts.settled(id),invalidate:id=>{if(disposed)return;for(const current of id?[id]:opened)parts.invalidate(current)},dispose:()=>{disposed=true;opened.clear();parts.dispose();readers.dispose?.()}}
+  function rootIdentity(agent){
+   try{return agent&&(own(ctx,agent,'subagents')?.rootOf?.(agent)||agent)}catch{return agent}
+  }
+  function request(id){
+   if(disposed)return {data:{team:null,subagents:[],diagnostics:[]},ready:false,part:{state:'error',reason:msg('diag.collab-disposed'),hasValue:false,revision:null}}
+   const agent=liveAgent(id),root=rootIdentity(agent),team=get(ctx,'bbffTeam')
+   let entry=opened.get(id)
+   if(!entry)entry={agent,root,team,revision:0,members:new Set()}
+   else if(entry.agent!==agent||entry.root!==root||entry.team!==team){entry.agent=agent;entry.root=root;entry.team=team;entry.revision++;parts.invalidate(id)}
+   opened.delete(id);opened.set(id,entry)
+   while(opened.size>(getSettings().stateMaxSessions||ROOT_SETTINGS_DEFAULTS.stateMaxSessions))opened.delete(opened.keys().next().value)
+   const result=parts.request(id,'collaboration',{revision:entry.revision,reuseMs:0,reason:msg('diag.team-refresh'),load:async signal=>{
+     counts.collaborationLoads++;const value=await collabOf(id,signal)
+     if(opened.get(id)===entry)entry.members=new Set((value.team?.members||[]).map(member=>member.id))
+     return value
+   }})
+   return {data:result.value||{team:null,subagents:[],diagnostics:[]},ready:result.part.hasValue,part:result.part}
+  }
+  function invalidate(changed){
+   if(disposed)return
+   const root=changed?rootIdentity(liveAgent(changed)):null
+   for(const [id,entry]of opened){
+    if(changed&&id!==changed&&entry.root?.id!==changed&&(!root||entry.root?.id!==root.id)&&!entry.members.has(changed))continue
+    entry.revision++;parts.invalidate(id)
+   }
+  }
+  return {collabOf,routeOf,membersOf,childrenOf,routesOf,compose,request,counts,settled:id=>parts.settled(id),invalidate,dispose:()=>{disposed=true;opened.clear();parts.dispose();readers.dispose?.()}}
 }
 export function routeLabel(value){return value?[value.provider,value.model,value.effort].filter(Boolean).join(' · '):''}

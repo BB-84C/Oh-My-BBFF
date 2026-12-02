@@ -17,7 +17,7 @@ const problem=(code,reason)=>({key:code,level:'warning',section:'session-view',c
 export const NATIVE_COLD_LIMITATION=Object.freeze({code:'native-cold-full-decode',reason:msg('diag.views.cold-limitation')})
 export function createIncrementalViews(ctx,{dir,getSettings=()=>ROOT_SETTINGS_DEFAULTS,now=Date.now,readRuntime,onChange=()=>{},readConcurrency=2,sessionBudget=createWidgetsSessionBudget(getSettings,{now})}={}){
  if(!dir||!path.isAbsolute(dir)||path.resolve(dir)===path.parse(dir).root)throw new Error('View directory must be owned and absolute')
- const root=path.resolve(dir),records=new Map(),epochs=new Map(),pinned=new Set(),disposers=[],readQueue=[];let disposed=false,closing=false,runningReads=0,timer
+ const root=path.resolve(dir),records=new Map(),epochs=new Map(),pinned=new Set(),disposers=[],readQueue=[];let disposed=false,closing=false,runningReads=0
  // One lifecycle signal per generation: every in-flight stat/open/read is
  // aborted on dispose so an unloaded plugin generation cannot keep reading.
  const lifecycle=new AbortController()
@@ -169,20 +169,20 @@ export function createIncrementalViews(ctx,{dir,getSettings=()=>ROOT_SETTINGS_DE
   if(!r.initialized)void refresh(id,{background:!pin}).catch(error=>issue(r,'source-read',String(error?.message||error)))
   return snapshot(id)
  }
- async function maintain(){
-  if(!alive())return
-  const owners=workspaceIds()
-  await Promise.all([...records.keys()].filter(id=>owns(id,owners)).map(id=>refresh(id,{background:true,owners}).catch(()=>{})))
- }
- for(const [name,handler]of [['session/event',ingest],['goal/changed',({agent})=>{if(agent&&records.has(agent.id)){const r=records.get(agent.id);updateRuntime(r);notify(r)}}],['agent/status',({agent})=>{if(agent&&records.has(agent.id)){const r=records.get(agent.id);updateRuntime(r);notify(r)}}]]){const dispose=ctx.on?.(name,handler);if(typeof dispose==='function')disposers.push(dispose)}
- return Object.freeze({request,track:id=>request(id,{pin:false}),snapshot,refresh,ingest,maintain,counts,
-  start(){if(!timer){timer=setInterval(()=>{void maintain()},settings().refreshIntervalMs);timer.unref?.()}},
+  function onSessionBoundary(current){
+   const id=current?.id
+   if(typeof id!=='string'||!records.has(id)||!alive())return
+   // Native commits feed ingest(). Revalidate a retained view once at an actual
+   // native restore/disposal boundary, not on elapsed time in a cold workspace.
+   void refresh(id,{background:true}).catch(error=>{const row=records.get(id);if(row&&alive())issue(row,'source-read',String(error?.message||error))})
+  }
+ for(const [name,handler]of [['session/event',ingest],['session/created',onSessionBoundary],['session/disposed',onSessionBoundary],['goal/changed',({agent})=>{if(agent&&records.has(agent.id)){const r=records.get(agent.id);updateRuntime(r);notify(r)}}],['agent/status',({agent})=>{if(agent&&records.has(agent.id)){const r=records.get(agent.id);updateRuntime(r);notify(r)}}]]){const dispose=ctx.on?.(name,handler);if(typeof dispose==='function')disposers.push(dispose)}
+ return Object.freeze({request,track:id=>request(id,{pin:false}),snapshot,refresh,ingest,counts,
   async idle(){for(let i=0;i<3;i++)await Promise.all([...records.values()].flatMap(r=>[r.refreshing,r.load,r.sync,r.write].filter(Boolean)))},
   async flush(){for(const r of records.values()){if(r.writeScheduled){clearImmediate(r.writeScheduled);r.writeScheduled=null}await persist(r);if(r.dirtyCheckpoint)await persist(r)}},
   async dispose(){
    if(disposed)return
    closing=true
-   if(timer)clearInterval(timer);timer=null
    for(const dispose of disposers.splice(0))dispose()
    for(const r of records.values())if(r.wakeup){clearTimeout(r.wakeup);r.wakeup=null}
    for(const job of readQueue.splice(0))job.reject(new Error('View store disposed'))

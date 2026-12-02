@@ -3,7 +3,7 @@
 import { DEFAULT_TEAM_SETTINGS } from './team-settings.js'
 import { createSharedJson, jsonObject, freezeTeamDocument, observeTeam } from './shared-store.js'
 
-export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTINGS.bindingLimit } = {}) {
+export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTINGS.bindingLimit, onChange = () => {} } = {}) {
   const empty = () => ({ version: 1, bindings: {}, activeFormations: {}, retention: { evicted: 0, blocked: 0, lastEvicted: [] } })
   const store = createSharedJson(path, { empty, label: 'Role binding storage', decode(value) {
     if (!jsonObject(value?.bindings) || (value.version !== undefined && value.version !== 1) || (value.activeFormations !== undefined && !jsonObject(value.activeFormations))) throw new Error('Invalid role binding document')
@@ -33,6 +33,7 @@ export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTING
           value.bindings = { ...value.bindings, [sessionId]: { ...binding, sessionId, createdAt: binding.createdAt || before?.createdAt || Date.now() } }
         }
         await write()
+        onChange(leadId)
       })
     },
     getActiveFormation(leadId) { return peek(value => field(value.activeFormations, leadId)) },
@@ -42,13 +43,15 @@ export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTING
         const record = { ...binding, sessionId, createdAt: binding.createdAt || Date.now() }
         value.bindings = { ...value.bindings, [sessionId]: record }
         await write()
+        onChange(record.leadId || record.ownerId || sessionId)
         return record
       })
     },
     delete(sessionId, check = () => {}) {
       return store.transaction(async (value, write) => {
-        check(field(value.bindings, sessionId))
-        if (Object.hasOwn(value.bindings, sessionId)) { delete value.bindings[sessionId]; await write() }
+        const prior = field(value.bindings, sessionId)
+        check(prior)
+        if (prior) { delete value.bindings[sessionId]; await write(); onChange(prior.leadId || prior.ownerId || sessionId) }
       })
     },
     all() { return peek(value => Object.values(value.bindings)) || [] },

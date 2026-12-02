@@ -112,7 +112,12 @@ export function apply(ctx,config={}) {
   const teamSource=createTeamSource(ctx,{readTeam:(rootAgent,signal)=>{const service=get('bbffTeam');return service?.members?service.members(rootAgent,{...(signal?{signal}:{})}):{available:false,members:[]}}})
   const views=createIncrementalViews(ctx,{dir:storage.views.path,getSettings:settingsStore.current,readRuntime:id=>readLiveRuntime(ctx,id,{teamSource}),onChange:id=>hostView?.changed(id)})
   hostView=createHostView(ctx,{views,settingsStore,family,catalogProvider,teamSource,coalesceMs:1000,getHuman:()=>{try{return readHuman().items.slice()}catch{return []}},humanReady:()=>true,getGoalDefaults:()=>goalDefaultsCache})
-  views.start()
+  if(family?.subscribe)ctx.effect?.(()=>family.subscribe(()=>hostView.changed()))
+  ctx.inject?.(['bbffTeam'],scope=>{
+    const service=scope.get('bbffTeam')
+    if(typeof service?.subscribe==='function')scope.effect(()=>service.subscribe(({rootId}={})=>hostView.teamChanged(rootId)), 'oh-my-bbff: team member changes')
+  })
+  for(const event of ['agent/created','agent/disposed','agent/status'])ctx.on?.(event,({agent})=>{if(agent?.id)hostView.changed(String(agent.id))})
   ctx.on?.('loader/config-update',()=>{goalDefaultsCache=readGoalDefaults(ctx)})
   ctx.effect?.(()=>()=>{hostView.dispose();return views.dispose()})
 

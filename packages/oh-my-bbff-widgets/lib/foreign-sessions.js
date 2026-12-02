@@ -4,6 +4,8 @@ import {basename,dirname} from 'node:path'
 import {writeFileAtomic} from './storage-ownership.js'
 import {pathKey,workspaceOwner} from './workspace-routing.js'
 
+// Local Session events cannot observe another profile's writes. If the
+// directory watcher cannot mount (or errors), keep a slow reconciliation path.
 const INV_MS=300_000
 const PATH_DEBOUNCE_MS=750
 const name=v=>typeof v==='string'&&/^[a-zA-Z0-9][\w.-]{0,63}$/.test(v)

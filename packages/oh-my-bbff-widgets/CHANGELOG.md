@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.16 — stop unused idle work
+
+- Session view maintenance follows native session commits and lifecycle events instead of rescanning all tracked views on a timer. Team cards refresh when their inputs change, including Team 1.0.12 binding and configuration updates.
+- Hidden browser tabs pause Widgets-owned state, notes and foreign-session label polling and catch up when visible again. Shared exposure policy synchronization stays active.
+
 ## 1.0.15 — open Hub workspace and session links
 
 - Work instances launched by the Hub can open a verified workspace or session link through native DSH navigation. The authenticated instance checks the target against its current ownership policy before opening it. Wrong-instance links do not open a session or redirect automatically.

@@ -25,7 +25,12 @@ export function createHostView(ctx,{views,settingsStore,getHuman=()=>[],humanRea
  const node=id=>views.track?views.track(id):views.request(id)
  const reader=createCollabReader(ctx,{family,teamSource,getSettings:settingsStore.current,readRoute:id=>{const value=node(id);return value.runtime?.route||value.data.route}})
  // Event bursts (one committed event each) must not each invalidate a card.
- const invalidation=createCoalescer({delayMs:coalesceMs,onFlush:()=>reader.invalidate()})
+ const changedIds=new Set();let invalidateAll=false
+ const invalidation=createCoalescer({delayMs:coalesceMs,onFlush:()=>{
+   if(invalidateAll)reader.invalidate()
+   else for(const id of changedIds)reader.invalidate(id)
+   changedIds.clear();invalidateAll=false
+ }})
  let disposed=false
  const disposedDto=()=>({ok:false,disposed:true,error:msg('diag.host-view-disposed')})
  function state(id){
@@ -39,5 +44,5 @@ export function createHostView(ctx,{views,settingsStore,getHuman=()=>[],humanRea
    if(snapshot){result.diagnostics.entries.push(...snapshot.diagnostics.map(row=>({...row,key:[row.code,row.inference,row.reason].join('\0')})));result.diagnostics.catalog={revision:snapshot.revision,complete:snapshot.complete};result.diagnostics.entries=[...new Map(result.diagnostics.entries.map(row=>[row.key,row])).values()]}
   return result
  }
- return {state,changed(){if(!disposed)invalidation.push()},flushChanged(){if(!disposed)invalidation.flush()},pacing:()=>invalidation.counts(),settled:id=>reader.settled(id),dispose:()=>{if(disposed)return;disposed=true;invalidation.dispose();reader.dispose()},sessionMeta(id){if(disposed)return {ready:false,presetId:null,cwd:null};const value=node(id);return {ready:value.ready,presetId:value.runtime?.presetId||value.data.presetId||sessionHeaderFacts(value.header).value.presetId,cwd:value.runtime?.cwd||value.data.cwd||sessionHeaderFacts(value.header).value.cwd}}}
+ return {state,teamChanged(id){if(!disposed)reader.invalidate(id)},changed(id){if(!disposed){if(id)changedIds.add(id);else invalidateAll=true;invalidation.push()}},flushChanged(){if(!disposed)invalidation.flush()},pacing:()=>invalidation.counts(),settled:id=>reader.settled(id),dispose:()=>{if(disposed)return;disposed=true;invalidation.dispose();reader.dispose()},sessionMeta(id){if(disposed)return {ready:false,presetId:null,cwd:null};const value=node(id);return {ready:value.ready,presetId:value.runtime?.presetId||value.data.presetId||sessionHeaderFacts(value.header).value.presetId,cwd:value.runtime?.cwd||value.data.cwd||sessionHeaderFacts(value.header).value.cwd}}}
 }

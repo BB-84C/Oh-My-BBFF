@@ -462,19 +462,39 @@ window.__ModuleLoader__.load({
       }).finally(() => { ROOT_SETTINGS_PENDING = null })
       return ROOT_SETTINGS_PENDING
     }
+    const pageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+    function onPageVisibility(change) {
+      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
+      document.addEventListener('visibilitychange', change)
+      return () => document.removeEventListener('visibilitychange', change)
+    }
+    function pollWhileVisible(refresh, every) {
+      let timer = null
+      const adjust = () => {
+        if (timer !== null) { clearInterval(timer); timer = null }
+        if (!pageVisible()) return
+        void refresh()
+        timer = setInterval(() => { if (pageVisible()) void refresh() }, every)
+      }
+      const dispose = onPageVisibility(adjust)
+      adjust()
+      return () => { dispose(); if (timer !== null) clearInterval(timer) }
+    }
+    function pollRootState() {
+      if (!pageVisible()) return
+      const entries = activeSessionStates()
+      if (entries.length) for (const entry of entries) refreshSessionState(entry.id)
+      else if (ROOT_SETTINGS_USERS > 0) ensureRootSettings().catch(() => {})
+    }
     function activeSessionStates() { return Array.from(SESSION_STATES.values()).filter((entry) => entry.listeners.size > 0) }
     function rescheduleRootPoll() {
       const every = Number(settingsValues().refreshIntervalMs)
-      const needed = !ROOT_DISPOSED && (ROOT_SETTINGS_USERS > 0 || activeSessionStates().length > 0)
+      const needed = !ROOT_DISPOSED && pageVisible() && (ROOT_SETTINGS_USERS > 0 || activeSessionStates().length > 0)
       const next = needed && Number.isFinite(every) && every > 0 ? every : null
       if (next === ROOT_TIMER_MS) return
       if (ROOT_TIMER !== null) clearInterval(ROOT_TIMER)
       ROOT_TIMER_MS = next
-      ROOT_TIMER = next === null ? null : setInterval(() => {
-        const entries = activeSessionStates()
-        if (entries.length) for (const entry of entries) refreshSessionState(entry.id)
-        else ensureRootSettings().catch(() => {})
-      }, next)
+      ROOT_TIMER = next === null ? null : setInterval(pollRootState, next)
     }
     function sessionState(id) {
       if (!SESSION_STATES.has(id)) SESSION_STATES.set(id, { id, data: null, error: '', sequence: 0, epoch: 0, pending: null, listeners: new Set() })
@@ -506,7 +526,7 @@ window.__ModuleLoader__.load({
       useUiVersion()
       React.useEffect(() => {
         ROOT_SETTINGS_USERS += 1
-        ensureRootSettings().catch((error) => { NAVIGATION_ERROR = errorMessage(error); uiNotify() })
+        if (pageVisible()) ensureRootSettings().catch((error) => { NAVIGATION_ERROR = errorMessage(error); uiNotify() })
         rescheduleRootPoll()
         return () => { ROOT_SETTINGS_USERS = Math.max(0, ROOT_SETTINGS_USERS - 1); rescheduleRootPoll() }
       }, [])
@@ -519,8 +539,10 @@ window.__ModuleLoader__.load({
         const entry = sessionState(id)
         const listener = () => bump((value) => value + 1)
         entry.listeners.add(listener)
-        refreshSessionState(id)
-        if (!ROOT_SETTINGS) ensureRootSettings().catch(() => {})
+        if (pageVisible()) {
+          refreshSessionState(id)
+          if (!ROOT_SETTINGS) ensureRootSettings().catch(() => {})
+        }
         rescheduleRootPoll()
         return () => {
           entry.listeners.delete(listener)
@@ -1742,14 +1764,16 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(() => {
         if (busy) return
-        let stopped = false, timer
+        let stopped = false, pending = false
         async function refresh() {
+          if (stopped || pending) return
+          pending = true
           try { const value = await post({ action: 'human', op: 'list' }); if (!stopped) acceptNotes(value) }
           catch (reason) { if (!stopped) setNotesIssue(reason) }
-          finally { if (!stopped) { setLoading(false); timer = setTimeout(refresh, notesInterval) } }
+          finally { pending = false; if (!stopped) setLoading(false) }
         }
-        void refresh()
-        return () => { stopped = true; clearTimeout(timer) }
+        const stopPoll = pollWhileVisible(refresh, notesInterval)
+        return () => { stopped = true; stopPoll() }
       }, [busy, notesInterval])
 
       const mutate = (op, extra) => {
@@ -3648,15 +3672,19 @@ window.__ModuleLoader__.load({
         } catch (error) {
           try { console.error('oh-my-bbff bbffUi:', error) } catch {}
         }
-        if (ctx && typeof ctx.effect === 'function') ctx.effect(() => () => {
+        if (ctx && typeof ctx.effect === 'function') ctx.effect(() => {
+          const stopVisibility = onPageVisibility(() => { rescheduleRootPoll(); pollRootState() })
+          return () => {
+          stopVisibility()
           if (ROOT_TIMER !== null) clearInterval(ROOT_TIMER)
-          if (foreignLabelTimer !== null) clearInterval(foreignLabelTimer)
+          foreignLabelTimer?.()
           foreignLabelTimer = null; foreignLabels = {}; foreignLabelStamp = ''
           ROOT_DISPOSED = true; ROOT_SETTINGS_USERS = 0
           ROOT_TIMER = null; ROOT_TIMER_MS = null; SESSION_STATES.clear()
           for (const dispose of LOCALE_DISPOSERS.splice(0)) { try { dispose() } catch {} }
           LOCALE_READY = false; LOCALE_TRANSLATOR = null; LOCALE_VALUE = null; LOCALE_SUBSCRIBED = false
           KIT_CACHE.clear(); MODULE_NAMESPACES.clear()
+          }
         }, 'oh-my-bbff: shared poll cleanup')
         const registerSlots = (label, run) => {
           try { run() } catch (error) {
@@ -3694,8 +3722,7 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
             name: 'sidebar.session.row.trailing', id: 'bbff-foreign-session', order: 25,
           }, ForeignSessionLabel))
-          void refreshForeignLabels()
-          foreignLabelTimer = setInterval(refreshForeignLabels, 15_000)
+           foreignLabelTimer = pollWhileVisible(refreshForeignLabels, 15_000)
         })
 
         // Global notes live in the left sidebar's global panel seat.

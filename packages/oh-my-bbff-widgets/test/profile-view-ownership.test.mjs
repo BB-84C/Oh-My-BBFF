@@ -24,9 +24,10 @@ async function fixture(t){
   sessionPersistence:{async stat(id){stats.push(id);const log=logs.get(id);return log?{header:header(id),revision:String(log.length),eventCount:log.length}:undefined},
    async open(id,access){assert.equal(access,'read');opens.push(id);return {header:header(id),inheritedEventCount:0,async read(offset){reads.push([id,offset]);return {events:logs.get(id).slice(offset)}},async close(){}}}},
  }
- const views=createIncrementalViews({get:name=>services[name]},{dir,now:()=>now,sessionBudget:{async check(id,{exempt}={}){return id==='too-large'&&!exempt?{skipped:true,stats:{sizeBytes:40*1024*1024},ageMs:10*86400000,limits:{maxSizeMb:30,maxAgeDays:7}}:{skipped:false}}}})
+ const listeners=new Map()
+ const views=createIncrementalViews({get:name=>services[name],on(name,fn){listeners.set(name,fn);return()=>listeners.delete(name)}},{dir,now:()=>now,sessionBudget:{async check(id,{exempt}={}){return id==='too-large'&&!exempt?{skipped:true,stats:{sizeBytes:40*1024*1024},ageMs:10*86400000,limits:{maxSizeMb:30,maxAgeDays:7}}:{skipped:false}}}})
  t.after(async()=>{try{await views.dispose()}finally{await rm(dir,{recursive:true,force:true})}})
- return {views,dir,own,append,opens,reads,stats,tick:async()=>{now+=20_000;await views.maintain();await views.idle()}}
+ return {views,dir,own,append,opens,reads,stats,tick:async()=>{now+=20_000;for(const id of [...own,...live])listeners.get('session/disposed')?.({id,header:header(id)});await views.idle()}}
 }
 
 test('foreign automatic tracking opens nothing; explicit view stays transient across growing revisions',async t=>{
