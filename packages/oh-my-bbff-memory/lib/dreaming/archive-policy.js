@@ -25,11 +25,11 @@ function parse(home, policy) {
   if (!exact(policy, ['schemaVersion','defaultProfile','workspaceRules','privateWorkspace','workProfiles']) || policy.schemaVersion !== 1 || !Array.isArray(policy.workProfiles) || !policy.workProfiles.length || policy.workProfiles.length > 64 || !Array.isArray(policy.workspaceRules) || policy.workspaceRules.length > 4096) invalid()
   const base = pathKey(home), profiles = new Set(), roots = new Set()
   const workProfiles = policy.workProfiles.map(row => {
-    if (!exact(row,['name','storageRoot']) || !profileName(row.name) || profiles.has(row.name)) invalid()
+    if (!exact(row,['name','storageRoot','mayBeAbsent']) || !profileName(row.name) || profiles.has(row.name) || (row.mayBeAbsent !== undefined && typeof row.mayBeAbsent !== 'boolean')) invalid()
     const key = pathKey(row.storageRoot)
     if (key === base || !containsPath(base,key) || roots.has(key)) invalid()
     profiles.add(row.name);roots.add(key)
-    return { name: row.name, storageRoot: row.storageRoot }
+    return { name: row.name, storageRoot: row.storageRoot, mayBeAbsent: row.mayBeAbsent === true }
   })
   if (!profiles.has(policy.defaultProfile)) invalid()
   const mapped = new Set(), workspaceRules = policy.workspaceRules.map(row => {
@@ -47,8 +47,12 @@ function parse(home, policy) {
   return { defaultProfile: policy.defaultProfile, workspaceRules, privateWorkspace, workProfiles }
 }
 
-async function fromWorkspace(root) {
-  const path=join(root,'workspace.json'), meta=await lstat(path)
+async function fromWorkspace(root, mayBeAbsent) {
+  const path=join(root,'workspace.json');let meta
+  try { meta=await lstat(path) } catch (error) {
+    if(mayBeAbsent && error.code==='ENOENT')return new Set()
+    throw error
+  }
   if (!meta.isFile() || meta.isSymbolicLink() || meta.nlink!==1 || meta.size<1 || meta.size>MAX_WORKSPACE_BYTES || pathKey(await realpath(path))!==pathKey(path)) invalid()
   const fd=await open(path,'r');let content
   try {
@@ -101,8 +105,8 @@ export function createArchiveReader({ home, archivePolicy, worker, get }) {
     let policy;try{policy=parse(home,archivePolicy)}catch{throw denied()}
     const archives=new Map(), union=new Set()
     // A missing peer makes even unknown-owner archives unknowable; defer the entire wake.
-    for(const {name,storageRoot} of policy.workProfiles){
-      let ids;try{ids=await fromWorkspace(storageRoot)}catch{throw denied(name)}
+    for(const {name,storageRoot,mayBeAbsent} of policy.workProfiles){
+      let ids;try{ids=await fromWorkspace(storageRoot,mayBeAbsent)}catch{throw denied(name)}
       archives.set(name,ids);for(const session of ids)union.add(session)
     }
     return { revision:digest([policy,[...archives].map(([k,v])=>[k,[...v].sort()])]), select:(rows,include)=>resolvedIds(rows,row=>{

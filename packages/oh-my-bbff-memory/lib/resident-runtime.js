@@ -8,7 +8,7 @@ import { createArchiveReader } from './dreaming/archive-policy.js'
 export function createResidentRuntime({ ctx, paths, settings, resolveRoot, sessionReads, sessionBudget, get, warn, worker = false, isArmed, archivePolicy }) {
   const source = createSessionSource({ getPersistence: () => get('sessionPersistence'), getQuery: () => get('sessionQuery'), getAgents: () => get('agents'), getRoot: resolveRoot, getSettings: settings, readCache: sessionReads, sessionBudget, logger: ctx.logger })
   const readArchives = createArchiveReader({ home: paths.home, archivePolicy, worker, get })
-  const kernel = createDreamingKernel({ paths, getSettings: settings, source, logger: ctx.logger, readArchives })
+  const kernel = createDreamingKernel({ paths, getSettings: settings, source, logger: ctx.logger, readArchives, holdsReviewLease: () => resident.lease.isHolder() })
   const resident = createDreamingResident({ ctx, kernel, getSettings: settings, logger: ctx.logger, worker, isArmed })
   let scheduleFiber
   return {

@@ -28,7 +28,7 @@ function mergeRanges(ranges) {
 }
 function coverageKey(sessionId, message) { return JSON.stringify([sessionId, message.index]) }
 
-export function createDreamingKernel({ paths, config = {}, getSettings, now = () => Date.now(), logger, source, readArchives }) {
+export function createDreamingKernel({ paths, config = {}, getSettings, now = () => Date.now(), logger, source, readArchives, holdsReviewLease = () => false }) {
   const settings = () => normalizeSettings({ ...legacySettings({ dream: config }), ...legacySettings(config), ...(getSettings?.() || {}) })
   const intervalMs = () => Math.round(settings().wakeIntervalHours * 3600000)
   const limits = () => { const value = settings();return { maxSessions: value.deltaMaxSessions, maxMessagesPerSession: value.deltaMaxMessagesPerSession, maxBytesPerSession: value.deltaMaxBytesPerSession, maxBytesTotal: value.deltaMaxBytesTotal } }
@@ -50,8 +50,28 @@ export function createDreamingKernel({ paths, config = {}, getSettings, now = ()
     write({ ...state, activeRun: { runId, deltaId: delta?.checkpointIdentity === identity(state.checkpoint) ? delta.deltaId : null, startedAt: now(), kind: 'manual' } })
     return runId
   }
+  const revokedError = () => Object.assign(new Error('An archive now excludes input in this review. Start a new review to use the latest archive state.'), { code: 'archive-policy-changed' })
+  let revokedRunId = null
+  const wasRevoked = active => active?.archiveRevoked === true || !!active?.runId && active.runId === revokedRunId
   function assertArchiveRevision(delta, archive) {
-    if (archive && delta.archiveRevision !== archive.revision) throw Object.assign(new Error('The archive set changed since this review began. The next new review will use the latest archive state.'), { code: 'archive-policy-changed' })
+    if (!archive) return
+    const state = readState().state, active = state.activeRun?.deltaId === delta.deltaId ? state.activeRun : null
+    if (!wasRevoked(active) && delta.archiveRevision === archive.revision) return
+    if (!wasRevoked(active) && Array.isArray(delta.archiveRows)) {
+      const rows = delta.archiveRows, ids = new Set(rows.map(row => row?.id))
+      const valid = ids.size === rows.length && rows.every(row => typeof row?.id === 'string' && row.id && (row.sourceCwd === null || typeof row.sourceCwd === 'string') && (row.parentId === null || typeof row.parentId === 'string') && typeof row.isSubagent === 'boolean') && delta.entries.every(entry => ids.has(entry.sessionId))
+      if (valid) {
+        const excluded = archive.select(rows,true)
+        if (!delta.entries.some(entry => excluded.has(entry.sessionId))) return
+      }
+    }
+    if (active && holdsReviewLease()) {
+      // Revoke before cleanup so unarchiving cannot revive an already contaminated review.
+      revokedRunId = active.runId
+      if (!active.archiveRevoked) try { write({ ...state, activeRun: { ...active, archiveRevoked: true } }) } catch { logger?.warn?.('Dreaming archive revocation could not be journaled.') }
+      try { discardStage({ paths, runId: active.runId }) } catch { logger?.warn?.('Dreaming could not discard the revoked review stage. It cannot be committed.') }
+    }
+    throw revokedError()
   }
   async function ensureDelta({ force = false, newReview = false } = {}) {
     const state = readState().state
@@ -144,6 +164,7 @@ export function createDreamingKernel({ paths, config = {}, getSettings, now = ()
     stage({ scope, file, content, remove, reason, evidence, workspaceDir, directory, runId, actor }) {
       if (remove !== true && typeof content !== 'string') throw new Error('content text is required unless remove is explicitly true.')
       ensureInitialised();const active = ensureRun(runId)
+      if (wasRevoked(readState().state.activeRun)) throw revokedError()
       const result = stageChange({ paths, runId: active, now: now(), scope, file, content: remove ? null : content, reason, evidence, workspaceDir, directory, workspaceDirs: settings().workspaceMemoryDirs, settings: settings(), actor: actor || readState().state.residentSessionId || 'BBFF Dreaming Resident' })
       return { ...result, staged: describeStage({ paths, runId: active }) }
     },

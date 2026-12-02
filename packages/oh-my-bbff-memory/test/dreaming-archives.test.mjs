@@ -75,9 +75,40 @@ for(const manual of [false,true])test(`cold owning-profile handoff ${manual?'car
   assert.equal(delta.entries.some(row=>row.sessionId===uuid),!manual);assert.equal(f.calls.includes(uuid),!manual)
 })
 
-test('a bound delta is not reused to read data after the archive set changed',async t=>{
-  const f=await fixture(t),k=f.runtime.kernel, delta=await k.prepareWakeDelta()
+test('a bound Hub review pages and commits through an unrelated foreign archive',async t=>{
+  const f=await fixture(t,{hub:true,worker:true,children:true}),k=f.runtime.kernel, delta=await k.prepareWakeDelta()
   k.recordWake({kind:'native-schedule',runId:'fixture',deltaId:delta.deltaId})
-  f.setArchives([uuid]); f.calls.length=0
-  await assert.rejects(k.prepareWakeDelta({retry:true}),{code:'archive-policy-changed'});assert.deepEqual(f.calls,[])
+  // Widgets hides a newly created peer session and another review entry (also foreign here).
+  await f.put('base',['new-foreign',uuid]);f.calls.length=0
+  assert.equal((await k.delta()).deltaId,delta.deltaId)
+  const page=await k.page({sessionId:uuid,cursor:0})
+  assert.ok(page.parts.length>0&&f.calls.includes(uuid));assert.equal((await k.commit({note:'Review remains safe'})).runId,'fixture')
+})
+
+test('owner archive revokes the bound review, including ancestor lineage, and discards only its stage',async t=>{
+  const f=await fixture(t,{hub:true,worker:true,children:true}),k=f.runtime.kernel
+  // The root is already fully reviewed, so the delta only includes child inputs.
+  k.write({...k.readState().state,checkpoint:{at:100,sessions:{[uuid]:{cursor:2,revision:'fixture-1',complete:true}}}})
+  const delta=await k.prepareWakeDelta()
+  assert.ok(!delta.entries.some(row=>row.sessionId===uuid)&&delta.entries.some(row=>row.sessionId==='child'))
+  const held=f.runtime.lease.acquire();assert.ok(held.acquired)
+  try{
+    k.recordWake({kind:'native-schedule',runId:'other-parked',deltaId:null})
+    k.stage({file:'other.md',content:'# Independent stage',reason:'Fixture',evidence:'Fixture evidence'})
+    k.recordWake({kind:'native-schedule',runId:'fixture',deltaId:delta.deltaId})
+    k.stage({file:'staged.md',content:'# Purge this stage',reason:'Fixture',evidence:'Fixture evidence'})
+    await f.put('re',[uuid]);f.calls.length=0
+    await assert.rejects(k.page({sessionId:'child',cursor:1}),{code:'archive-policy-changed'});assert.deepEqual(f.calls,[])
+    assert.deepEqual(k.statusSync().stagedRuns.map(x=>x.runId),['other-parked'])
+    await f.put('re',[])
+    await assert.rejects(k.commit({note:'Old review must not resurrect'}),{code:'archive-policy-changed'})
+  }finally{f.runtime.lease.release()}
+})
+
+test('trusted mayBeAbsent permits only ENOENT, never malformed archive data',async t=>{
+  const f=await fixture(t,{hub:true,worker:true}), root=f.profiles[1].storageRoot, path=join(root,'workspace.json')
+  await rm(path);const next=f.load({...f.policy,workProfiles:f.profiles.map(row=>row.name==='re'?{...row,mayBeAbsent:true}:row)})
+  assert.ok((await next.kernel.prepareWakeDelta()).entries.some(row=>row.sessionId===uuid))
+  await writeFile(path,'{bad json')
+  await assert.rejects(next.kernel.prepareWakeDelta(),{code:'archive-policy-unavailable',profile:'re'})
 })

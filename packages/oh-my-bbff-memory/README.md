@@ -107,9 +107,11 @@ occurrence receives a fresh budget. The limit does not change the Resident's mod
 Archive the session in its owning profile to keep its transcript out of future reviews.
 Automatic Hub archives that only hide a session from another profile do not count.
 Unarchive in the owning profile to let Dreaming resume from its previous review checkpoint.
-Archiving does not erase memories Dreaming already committed. If a required archive registry
-cannot be verified, Dreaming skips the review. The Hub-managed behavior requires a compatible
-Hub and Widgets release together with Memory.
+Archiving does not erase memories Dreaming already committed. This choice covers session
+transcripts, not explicit memory candidate submissions. If a required archive registry cannot
+be verified, Dreaming skips the review. Standalone custom presets must keep the native
+`workspaceRegistry` service available to the Resident host. The Hub-managed behavior requires
+a compatible Hub and Widgets release together with Memory.
 
 ## Settings you are likely to change
 

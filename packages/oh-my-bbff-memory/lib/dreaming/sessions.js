@@ -67,6 +67,17 @@ function excluded(row, exclude, includeSubagents) {
   }
   return false
 }
+function archiveFootprint(rows, entries) {
+  const byId=new Map(rows.map(row=>[row.id,row])), found=new Map()
+  for(const {sessionId} of entries){
+    let row=byId.get(sessionId)
+    while(row&&!found.has(row.id)){
+      found.set(row.id,{id:row.id,sourceCwd:row.sourceCwd??row.cwd??null,parentId:row.parentId??null,isSubagent:row.isSubagent===true})
+      row=byId.get(row.parentId)
+    }
+  }
+  return [...found.values()]
+}
 function checkedLimits(input) {
   const limits = { ...DEFAULT_LIMITS, ...input }
   for (const [key, value] of Object.entries(limits)) if (!Number.isSafeInteger(value) || value <= 0) throw new Error('Delta limit ' + key + ' must be a positive finite integer.')
@@ -134,7 +145,7 @@ export async function computeDelta({ source, checkpoint, now, limits, exclude, i
     const budget = source.budgetDescribe?.() || null
     stats.coverage = stats.sessionsSkipped || stats.sessionsFailed || stats.truncated ? 'partial' : 'complete'
     if (budget) { stats.sessionReadLimits = budget.limits;stats.sessionReadLimitsSource = budget.source;if (budget.source === 'contract-default') stats.diagnostics.push({ reason: msg('diag.sessionReadLimitsFallback') }) }
-    return { version: DELTA_VERSION, deltaId: 'delta-' + randomUUID(), createdAt: now, checkpointAt: Number.isFinite(previous.at) ? previous.at : null, checkpointBefore: previous, entries, nextCheckpoint: { at: stats.failedReason ? previous.at : now, sessions: nextSessions }, stats } }
+    return { version: DELTA_VERSION, deltaId: 'delta-' + randomUUID(), createdAt: now, checkpointAt: Number.isFinite(previous.at) ? previous.at : null, checkpointBefore: previous, entries, ...(exclude?.selectArchived ? { archiveRows: archiveFootprint(rows || [],entries) } : {}), nextCheckpoint: { at: stats.failedReason ? previous.at : now, sessions: nextSessions }, stats } }
 }
 export function deltaManifest(delta, { maxEntries = defaultLimit('deltaManifestPageSize'), cursor = 0 } = {}) {
   const all = delta.entries || [], start = Math.max(0, Math.min(Number.isSafeInteger(cursor) ? cursor : 0, all.length)), count = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : defaultLimit('deltaManifestPageSize'), end = Math.min(all.length, start + count)
