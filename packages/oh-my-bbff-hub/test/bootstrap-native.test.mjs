@@ -274,10 +274,16 @@ return {...result,source:text};}});`;
     }
     const call=async(path,payload,status=200)=>{const r=await request('/api/v1/'+path,payload);assert.equal(r.status,status,JSON.stringify(r));return r.v;};
     const preview=await call('profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:plan.revision});
+    const serviceReceipt=join(f.paths.run,'windows-service.json'), before=(await read(serviceReceipt)).id;
     const accepted=await call('profile-setup/apply',{planId:preview.planId,confirm:true},202);
     const done=await f.wait('reloaded Path A',async()=>{
       const r=await request('/api/v1/profile-setup').catch(()=>null);
-      return r?.v?.lastOperation?.id===accepted.operationId&&r.v.lastOperation.state!=='pending'&&r.v;
+      if(r?.v?.lastOperation?.id!==accepted.operationId)return null;
+      if(r.v.lastOperation.state==='failed')return r.v;
+      // The retiring Hub may still complete a read assembled at two revisions.
+      // Do not claim reload until a new Scheduler birth serves the ready state.
+      const identity=(await read(serviceReceipt).catch(()=>null))?.id;
+      return identity?.creationKey&&identity.creationKey!==before.creationKey&&r.v.state==='ready'&&r.v.lastOperation.state==='succeeded'?r.v:null;
     },85000);
     assert.equal(done.lastOperation.state,'succeeded',JSON.stringify(done.lastOperation));
     assert.equal(done.templateProfile,'web');
