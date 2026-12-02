@@ -148,7 +148,8 @@ export function createIncrementalViews(ctx,{dir,getSettings=()=>ROOT_SETTINGS_DE
   r.refreshing=(async()=>{
    await initialize(r);if(!alive()||r.closed)return snapshot(id)
    const p=get('sessionPersistence');if(!p?.stat)throw new Error('Session persistence stat unavailable')
-   const started=performance.now(),source=await p.stat(id,{signal:lifecycle.signal});counts.stats++;r.lastStatMs=performance.now()-started
+   r.lastStatAttempt=now()
+    const started=performance.now();counts.stats++;const source=await p.stat(id,{signal:lifecycle.signal});r.lastStatMs=performance.now()-started
    if(!alive())return snapshot(id)
    if(!source){issue(r,'source-missing',msg('diag.views.source-missing'));return snapshot(id)}
    const sameIdentity=r.identity===(p.identity??p),live=session(id)
@@ -166,7 +167,11 @@ export function createIncrementalViews(ctx,{dir,getSettings=()=>ROOT_SETTINGS_DE
  function request(id,{pin=true}={}){
   if(pin){pinned.delete(id);pinned.add(id);while(pinned.size>settings().stateMaxSessions)pinned.delete(pinned.values().next().value)}
   const r=record(id)
-  if(!r.initialized)void refresh(id,{background:!pin}).catch(error=>issue(r,'source-read',String(error?.message||error)))
+  // Only the consumer's current view checks for changes from a peer Host.
+   // Native Session events already cover loaded local Sessions; no clock job
+   // sweeps cold sessions or does work when no browser requests the card.
+   const due=now()-(r.lastStatAttempt??-Infinity)>=5000
+   if(!r.refreshing&&(!r.initialized||(pin&&!r.foreignStarted&&due&&(!session(id)||!r.ready))))void refresh(id,{background:!pin}).catch(error=>issue(r,'source-read',String(error?.message||error)))
   return snapshot(id)
  }
   function onSessionBoundary(current){

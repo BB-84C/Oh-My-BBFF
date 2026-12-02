@@ -468,16 +468,16 @@ window.__ModuleLoader__.load({
       document.addEventListener('visibilitychange', change)
       return () => document.removeEventListener('visibilitychange', change)
     }
-    function pollWhileVisible(refresh, every) {
+    function pollWhileVisible(refresh, every, initially = true) {
       let timer = null
-      const adjust = () => {
+      const adjust = refreshNow => {
         if (timer !== null) { clearInterval(timer); timer = null }
         if (!pageVisible()) return
-        void refresh()
+        if (refreshNow) void refresh()
         timer = setInterval(() => { if (pageVisible()) void refresh() }, every)
       }
-      const dispose = onPageVisibility(adjust)
-      adjust()
+      const dispose = onPageVisibility(() => adjust(true))
+      adjust(initially)
       return () => { dispose(); if (timer !== null) clearInterval(timer) }
     }
     function pollRootState() {
@@ -776,10 +776,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const every = Number(intervalMs)
         if (!Number.isFinite(every) || every <= 0) return undefined
-        const timer = setInterval(() => {
-          try { callbackRef.current?.() } catch {}
-        }, every)
-        return () => clearInterval(timer)
+        return pollWhileVisible(() => callbackRef.current?.(), every, false)
       }, [intervalMs])
     }
 

@@ -1267,20 +1267,43 @@ window.__ModuleLoader__.load({
         h(Diagnostics, { kit, tr, value: { parts: catalog.parts, catalogErrors: catalog.errors, modelDirectoryUnavailable: state.modelsError, error: state.error || null, settings: state.options.diagnostics, retention: state.options.retention, history: state.config.historyWarnings, globalFile: catalog.globalFile, deployment:{team:catalog.team,superagent:catalog.superagent}, orchestration: catalog.orchestration, toolEffects: catalog.toolEffects } }))
     }
 
+    function useVisibleFallback(callback, interval) {
+      const cb = React.useRef(callback); cb.current = callback
+      React.useEffect(() => {
+        if (!interval || typeof window.setInterval !== 'function') return undefined
+        let timer
+        const adjust = event => {
+          if (timer !== undefined) window.clearInterval(timer)
+          timer = undefined
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+          if (event) cb.current()
+          timer = window.setInterval(() => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') cb.current() }, interval)
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', adjust)
+        adjust()
+        return () => { if (timer !== undefined) window.clearInterval(timer); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', adjust) }
+      }, [interval])
+    }
     function TeamCard(props) {
       const kit = props.kit
       const tr = makeTranslator(props)
       const sessionId = props.sessionId || (kit && typeof kit.useSession === 'function' ? kit.useSession() : null)
       const [state, setState] = React.useState({ status: sessionId ? 'loading' : 'idle', data: null, error: '', busy: false, tick: 0 })
+      const pending = Object.values(state.data?.parts || {}).some(part => part.status === 'pending' || part.pending)
+      const interval = pending ? state.data?.poll?.pendingMs : state.data?.poll?.intervalMs
+      const advance = () => setState(previous => ({ ...previous, tick: previous.tick + 1 }))
+      const usePoll = kitOr(kit, 'usePoll', useVisibleFallback)
+      usePoll(advance, sessionId && Number.isSafeInteger(interval) && interval > 0 ? interval : 0)
       React.useEffect(() => {
-        const pending = Object.values(state.data?.parts || {}).some(part => part.status === 'pending' || part.pending)
-        const interval = pending ? state.data?.poll?.pendingMs : state.data?.poll?.intervalMs
-        if (!sessionId || !Number.isSafeInteger(interval) || interval < 1 || typeof window.setInterval !== 'function') return undefined
-        const timer = window.setInterval(() => setState(previous => ({ ...previous, tick: previous.tick + 1 })), interval)
-        return () => window.clearInterval(timer)
-      }, [sessionId, state.data?.poll?.intervalMs, state.data?.poll?.pendingMs, JSON.stringify(state.data?.parts || {})])
+        if (sessionId && !interval) {
+          const resume = () => { if (document.visibilityState !== 'hidden') advance() }
+          document.addEventListener('visibilitychange', resume)
+          return () => document.removeEventListener('visibilitychange', resume)
+        }
+      }, [sessionId, interval])
       React.useEffect(() => {
         if (!sessionId) { setState((previous) => ({ ...previous, status: 'idle' })); return undefined }
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return undefined
         let cancelled = false
         setState(previous => previous.data && previous.data.sessionId !== sessionId ? { ...previous, status: 'loading', data: null } : previous)
         const getJson = kitOr(kit, 'getJson', () => Promise.reject(new Error(msgOf(kit, 'error.kitGetJsonUnavailable'))))
@@ -1441,10 +1464,10 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(() => {
         mounted.current = true
-        refresh()
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') refresh()
         return () => { mounted.current = false; ++readVersion.current; runningRead.current?.abort(); runningRead.current = null }
       }, [sessionId])
-      kit.usePoll(refresh, DECISION_POLL_MS)
+      kit.usePoll(() => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') refresh() }, DECISION_POLL_MS)
       const fields = (row) => drafts[row.id] || { optionIds: [], custom: '' }
       const update = (id, answer) => { setFeedback(null); setDrafts(previous => ({ ...previous, [id]: answer })) }
       const discard = (id) => { setFeedback(null); setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id))) }

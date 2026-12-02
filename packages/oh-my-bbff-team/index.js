@@ -84,6 +84,18 @@ export function apply(ctx, config = {}) {
   function stamp(path) {
     try { return fileIdentity(path) } catch { return null }
   }
+  const viewStamps=new Map()
+  function memberViewRevision(agent){
+    if(!agent)return changesRevision
+    const cwd=sessionHeaderFacts(agent.session?.header).value.cwd||''
+    const paths=catalogPaths({home,cwd,exists:path=>stamp(path)!=='missing'})
+    const marks=JSON.stringify([paths.workspace,stamp(paths.workspace),stamp(paths.global),...['bindings.json','settings.json','formations.json','session-modes.json'].map(name=>stamp(join(dataDir,name)))])
+    const before=viewStamps.get(cwd)
+    if(before?.marks===marks)return before.revision
+    const item={marks,revision:++changesRevision};viewStamps.set(cwd,item)
+    if(viewStamps.size>256)viewStamps.delete(viewStamps.keys().next().value)
+    return item.revision
+  }
   function getCatalog(agent) {
     const header = agent ? sessionHeaderFacts(agent.session?.header).value : undefined
     const cwd = header?.cwd || ''
@@ -219,7 +231,7 @@ export function apply(ctx, config = {}) {
   // the Team API `?action=team&sessionId=`. Owned by this plugin's fiber; removed when Team unloads.
   if (typeof ctx.provide === 'function') {
     try { ctx.provide('bbffTeam', Object.freeze({ version: 1, members: (rootAgent, options = {}) => team.ops.teamView(rootAgent, options.signal),
-       revision: () => changesRevision,
+       revision: memberViewRevision,
        subscribe(callback) {
          if(changesDisposed||typeof callback!=='function')return ()=>{}
          changeListeners.add(callback);return ()=>changeListeners.delete(callback)

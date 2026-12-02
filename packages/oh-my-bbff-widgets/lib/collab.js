@@ -141,7 +141,17 @@ export function createCollabReader(ctx,{family,teamSource,getSettings=()=>ROOT_S
    const agent=liveAgent(id),root=rootIdentity(agent),team=get(ctx,'bbffTeam')
    let entry=opened.get(id)
    if(!entry)entry={agent,root,team,revision:0,members:new Set()}
-   else if(entry.agent!==agent||entry.root!==root||entry.team!==team){entry.agent=agent;entry.root=root;entry.team=team;entry.revision++;parts.invalidate(id)}
+   else if(entry.agent!==agent||entry.root!==root||entry.team!==team){entry.agent=agent;entry.root=root;entry.team=team;entry.nextCheck=undefined;entry.checked=false;entry.revision++;parts.invalidate(id)}
+   // A read of an actually viewed Team card checks its peer-owned inputs;
+   // this never schedules a Host timer. Older Team only has members(), so
+   // allow a bounded refresh of that live card, not a global idle sweep.
+   if(root&&team&&now()>=(entry.nextCheck??-Infinity)){
+     entry.nextCheck=now()+5000
+     let stamp
+     try{if(typeof team.revision==='function')stamp=team.revision(root)}catch{}
+     if(entry.checked&&(stamp===undefined||stamp!==entry.sharedRevision)){entry.revision++;parts.invalidate(id)}
+     entry.checked=true;entry.sharedRevision=stamp
+   }
    opened.delete(id);opened.set(id,entry)
    while(opened.size>(getSettings().stateMaxSessions||ROOT_SETTINGS_DEFAULTS.stateMaxSessions))opened.delete(opened.keys().next().value)
    const result=parts.request(id,'collaboration',{revision:entry.revision,reuseMs:0,reason:msg('diag.team-refresh'),load:async signal=>{
