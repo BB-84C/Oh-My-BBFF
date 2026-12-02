@@ -47,12 +47,13 @@ function parse(home, policy) {
   return { defaultProfile: policy.defaultProfile, workspaceRules, privateWorkspace, workProfiles }
 }
 
-async function fromWorkspace(root, mayBeAbsent) {
+async function fromWorkspace(root, mayBeAbsent, observed) {
   const path=join(root,'workspace.json');let meta
   try { meta=await lstat(path) } catch (error) {
-    if(mayBeAbsent && error.code==='ENOENT')return new Set()
+    if(mayBeAbsent && !observed.has(root) && error.code==='ENOENT')return new Set()
     throw error
   }
+  observed.add(root)
   if (!meta.isFile() || meta.isSymbolicLink() || meta.nlink!==1 || meta.size<1 || meta.size>MAX_WORKSPACE_BYTES || pathKey(await realpath(path))!==pathKey(path)) invalid()
   const fd=await open(path,'r');let content
   try {
@@ -97,6 +98,8 @@ function resolvedIds(rows, marked, unknown, includeSubagents) {
 }
 
 export function createArchiveReader({ home, archivePolicy, worker, get }) {
+  // A Hub-authorized initially absent store is empty until it first materializes.
+  const observed = new Set()
   return async () => {
     if(archivePolicy===undefined&&!worker){
       let ids;try{ids=sequence(get('workspaceRegistry')?.archivedSessionIds)}catch{throw denied()}
@@ -106,7 +109,7 @@ export function createArchiveReader({ home, archivePolicy, worker, get }) {
     const archives=new Map(), union=new Set()
     // A missing peer makes even unknown-owner archives unknowable; defer the entire wake.
     for(const {name,storageRoot,mayBeAbsent} of policy.workProfiles){
-      let ids;try{ids=await fromWorkspace(storageRoot,mayBeAbsent)}catch{throw denied(name)}
+      let ids;try{ids=await fromWorkspace(storageRoot,mayBeAbsent,observed)}catch{throw denied(name)}
       archives.set(name,ids);for(const session of ids)union.add(session)
     }
     return { revision:digest([policy,[...archives].map(([k,v])=>[k,[...v].sort()])]), select:(rows,include)=>resolvedIds(rows,row=>{

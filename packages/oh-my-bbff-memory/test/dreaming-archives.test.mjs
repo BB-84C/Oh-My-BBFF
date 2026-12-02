@@ -100,6 +100,7 @@ test('owner archive revokes the bound review, including ancestor lineage, and di
     await f.put('re',[uuid]);f.calls.length=0
     await assert.rejects(k.page({sessionId:'child',cursor:1}),{code:'archive-policy-changed'});assert.deepEqual(f.calls,[])
     assert.deepEqual(k.statusSync().stagedRuns.map(x=>x.runId),['other-parked'])
+    assert.throws(()=>k.stage({file:'staged.md',content:'# Must not revive a revoked stage',reason:'Fixture',evidence:'Fixture evidence'}),{code:'archive-policy-changed'})
     await f.put('re',[])
     await assert.rejects(k.commit({note:'Old review must not resurrect'}),{code:'archive-policy-changed'})
   }finally{f.runtime.lease.release()}
@@ -109,6 +110,8 @@ test('trusted mayBeAbsent permits only ENOENT, never malformed archive data',asy
   const f=await fixture(t,{hub:true,worker:true}), root=f.profiles[1].storageRoot, path=join(root,'workspace.json')
   await rm(path);const next=f.load({...f.policy,workProfiles:f.profiles.map(row=>row.name==='re'?{...row,mayBeAbsent:true}:row)})
   assert.ok((await next.kernel.prepareWakeDelta()).entries.some(row=>row.sessionId===uuid))
+  await f.put('re',[uuid]);assert.ok(!(await next.kernel.prepareWakeDelta()).entries.some(row=>row.sessionId===uuid))
+  await rm(path);await assert.rejects(next.kernel.prepareWakeDelta(),{code:'archive-policy-unavailable',profile:'re'})
   await writeFile(path,'{bad json')
   await assert.rejects(next.kernel.prepareWakeDelta(),{code:'archive-policy-unavailable',profile:'re'})
 })
