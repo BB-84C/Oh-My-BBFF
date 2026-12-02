@@ -135,7 +135,7 @@
                 <button id="cutoverPrepare" class="button button-primary" type="button" hidden>Prepare</button>
                 <button id="cutoverRecheck" class="button" type="button" hidden>Check again</button>
                 <button id="cutoverCancel" class="button" type="button" hidden>Cancel preparation</button>
-                <button id="cutoverKeep" class="button" type="button" hidden>Keep this setup</button>
+                <button id="cutoverKeep" class="button cutover-undo" type="button" hidden>Keep this setup</button>
               </div>
               <details id="cutoverDetails" class="cutover-details" hidden>
                 <summary>Details</summary>
@@ -194,24 +194,45 @@
         <!-- The next two sections appear only when the Hub says this viewer may manage them (the local owner). -->
         <section id="remote" class="section" hidden aria-labelledby="remoteTitle">
           <header class="section-head"><h2 id="remoteTitle">Connections</h2><span class="section-rule" aria-hidden="true"></span></header>
-          <article class="card more-body">
-            <p id="connectionSummary"></p>
-            <button id="connectionChange" class="button" type="button" hidden>Change</button>
-            <p id="connectionFlash" class="unit-flash" role="alert" hidden></p>
+          <article id="connectionCard" class="card reach" data-tone="stopped" aria-labelledby="connectionCardTitle">
+            <header class="card-head">
+              <span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-remote"/></svg></span>
+              <div class="card-id"><h3 id="connectionCardTitle">Hub and profile addresses</h3><p id="connectionSummary"></p></div>
+            </header>
+            <ul id="connectionRows" class="links connection-rows" aria-label="Declared addresses" hidden></ul>
+            <p id="connectionFlash" class="unit-flash" role="status" hidden></p>
+            <div id="connectionActions" class="actions" hidden><button id="connectionChange" class="button" type="button">Change connections</button></div>
           </article>
-          <dialog id="connectionDialog" class="cutover-dialog" aria-labelledby="connectionTitle">
-            <form id="connectionForm" class="cutover-dialog-body">
+          <dialog id="connectionDialog" class="cutover-dialog connection-dialog" aria-labelledby="connectionTitle" aria-describedby="connectionIntro">
+            <div class="cutover-dialog-body">
               <h4 id="connectionTitle">Change connections</h4>
-              <label for="connectionListen">Listen on</label>
-              <select id="connectionListen" class="field"><option value="local">This computer</option><option value="lan">Local network</option></select>
-              <label for="connectionBrowserPort">Hub browser port</label><input id="connectionBrowserPort" class="field field-port" type="number" min="1" max="65535" required>
-              <div id="connectionInstancePorts"></div>
-              <label for="connectionAddresses">Public addresses</label>
-              <textarea id="connectionAddresses" class="field" rows="5" maxlength="16384" placeholder="hub https://hub.example.net"></textarea>
-              <p>Enter one address per line, starting with <code>hub</code> or the profile name. Configure forwarding and HTTPS in your own network. Plain HTTP does not encrypt traffic.</p>
-              <p id="connectionReviewLine" role="status"></p>
-              <div class="cutover-actions"><button id="connectionBack" class="button" type="button">Cancel</button><button id="connectionReview" class="button button-primary" type="submit">Review</button><button id="connectionApply" class="button button-primary" type="button" hidden>Apply</button></div>
-            </form>
+              <p id="connectionIntro"></p>
+              <form id="connectionForm" class="connection-editor">
+                <div class="connection-fields">
+                  <label class="bootstrap-field">Listen on<select id="connectionListen" class="field field-select"><option value="local">This computer only</option><option value="lan">Local network</option></select></label>
+                  <label class="bootstrap-field">Hub browser port<input id="connectionBrowserPort" class="field field-port" type="number" min="1" max="65535" required></label>
+                </div>
+                <details class="native connection-extra"><summary>Profile ports</summary><div id="connectionInstancePorts" class="connection-fields"></div></details>
+                <label class="bootstrap-field connection-declared" for="connectionAddresses">Declared addresses</label>
+                <textarea id="connectionAddresses" class="field connection-addresses" rows="4" maxlength="16384" spellcheck="false" aria-describedby="connectionAddressHelp" placeholder="hub https://hub.example.net"></textarea>
+                <p id="connectionAddressHelp" class="shelf-note">One address per line: <code>hub</code> or a profile name, then its URL. Set up forwarding and HTTPS on your network.</p>
+              </form>
+              <div id="connectionReviewBody" hidden>
+                <ul id="connectionReviewRows" class="links connection-rows" aria-label="Addresses after the change" hidden></ul>
+                <ul id="connectionConsequences" class="cutover-list"></ul>
+                <div id="connectionHttp" class="cutover-callout connection-http" data-tone="warning" hidden>
+                  <h5>HTTP does not encrypt sign-in</h5>
+                  <p>A device cookie sent over HTTP can be captured and used to access the Hub until you revoke that device.</p>
+                  <label><input id="connectionHttpConsent" type="checkbox"> I understand and want to use HTTP.</label>
+                </div>
+              </div>
+              <p id="connectionReviewLine" class="unit-flash" role="status" hidden></p>
+              <div class="cutover-actions">
+                <button id="connectionBack" class="button" type="button">Cancel</button>
+                <button id="connectionReview" class="button button-primary" type="submit" form="connectionForm">Review changes</button>
+                <button id="connectionApply" class="button button-primary" type="button" hidden>Apply changes</button>
+              </div>
+            </div>
           </dialog>
         </section>
 
@@ -247,11 +268,12 @@
         <!-- Shown only by a Hub that manages several profiles, and each only to a viewer the Hub allows. -->
         <section id="offlineRecovery" class="section" hidden aria-labelledby="offlineRecoveryTitle">
           <header class="section-head"><h2 id="offlineRecoveryTitle">Recovery needed</h2><span class="section-rule" aria-hidden="true"></span></header>
-          <article class="card more-body">
-            <p>The affected profiles stay stopped until their files and Hub registration agree.</p>
-            <ul id="offlineRecoveryRows" class="bundles"></ul>
+          <article class="card cutover" data-tone="warning">
+            <header class="cutover-head"><span class="lamp" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#g-alert"/></svg></span>
+            <div class="card-id"><h3>Profiles on hold</h3><p>These profiles stay stopped until the Hub verifies their files and registration.</p></div></header>
+            <ul id="offlineRecoveryRows" class="rows phase-secondary-rows"></ul>
             <p id="offlineRecoveryFlash" class="unit-flash" role="alert" hidden></p>
-            <a href="./api/v1/cutover/manual">Read the recovery guide</a>
+            <a class="cutover-manual" href="./api/v1/cutover/manual">Read the recovery guide</a>
           </article>
         </section>
 
@@ -264,8 +286,8 @@
           <article id="shelf" class="card shelf" aria-labelledby="profilesTitle">
             <div id="profileRows"></div>
             <details id="profileEscrow" class="more" hidden>
-              <summary>Profiles in recovery storage</summary>
-              <div class="more-body"><ul class="bundles" id="profileEscrowRows"></ul><p id="profileEscrowFlash" class="unit-flash" role="alert" hidden></p></div>
+              <summary><span class="more-label">Profiles in recovery storage</span></summary>
+              <div class="more-body"><ul class="rows phase-secondary-rows" id="profileEscrowRows"></ul><p id="profileEscrowFlash" class="unit-flash" role="alert" hidden></p></div>
             </details>
             <details id="dshImpact" class="more" hidden><summary><span class="more-label">Review a DeepSeek Harness update</span></summary><div class="more-body shelf-body"><form id="dshImpactForm" class="inline-form"><input id="dshImpactVersion" class="field" aria-label="DSH version or dist-tag" placeholder="Version or tag" required maxlength="64"><button class="button" type="submit">Review DSH update</button></form><p id="dshImpactError" class="unit-flash" role="alert" hidden></p></div></details>
             <details id="profileNew" class="more">
@@ -450,6 +472,14 @@
           </div>
         </div>
       </dialog>
+      <dialog id="sensitiveReview" class="cutover-dialog" aria-labelledby="sensitiveTitle" aria-describedby="sensitiveLine">
+        <div class="cutover-dialog-body">
+          <h4 id="sensitiveTitle"></h4>
+          <p id="sensitiveLine"></p>
+          <ul id="sensitiveBlockers" class="cutover-list" hidden></ul>
+          <div class="cutover-actions"><button id="sensitiveBack" class="button" type="button" autofocus>Cancel</button><button id="sensitiveConfirm" class="button button-primary" type="button" hidden></button></div>
+        </div>
+      </dialog>
     </main>
 
     <footer class="colophon">
@@ -503,7 +533,7 @@
           <input class="field" name="spec" data-ref="spec" placeholder="Plugin package name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200" required>
           <button class="button" type="submit" data-ref="add">Add</button>
         </form>
-        <div class="actions" data-ref="deleteActions" hidden><button class="button" type="button" data-ref="deleteProfile">Review profile deletion</button></div>
+        <div class="actions phase-profile-delete" data-ref="deleteActions" hidden><button class="button action-stop" type="button" data-ref="deleteProfile">Review removal</button></div>
         <p class="unit-flash" data-ref="flash" role="alert" hidden></p>
         <div class="actions" data-ref="syncActions" hidden>
           <button class="button" type="button" data-ref="syncGo">Review the update from base</button>

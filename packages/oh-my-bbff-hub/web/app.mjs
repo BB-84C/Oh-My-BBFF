@@ -14,7 +14,7 @@ const shelves=new Map(), inventories=new Map(), busyProfiles=new Set();
 const may=name=>v2&&viewer?.can?.[name]===true;
 
 // status -> [tone, glyph]. Tone picks the colour, glyph picks the shape.
-const KINDS={READY:['ready','ready'],STOPPED:['stopped','stopped'],STARTING:['progress','progress'],STOPPING:['progress','progress'],BACKOFF:['warning','retry'],UNHEALTHY:['warning','alert'],FAILED:['danger','failed'],CONFLICT:['danger','blocked']};
+const KINDS={READY:['ready','ready'],STOPPED:['stopped','stopped'],STARTING:['progress','progress'],STOPPING:['progress','progress'],BACKOFF:['warning','retry'],UNHEALTHY:['warning','alert'],BLOCKED:['warning','blocked'],FAILED:['danger','failed'],CONFLICT:['danger','blocked']};
 const kind=status=>KINDS[status]??['stopped','stopped'];
 const clock=date=>date.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
 const mib=row=>row.memory?.rss==null?null:`${Math.round(row.memory.rss/1048576).toLocaleString('en-US')} MiB`;
@@ -40,7 +40,7 @@ function lineFor(row){
   if(row.operation)return 'Applying your request…';
   switch(row.status){
     case 'READY':{const used=mib(row);return !used?'Healthy':row.memory.alert?`Healthy, but memory is high · ${used} in use`:`Healthy · ${used} in use`;}
-    case 'STOPPED':return row.role==='escape'?'Not running. Plain DeepSeek Harness, kept for recovery.':'Not running';
+    case 'STOPPED':return row.role==='escape'?'Not running. Kept separate for recovery.':'Not running';
     case 'STARTING':return 'Starting DeepSeek Harness…';
     case 'STOPPING':return 'Stopping…';
     case 'BACKOFF':{
@@ -50,6 +50,7 @@ function lineFor(row){
     case 'FAILED':return row.retry?.latched?`Automatic restart paused after ${attempts(row)||'repeated failures'}`:'Could not start';
     case 'UNHEALTHY':return 'Running, but not answering health checks';
     case 'CONFLICT':return 'Ownership could not be verified · actions are on hold';
+    case 'BLOCKED':return 'Start is on hold.';
     default:return 'Status unknown';
   }
 }
@@ -61,7 +62,7 @@ function verdict(){
   if(view==='offline')return {tone:'danger',title:'Hub unreachable',lede:lastContact?`Last contact at ${clock(lastContact)}. What you see may be out of date. Still trying.`:'This page cannot reach the Hub. Still trying.'};
   if(!rows.length)return view==='live'?{tone:'stopped',title:'Nothing to supervise',lede:'The Hub is running, with no processes registered.'}:{tone:'idle',title:'Checking the Hub',stop:'…',lede:''};
   const pick=(...list)=>rows.filter(row=>list.includes(row.status)), one=list=>list.length===1;
-  const need=pick('FAILED','CONFLICT'), stuck=pick('UNHEALTHY'), back=pick('BACKOFF'), up=pick('READY'), down=pick('STOPPED');
+  const need=pick('FAILED','CONFLICT','BLOCKED'), stuck=pick('UNHEALTHY'), back=pick('BACKOFF'), up=pick('READY'), down=pick('STOPPED');
   const moving=rows.filter(row=>row.operation||row.status==='STARTING'||row.status==='STOPPING');
   if(need.length)return {tone:'danger',title:'Needs you',lede:one(need)?`${need[0].profile} cannot recover on its own. Read its error, then act.`:`${need.length} processes cannot recover on their own: ${names(need)}.`};
   if(stuck.length)return {tone:'warning',title:'Not responding',lede:one(stuck)?`${stuck[0].profile} is running but not answering. Restart it if it stays stuck.`:`${stuck.length} processes are running but not answering: ${names(stuck)}.`};
@@ -117,7 +118,8 @@ function paintUnit(row){
   ref.caution.hidden=!(v2&&row.sessionRisk&&RUNNING.includes(status));
   const issue=status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError;
   ref.error.hidden=!issue;
-  put(ref.errorLabel,status==='READY'?'Earlier error':'Last error');
+  put(ref.errorLabel,status==='BLOCKED'?'Why this instance can’t start':status==='READY'?'Earlier error':'Last error');
+  ref.error.classList.toggle('unit-caution',status==='BLOCKED');
   put(ref.errorText,issue??'');
   ref.open.hidden=!can('open');
   for(const name of ['start','restart','stop'])ref[name].hidden=!can('lifecycle');
@@ -251,64 +253,130 @@ function note(id,message){
   put($(id),message);$(id).hidden=false;
   clearTimeout(noteTimers.get(id));noteTimers.set(id,setTimeout(()=>{$(id).hidden=true;},8000));
 }
-let connectionPlan=null, connectionRevision=null, connectionBusy=false;
-const connectionLine=message=>put($('connectionReviewLine'),message);
-const unencryptedNotice='On http:// addresses the device cookie travels unencrypted. A captured cookie gives lasting access until you revoke the device.';
+let connectionPlan=null, connectionBefore=null, connectionBusy=false, connectionApplying=false, connectionEpoch=0, connectionKey='';
+const connectionLine=message=>{const el=$('connectionReviewLine');el.hidden=!message;put(el,message);};
+const listenScope=listen=>listen==='lan'?'Local network':'This computer only';
+function connectionRows(id,rows,interactive){
+  const list=$(id), data=rows.toSorted((a,b)=>(a.role==='hub'?0:1)-(b.role==='hub'?0:1));
+  list.hidden=!data.length;
+  list.replaceChildren(...data.map(row=>{
+    const line=document.createElement('li'), name=document.createElement('span'), address=document.createElement(interactive?'a':'code');
+    const label=row.role==='hub'?'Hub':row.profile;
+    line.className='link-row';line.dataset.behind=String(row.role!=='hub');if(row.role==='hub')delete line.dataset.behind;
+    name.className='link-role';name.textContent=label;
+    address.className='link-url';address.textContent=row.origin;
+    if(interactive){
+      const url=new URL(row.origin);
+      if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password){
+        address.href=url.origin+'/';address.target='_blank';address.rel='noopener noreferrer';
+        address.setAttribute('aria-label',`Open ${label} at ${row.origin} in a new tab`);
+      }
+    }
+    line.append(name,address);return line;
+  }));
+}
 function paintRemote(){
   const plan=remoteInfo?.connections, shown=!!plan&&['live','offline'].includes(app.dataset.view);
   $('remote').hidden=!shown;
-  if(!shown)return;
-  const origin=plan.public?.map(row=>row.origin)??[];
-  put($('connectionSummary'),origin.length?`Reachable at: ${origin.join(' · ')}`:plan.listen==='lan'?`Local network · port ${plan.ports.hub}`:'Only on this computer');
-  $('connectionChange').hidden=!can('remote')||plan.canChange!==true;
+  if(!shown){if($('connectionDialog').open&&!connectionApplying)$('connectionDialog').close();return;}
+  const addresses=plan.public??[], count=addresses.length;
+  put($('connectionSummary'),`Listens on: ${listenScope(plan.listen).toLowerCase()}${count?` · ${count} declared ${count===1?'address':'addresses'}`:''}.`);
+  $('connectionCard').toggleAttribute('data-stale',!online);
+  const key=JSON.stringify(addresses);
+  if(key!==connectionKey){connectionKey=key;connectionRows('connectionRows',addresses,true);}
+  $('connectionActions').hidden=!can('remote')||plan.canChange!==true;
   $('connectionChange').disabled=!online||connectionBusy;
+  if(connectionPlan&&!connectionBusy&&connectionBefore?.revision!==plan.revision){
+    setConnectionStep(false);connectionLine('The connection settings changed. Review your edits again.');
+  }
+}
+function setConnectionStep(review){
+  if(!review)connectionPlan=null;
+  $('connectionForm').hidden=review;$('connectionReviewBody').hidden=!review;
+  $('connectionReview').hidden=review;$('connectionApply').hidden=!review;
+  put($('connectionBack'),review?'Back to edit':'Cancel');
+  put($('connectionTitle'),review?'Review connection changes':'Change connections');
+  $('connectionHttpConsent').checked=false;
+  $('connectionReview').disabled=connectionBusy;
+  $('connectionApply').disabled=connectionBusy||!!connectionPlan?.unencrypted;
 }
 function editConnections(){
-  const data=remoteInfo?.connections;if(!data||data.canChange!==true||connectionBusy||!online)return;
-  connectionPlan=null;connectionRevision=data.revision;connectionLine('');
+  const data=remoteInfo?.connections;if(!data||data.canChange!==true||!can('remote')||connectionBusy||!online)return;
+  connectionBefore=data;connectionEpoch++;connectionLine('');setConnectionStep(false);
+  put($('connectionIntro'),'Choose where the Hub listens and which addresses browsers can use.');
   $('connectionListen').value=data.listen;$('connectionBrowserPort').value=String(data.ports.hub);
   $('connectionAddresses').value=data.public.map(r=>`${r.role==='hub'?'hub':r.profile} ${r.origin}`).join('\n');
   $('connectionInstancePorts').replaceChildren(...data.ports.instances.map(r=>{
-    const label=document.createElement('label'), input=document.createElement('input');input.className='field field-port';input.type='number';input.min=1;input.max=65535;input.required=true;input.dataset.profile=r.profile;
-    input.value=String(r.port??'');
-    label.append(document.createTextNode(`${r.profile} port `),input);return label;
+    const label=document.createElement('label'), input=document.createElement('input');label.className='bootstrap-field';
+    input.className='field field-port';input.type='number';input.min=1;input.max=65535;input.required=true;input.dataset.profile=r.profile;
+    input.value=String(r.port??'');label.append(document.createTextNode(r.profile),input);return label;
   }));
-  $('connectionApply').hidden=true;$('connectionReview').hidden=false;$('connectionDialog').showModal();
+  $('connectionDialog').showModal();$('connectionListen').focus();
 }
 async function reviewConnections(){
-  if(connectionBusy||!online)return;
+  if(connectionBusy||!online||!connectionBefore)return;
   let selected;
   try{
     const list=$('connectionAddresses').value.trim();
-    const publicRows=list?list.split(/\r?\n/).map(line=>{const m=/^([a-z0-9.-]+)\s+(https?:\/\/\S+)$/i.exec(line.trim());if(!m)throw Error('Enter a profile name and one address on each line.');return m[1]==='hub'?{role:'hub',origin:m[2]}:{role:'instance',profile:m[1],origin:m[2]};}):[];
-    selected={connections:{listen:$('connectionListen').value,browserPort:Number($('connectionBrowserPort').value),public:publicRows},ports:[...$('connectionInstancePorts').querySelectorAll('input')].map(input=>({profile:input.dataset.profile,port:Number(input.value)})),expectedRevision:connectionRevision};
+    const publicRows=list?list.split(/\r?\n/).map(line=>{const m=/^([a-z0-9.-]+)\s+(https?:\/\/\S+)$/i.exec(line.trim());if(!m)throw Error('Enter one address per line, after hub or the profile name.');return m[1]==='hub'?{role:'hub',origin:m[2]}:{role:'instance',profile:m[1],origin:m[2]};}):[];
+    selected={connections:{listen:$('connectionListen').value,browserPort:Number($('connectionBrowserPort').value),public:publicRows},ports:[...$('connectionInstancePorts').querySelectorAll('input')].map(input=>({profile:input.dataset.profile,port:Number(input.value)})),expectedRevision:connectionBefore.revision};
   }catch(e){connectionLine(e.message);return;}
-  connectionBusy=true;$('connectionReview').disabled=true;
+  const epoch=++connectionEpoch, before=connectionBefore;
+  connectionBusy=true;$('connectionReview').disabled=true;$('connectionForm').inert=true;connectionLine('Checking the new settings. Nothing has changed.');
   try{
     const reply=await call('connections/preview',selected);
+    if(epoch!==connectionEpoch||!$('connectionDialog').open)return;
     if(!reply.ok){connectionLine(refusal(reply.body,'The connection change could not be prepared.'));return;}
-    const p=connectionPlan=reply.body;
-    const dropped=[...(p.changedBrowser?['Hub']:[]),...p.dropped];
-    connectionLine(`${p.recycleDoor?'The Door restarts once to support these addresses. ':''}${dropped.length?`Connections on ${dropped.join(', ')} will drop once. `:''}${p.dropped.length?'Open tabs for this instance start fresh (new address = separate browser storage). ':''}${p.changedBrowser?'Update your forwarding for remote access to the Hub. ':''}Running DSH processes are not restarted.${p.unencrypted?' '+unencryptedNotice:''}`);
-    $('connectionApply').hidden=false;$('connectionReview').hidden=true;$('connectionBack').focus();
-  }catch{connectionLine(UNREACHED);}
-  finally{connectionBusy=false;$('connectionReview').disabled=false;}
+    const p=reply.body, next=p?.connections;
+    if(typeof p?.planId!=='string'||!Array.isArray(next?.public)||!Array.isArray(p?.dropped))throw Error('The Hub did not return a reviewable plan.');
+    if(before.revision!==remoteInfo?.connections?.revision){connectionLine('Connection settings changed while you were editing. Close and review again.');return;}
+    connectionPlan=p;
+    put($('connectionIntro'),`After the change: ${listenScope(next.listen)}${next.browserPort?` · Hub port ${next.browserPort}`:''}.`);
+    connectionRows('connectionReviewRows',next.public,false);
+    const oldPorts=Object.fromEntries(before.ports.instances.map(row=>[row.profile,row.port]));
+    const effects=[];
+    if(p.changedBrowser)effects.push(`Hub listener: ${listenScope(before.listen)} · ${before.ports.hub} → ${listenScope(next.listen)} · ${next.browserPort??before.ports.hub}. The current Hub tab may disconnect; update your forwarding if you use it remotely.`);
+    if(p.recycleDoor)effects.push('Browser connections to the Hub restart once.');
+    for(const name of p.dropped)effects.push(`${name}: port ${oldPorts[name]} → ${p.ports?.[name]??'not reported'}. Its open connections will drop. A new address has separate browser storage.`);
+    effects.push('Running DeepSeek Harness processes will not restart.');
+    cutoverList($('connectionConsequences'),effects);
+    $('connectionHttp').hidden=!p.unencrypted;connectionLine('');setConnectionStep(true);$('connectionBack').focus();
+  }catch(e){if(epoch===connectionEpoch)connectionLine(e.status?UNREACHED:'Could not prepare the connection review. Nothing has changed.');}
+  finally{
+    connectionBusy=false;$('connectionForm').inert=false;$('connectionReview').disabled=false;
+    $('connectionApply').disabled=!!connectionPlan?.unencrypted;paintRemote();
+  }
 }
 async function applyConnections(){
-  if(connectionBusy||!online||!connectionPlan)return;
+  if(connectionBusy||!online||!can('remote')||!connectionPlan)return;
   const p=connectionPlan;
-  if(p.unencrypted&&!confirm(unencryptedNotice+' Continue with HTTP?'))return;
-  connectionPlan=null;connectionBusy=true;$('connectionApply').disabled=true;
-  const say=message=>connectionLine(message);
+  if(connectionBefore.revision!==remoteInfo?.connections?.revision){setConnectionStep(false);connectionLine('Connection settings changed. Review your edits again.');return;}
+  if(p.unencrypted&&!$('connectionHttpConsent').checked)return;
+  connectionPlan=null;connectionBusy=connectionApplying=true;$('connectionApply').disabled=$('connectionBack').disabled=true;
+  connectionLine('Applying the reviewed changes…');
   try{
-    const applied=await submit('connections',{planId:p.planId,confirm:true,...(p.unencrypted?{confirmUnencrypted:true}:{})},say);
+    const applied=await submit('connections',{planId:p.planId,confirm:true,...(p.unencrypted?{confirmUnencrypted:true}:{})},connectionLine);
     if(applied){$('connectionDialog').close();note('connectionFlash','Connections updated.');void refresh();}
-    else{$('connectionApply').hidden=true;$('connectionReview').hidden=false;}
-  }finally{connectionBusy=false;$('connectionApply').disabled=false;}
+    else setConnectionStep(false);
+  }finally{connectionBusy=connectionApplying=false;$('connectionApply').disabled=$('connectionBack').disabled=$('connectionReview').disabled=false;paintRemote();}
+}
+function wireConnections(){
+  const dialog=$('connectionDialog');
+  $('connectionChange').onclick=editConnections;
+  $('connectionForm').onsubmit=event=>{event.preventDefault();void reviewConnections();};
+  $('connectionHttpConsent').onchange=()=>{$('connectionApply').disabled=connectionBusy||!connectionPlan||connectionPlan.unencrypted&&!$('connectionHttpConsent').checked;};
+  $('connectionApply').onclick=()=>void applyConnections();
+  $('connectionBack').onclick=()=>{
+    if(connectionPlan){setConnectionStep(false);put($('connectionIntro'),'Choose where the Hub listens and which addresses browsers can use.');$('connectionListen').focus();}
+    else dialog.close();
+  };
+  dialog.addEventListener('cancel',e=>{if(connectionApplying)e.preventDefault();});
+  dialog.addEventListener('close',()=>{connectionEpoch++;connectionPlan=null;});
 }
 
 function deviceRow({id,name,line,revocable,local,current}){
   const item=$('deviceTemplate').content.firstElementChild.cloneNode(true), button=item.querySelector('[data-ref=action]');
+  if(local)item.querySelector('use').setAttribute('href','#g-lock');
   item.querySelector('[data-ref=name]').textContent=name;
   item.querySelector('[data-ref=line]').textContent=line;
   if(!revocable)button.remove();
@@ -670,7 +738,7 @@ function paintCutover(){
     if(blockedSwitch)button.setAttribute('aria-describedby','cutoverStops');else button.removeAttribute('aria-describedby');
     if(names[choice])put(button,names[choice]);
   }
-  $('cutoverActions').hidden=!Object.values(choices).some(Boolean);
+  $('cutoverActions').hidden=caps.keep!==true&&!Object.values(choices).some(Boolean);
   $('cutoverPreview').classList.toggle('button-primary',!choices.prepare||blocked);
 }
 
@@ -856,7 +924,7 @@ function paintShelf(row){
   }
   const delta=detail?.delta, count=(list,word)=>list?.length?`${list.length} ${word}`:'';
   const changes=delta?[count(delta.add,'added'),count(delta.remove,'removed'),count(delta.replace,'replaced')].filter(Boolean).join(', '):'';
-  put(ref.line,worker?(row.lastError??'Stop the private worker to update Memory. Starting it does not change its schedule.'):row.role==='escape'?'Plain DeepSeek Harness. Its plugins are not changed from the Hub.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
+  put(ref.line,worker?(row.lastError??'Stop the private worker to update Memory. Starting it does not change its schedule.'):row.role==='escape'?'Kept separate for recovery. Manage this profile’s plugins in DeepSeek Harness.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
   const canAdd=detail?.can?.editBundles===true&&(stopped||instance?.status==='READY');
   const lock=!!detail&&(row.role==='work'||worker)&&!stopped&&!canAdd, editable=canAdd||lock, own=row.profile===base||worker;
   const canRemove=detail?.can?.removeBundles===true&&stopped;
@@ -897,8 +965,8 @@ function paintOfflineRecovery(){
   const catalog=shown&&recoveryRows.find(row=>row.kind==='catalog');
   if(catalog){const item=document.createElement('li');item.textContent=catalog.reason;$('offlineRecoveryRows').replaceChildren(item);return;}
   $('offlineRecoveryRows').replaceChildren(...(shown?recoveryRows:[]).filter(row=>['workspace-move','profile-escrow'].includes(row.kind)&&/^[a-f0-9-]{36}$/.test(row.id)).map(row=>{
-    const li=document.createElement('li');li.className='bundle';
-    const label=document.createElement('span');label.textContent=row.kind==='workspace-move'?`${row.from} → ${row.to}`:row.profile;li.append(label);
+    const li=document.createElement('li');li.className='row';
+    const label=document.createElement('strong');label.textContent=row.kind==='workspace-move'?`${row.from} → ${row.to}`:row.profile;li.append(label);
     const button=document.createElement('button');button.type='button';button.className='button button-small';button.textContent='Check recovery';li.append(button);
     const path=`offline-recovery/${row.kind}/${row.id}`, say=message=>note('offlineRecoveryFlash',message);
     button.onclick=async()=>{
@@ -921,38 +989,52 @@ async function readProfileEscrow(){
     const response=await get('profile-escrow');if(!response.ok)throw Error('Escrow not available');
     const data=await response.json();
     $('profileEscrowRows').replaceChildren(...data.entries.map(entry=>{
-      const row=document.createElement('li');row.className='bundle';
-      const label=document.createElement('span');label.textContent=entry.profile;row.append(label);
+      const row=document.createElement('li');row.className='row';
+      const label=document.createElement('strong');label.textContent=entry.profile;row.append(label);
       if(entry.canRestore){
         const action=document.createElement('button');action.type='button';action.className='button button-small';action.textContent='Restore';
         action.addEventListener('click',async()=>{
-          if(!confirm(`Restore ${entry.profile} as stopped?`))return;
+          if(!await reviewSensitive('Restore profile',`${entry.profile} returns to Profiles but stays stopped.`,'Restore profile'))return;
           action.disabled=true;
           const done=await submit(`profile-escrow/${encodeURIComponent(entry.id)}/restore`,{confirm:true},message=>note('profileEscrowFlash',message));
           if(done){note('profileEscrowFlash',`${entry.profile} restored as stopped.`);await readProfileEscrow();}
           else action.disabled=false;
         });row.append(action);
       }else{
-        const manual=document.createElement('a');manual.href='./api/v1/cutover/manual';manual.textContent='Recovery needed';row.append(manual);
+        const manual=document.createElement('a');manual.href='./api/v1/cutover/manual';manual.className='cutover-manual';manual.textContent='Read recovery guide';row.append(manual);
       }
       return row;
     }));
     if(!data.entries.length){const empty=document.createElement('li');empty.textContent='No profiles in recovery storage.';$('profileEscrowRows').append(empty);}
   }catch{note('profileEscrowFlash','The Hub could not read its recovery storage.');}
 }
+function reviewSensitive(title,line,action,blockers=[]){
+  const dialog=$('sensitiveReview'), back=$('sensitiveBack'), go=$('sensitiveConfirm');
+  if(dialog.open)return Promise.resolve(false);
+  put($('sensitiveTitle'),title);put($('sensitiveLine'),line);put(go,action??'');
+  $('sensitiveBlockers').hidden=!blockers.length;cutoverList($('sensitiveBlockers'),blockers);
+  go.hidden=!action;put(back,action?'Cancel':'Close');
+  return new Promise(resolve=>{
+    dialog.returnValue='';back.onclick=()=>dialog.close();go.onclick=()=>dialog.close('confirm');
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='confirm'),{once:true});dialog.showModal();
+  });
+}
+const removalReviews=new Set();
 async function reviewProfileDeletion(profile){
   const shelf=shelves.get(profile), detail=inventories.get(profile);
-  if(!online||!may('profileEscrow')||!shelf||!detail)return;
-  shelf.ref.deleteProfile.disabled=true;
+  if(!online||!may('profileEscrow')||!shelf||!detail||removalReviews.has(profile))return;
+  removalReviews.add(profile);shelf.ref.deleteProfile.disabled=true;
   try{
     const result=await call(`profiles/${encodeURIComponent(profile)}/delete/preview`,{expectedRevision:detail.revision});
-    if(!result.ok){tell(profile,refusal(result.body,'Deletion could not be reviewed.'));return;}
+    if(!result.ok){tell(profile,refusal(result.body,'The Hub could not review removal.'));return;}
     const plan=result.body;
-    if(!plan.canApply){tell(profile,plan.blockers.map(b=>b.reason).join(' '));return;}
-    if(!confirm(`Move ${profile} to recovery storage? Its files are preserved, but it will no longer appear as an active profile.`))return;
+    if(plan.canApply!==true){await reviewSensitive(`Cannot remove ${profile}`,'Nothing changed.',null,(plan.blockers??[]).map(row=>row.reason).filter(Boolean));return;}
+    if(!await reviewSensitive(`Move ${profile} to recovery storage?`,'Its files are kept, but the profile disappears from the active list. You can restore it from Profiles.','Move to recovery storage'))return;
+    if(!online||!may('profileEscrow')||inventories.get(profile)?.revision!==detail.revision){tell(profile,'The profile changed. Review removal again.');return;}
     if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/delete`,{planId:plan.planId,confirm:true}))await readProfileEscrow();
-  }catch{tell(profile,UNREACHED);}finally{shelf.ref.deleteProfile.disabled=false;}
+  }catch{tell(profile,UNREACHED);}finally{removalReviews.delete(profile);paintProfiles();}
 }
+
 $('profileEscrow').addEventListener('toggle',()=>void readProfileEscrow());
 function paintProfiles(){
   const view=app.dataset.view, shown=!!registry&&may('profiles')&&(view==='live'||view==='offline');
@@ -1669,17 +1751,15 @@ $('profileRows').addEventListener('click',event=>{
   else if(button===shelf.ref.planNo){shelf.plan=null;paint();shelf.ref.syncGo.focus();}
 });
 $('profileForm').addEventListener('submit',event=>{event.preventDefault();if(bootFeature())createFromSource();else void createProfile();});
-$('connectionChange').onclick=editConnections;
-$('connectionForm').onsubmit=event=>{event.preventDefault();void reviewConnections();};
-$('connectionForm').oninput=()=>{connectionPlan=null;$('connectionApply').hidden=true;$('connectionReview').hidden=false;};
-$('connectionApply').onclick=()=>void applyConnections();
-$('connectionBack').onclick=()=>$('connectionDialog').close();
+wireConnections();
 $('dreamPause').onclick=()=>void changeDream('pause');
 $('dreamResume').onclick=()=>void changeDream('resume');
 $('cutoverPreview').onclick=()=>void sendCutover('preview');
 $('cutoverKeep').onclick=async()=>{
   const data=cutover.data;
-  if(!online||cutover.sending||data?.can?.keep!==true||!data.plan?.id||!confirm('Keep this setup? You will no longer be able to undo the profile switch. Nothing will restart.'))return;
+  if(!online||cutover.sending||data?.can?.keep!==true||!data.plan?.id)return;
+  if(!await reviewSensitive('Keep this setup?', 'Undo for this profile switch will no longer be available. No instance will restart.', 'Keep this setup'))return;
+  if(!online||cutover.sending||cutover.data?.can?.keep!==true||cutover.data.plan?.id!==data.plan.id)return;
   cutover.sending=true;paintCutover();
   try{
     const answer=await call('cutover/keep',{planId:data.plan.id,confirm:true});
