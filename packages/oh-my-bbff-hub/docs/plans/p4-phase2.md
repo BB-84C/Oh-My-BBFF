@@ -1,6 +1,6 @@
 # Hub P4 follow-up: six designs for review
 
-Approved design; finish Phase 1 before implementation. Implement and gate individually in order: #3 → #2 → #5 (with Widgets bridge) → #9 → #12. Item 10 is design-only here; deployment remains Phase 3 and requires separate owner approval. Keep the product CLI to `setup`, `uninstall`, `status`, and `pair`. Hub UI shows one action and its consequence, not a migration console. Every data change is scoped to verified Hub-owned roots. No production rehearsal, owned model changes, hidden automatic repairs, or periodic process spawns.
+Approved design; finish Phase 1 before implementation. Implement and gate individually in order: #3 → #2 → #5 (with Widgets bridge) → #9 → #12. Item 10 is outside product scope. Keep the product CLI to `setup`, `uninstall`, `status`, and `pair`. Hub UI shows one action and its consequence, not a migration console. Every data change is scoped to verified Hub-owned roots. No production rehearsal, owned model changes, hidden automatic repairs, or periodic process spawns.
 
 ## 2. Reassign a populated workspace
 
@@ -40,12 +40,6 @@ Only Hub and Door listening ports and declared public addresses are configurable
 
 **Acceptance.** In a real browser, click workspace and session links for two profiles and verify the exact workspace/session is opened on the expected independent origin. Include stale session, stopped target, session owned by a different profile, and unauthorized paired-session access. Existing Open still works and intent is consumed only once on the destination.
 
-## 10. Relay single public entry — design only (#14/#15)
+## 10. Relay — not a product feature
 
-**One bookmark, separate origins.** A stable `https://<relay>/<machine>` URL redirects to that machine’s registered HTTPS Hub origin. The address bar may show the assigned port. Hub Open still redirects to a separate HTTPS origin for each profile, on the same hostname and scheme so host-only pairing cookies work across those ports. Do not use path prefixes to put multiple profiles behind one browser origin. The relay proposes stable assignments. The local owner reviews them as ordinary declared public addresses in **Connections** before the relay advertises them. Hub does not discover or change third-party routes. No names, ports, or capacity assumptions are hard-coded.
-
-**Authentication and routing.** The relay accepts forwarding only for an authenticated machine’s registered origins. It preserves browser Host and Origin and forwards to the Hub or Door browser listener, never a private control port or DSH backend. Hub and Door retain pairing, per-device revocation, and instance-to-Hub redirects for unpaired visitors. The relay does not issue browser grants or broaden cookie scope. A machine entry may carry a native session/workspace intent in the existing `#bbff-open=` fragment, not a URL sent to the relay. After sign-in or pairing, Hub must re-resolve it through the item 5 Open API and issue an authorized, generation-bound ticket. Never redirect to an origin supplied by the viewer or start a profile just because a link was visited.
-
-**Boundaries and failure.** The current multi-profile Door does not run relay tunnels. A future adapter must keep the instance forwarding path independent of Hub restarts. Port exhaustion or a missing, duplicate, or stale assignment refuses explicitly. Do not silently reuse an origin for a different profile or home, fall back to a different owner, or rewrite legacy addresses. Existing loopback, LAN and user-provided proxy routes remain usable when the relay is unavailable or disabled. Leave the existing relay branch and live ingress unchanged. No VPS deployment, DNS or Cloudflare changes, production tunnels, or new live credentials without a separate owner decision.
-
-**Future acceptance.** First use an isolated relay and two machine identities. Prove stable origin assignments across reconnects, independent browser storage for two profiles, correct deep-link ownership after pairing, rejection of wrong authorities, socket revocation, continued instance access across Hub restart, and fail-closed exhaustion that preserves existing routes. Production deployment is not part of this design note.
+A single-entry relay is outside Hub’s product scope. An owner-machine setup would be separate local configuration and is not planned now. Hub only uses the public addresses the operator declares.

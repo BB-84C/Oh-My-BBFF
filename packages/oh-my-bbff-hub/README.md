@@ -43,7 +43,7 @@ Hub 0.5.2 passes the approved workspace ownership rules to Widgets 1.0.9+ when l
 
 The door reserves all configured instance ports even when a profile is stopped, including the stock escape slot on `3080`. For a manually launched fallback, choose an unused port, for example `dsh web --port <other>`. Do not launch another process against storage already used by a managed profile.
 
-Setup adds the removable `oh-my-bbff-hub-admin` bundle to an eligible stopped escape profile. If the escape is running, stop it and rerun setup to provision the bundle. Its bearer is stored by DSH in the shared `.credentials.yaml`, readable by processes running as the same OS user. Treat that account as the security boundary. The `plugin_apply_live` tool lets an escape agent apply a reviewed plugin change without a human click. A `planId` proves the agent reviewed an exact version, not that a person approved it. The tool does not grant build-script approvals or stop or restart instances.
+Setup adds the removable `oh-my-bbff-hub-admin` bundle to an eligible stopped escape profile. If the exact bundle and its grant already verify, setup leaves both in place. Stop the escape before running setup if provisioning or repair is needed. Its bearer is stored by DSH in the shared `.credentials.yaml`, readable by processes running as the same OS user. Treat that account as the security boundary. The `plugin_apply_live` tool lets an escape agent apply a reviewed plugin change without a human click. A `planId` proves the agent reviewed an exact version, not that a person approved it. The tool does not grant build-script approvals or stop or restart instances.
 
 Before downgrading below Hub 0.8.1, restore every profile in recovery storage and move any reassigned workspaces back to their pre-upgrade profiles. Resolve any holds before downgrading: older Hub versions do not understand the resolved recovery receipts. They also ignore **Keep this setup** and can offer Undo again; do not use that Undo action.
 
@@ -90,7 +90,7 @@ Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not g
 
 The Hub reads the service settings captured by setup, not changes made later to the input file. A verified uninstall releases the old ports and profile binding. You can then change the configuration and run setup again.
 
-The scheduled service uses the current Windows user's Task Scheduler logon environment. It does not copy variables set only in the shell that ran setup. In particular, the old mobile launcher supplied `DSH_MOBILE_INSTANCE`, `DSH_MOBILE_TOKEN`, `DSH_MOBILE_GATEWAY_PORT`, and, when available, `DSH_MOBILE_PICKER_UI`. Hub does not generate these values or perform a special `DEEPSEEK_API_KEY` registry lookup. Manage required provider and MCP credentials through your normal DSH credential configuration or your Windows user environment. The managed process starts in `$DSH_HOME/hub/runtime/<profile>` rather than inheriting the shell's working directory. The DSH workspace selected in the UI is separate from this process working directory.
+The scheduled service uses the current Windows user's Task Scheduler logon environment. It does not copy variables set only in the shell that ran setup. Manage required provider and MCP credentials through your normal DSH credential configuration or your Windows user environment. The managed process starts in `$DSH_HOME/hub/runtime/<profile>` rather than inheriting the shell's working directory. The DSH workspace selected in the UI is separate from this process working directory.
 
 ## Recovery when status or uninstall refuses
 
@@ -105,7 +105,7 @@ If verification fails before the first write, cancel from the local Hub. After a
 
 ## Optional remote access
 
-Hub listens on this computer by default. Declare the addresses you use to reach Hub and its instances in `connections.public`; Hub does not discover, test, or change routes in your network or reverse proxy. Keep DSH backends and private service ports on loopback. If you expose a Hub or Door listener through a proxy, preserve the browser Host and Origin. Configure TLS on your proxy for HTTPS addresses. Upgrading an existing setup preserves its previously declared addresses, listening ports, and device grants.
+Hub listens on this computer by default. Declare the addresses you use to reach Hub and its instances in `connections.public`; Hub does not discover, test, or change routes in your network or reverse proxy. Keep DSH backends and private service ports on loopback. If you expose a Hub or Door listener through a proxy, preserve the browser Host and Origin. Configure TLS on your proxy for HTTPS addresses. Upgrading an existing setup preserves its previously declared addresses, listening ports, and device grants. A single-entry relay is not a Hub product feature.
 
 On the computer that runs the Hub, run `dsh bbff-hub pair "My phone"`. Open the displayed Hub address on your phone, enter the single-use code within five minutes, and select the instance’s **Open** button. Unauthenticated browser visits to a multi-profile instance address return to the Hub to sign in. Separate addresses keep browser storage separate, not pairing credentials. A port change on the same hostname does not revoke pairing, but old bookmarks and address-specific browser storage do not move.
 
