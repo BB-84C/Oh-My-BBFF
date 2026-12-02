@@ -15,6 +15,7 @@ test('legacy declared mapping preserves effective browser origins, loopback port
   assert.deepEqual(publicRows.map(({entryUrl})=>entryUrl),['https://example.invalid/','https://example.invalid:8443/','https://example.invalid:2053/']);
   assert.equal(state.hubPort,3079);assert.equal(state.instances.base.publicPort,3082);
   assert.deepEqual(effectiveConnections({legacy},{...state,remote:{...state.remote,enabled:false}}).public,[]);
+  assert.deepEqual(effectiveConnections({legacy},{...state,remote:undefined}).public,[],'absent legacy publication did not publish');
 });
 
 test('public Host routing is exact and the cookie never has to cross hostnames',()=>{

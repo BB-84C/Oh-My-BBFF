@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openDevices} from '../lib/remote/devices.mjs';
 import {doorRoutesPath} from '../lib/door-routes.mjs';
+import {openInstanceDoor as openDoorV2} from '../lib/door-runtime-v2.mjs';
 const mod=await import('../lib/door-runtime.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/door-runtime.mjs',import.meta.url).href)return {openInstanceDoor:async()=>null};throw e;
 });
@@ -68,4 +69,44 @@ test('independent door binds stopped and live routes, re-exchanges native creden
   assert.equal(await writer.localSignIn(localSid),null,'revoked signed grant must not recreate a local device');
   assert.equal((await hit(publicBind,'/api/fixture',direct)).status,401);
   assert.equal((await writer.localSignIn(siblingSid)).id,sibling.id);assert.equal((await h(b)).status,200);
+});
+
+
+test('actual Door v2 LAN sockets enforce pairing, authority and revocation, then accept a v1 rollback',{timeout:12_000},async t=>{
+  await mkdir(base,{recursive:true});const paths=hubPaths(await mkdtemp(join(base,'lan-v2-')));
+  for(const d of [paths.auth,paths.logs,paths.run])await mkdir(d,{recursive:true});
+  const writer=await openDevices(paths), grant=await writer.pair((await writer.issue({name:'LAN fixture',access:'web'})).code), device=writer.cookie(grant.sid).split(';',1)[0];
+  const k=randomBytes(32), tok=randomBytes(32).toString('base64url');
+  const backend=createServer((req,res)=>{
+    const authority=req.headers.host,name='dsh-auth-'+createHash('sha256').update(authority).digest('base64url');
+    if(req.url==='/?token='+tok){const issuedAt=Date.now(), body=Buffer.from(JSON.stringify({version:1,authority,issuedAt,expiresAt:issuedAt+30_000})).toString('base64url');
+      res.writeHead(303,{Location:'./','Set-Cookie':`${name}=v1.${body}.${createHmac('sha256',k).update(body).digest('base64url')}; Path=/; HttpOnly`}).end();return;}
+    res.writeHead(String(req.headers.cookie).includes(name+'=')?200:401).end();
+  });
+  const backendPort=await listen(backend);t.after(()=>new Promise(done=>backend.close(done)));
+  const publicBind=await free(), hubPort=await free(), generation=randomUUID(), logPath=paths.generation(generation).log,filetime='134405989396434421', ip='192.0.2.51';
+  await writeFile(logPath,`dsh web: http://127.0.0.1:${backendPort}/?token=${tok}\n`);
+  await writeFile(join(paths.home,'.credentials.yaml'),JSON.stringify({version:1,records:{'client-connection/browser-session':{kind:'grant',payload:{version:1,secret:k.toString('base64url')}}}}));
+  const slot={profile:'web',publicBind,entryUrl:`http://127.0.0.1:${hubPort}/`,authorities:[],pid:77,filetime,logPath,generation,backendPort};
+  const write=value=>writeFile(doorRoutesPath(paths),JSON.stringify(value));
+  const authority=ip+':'+publicBind, entryUrl=`http://${ip}:${hubPort}/`;
+  await write({schema:2,revision:1,hubPort,bindHost:'0.0.0.0',remoteEntry:null,routes:[{...slot,endpoints:[{scheme:'http',authority,entryUrl}]}]});
+  const handles={open(pid,proof){assert.equal(pid,77);assert.equal(proof.filetime,filetime);return {active:()=>true,close(){}};}};
+  const door=await openDoorV2({paths,handles});t.after(()=>door.close());
+  const headers={Host:authority,Accept:'text/html'};
+  assert.equal((await hit(publicBind,'/',headers)).headers.location,entryUrl+'_bbff/pair?returnProfile=web');
+  assert.equal((await hit(publicBind,'/',{...headers,Host:'wrong.invalid'})).status,403);
+  assert.equal((await hit(publicBind,'/',{...headers,Origin:'https://wrong.invalid'})).status,403);
+  const ticket=await hit(publicBind,'/',{...headers,Cookie:device}), mint=await hit(publicBind,ticket.headers.location,{...headers,Cookie:device});assert.equal(mint.status,303);
+  const cookies=mint.headers['set-cookie'];assert.ok(cookies.every(x=>!/; Secure/i.test(x)));
+  const native=cookies.find(v=>v.startsWith('dsh-auth-')).split(';',1)[0], keep=new Agent({keepAlive:true});t.after(()=>keep.destroy());
+  const paired=await hit(publicBind,'/',{...headers,Cookie:device+'; '+native},keep);assert.equal(paired.status,200);
+  const closed=once(paired.socket,'close',{signal:AbortSignal.timeout(2500)});await writer.revoke(grant.device.id);await door.refreshDevices();await closed;
+  assert.equal((await hit(publicBind,'/api/fixture',{...headers,Cookie:device})).status,401);
+  await write({schema:1,revision:2,hubPort,remoteEntry:'https://fixture.invalid/',routes:[{...slot,authorities:['fixture.invalid:'+publicBind]}]});
+  await door.refreshRoutes();assert.equal(door.status().routeRevision,2);
+  assert.equal((await hit(publicBind,'/',headers)).status,403);
+  await door.close();
+  const old=await mod.openInstanceDoor({paths,handles});t.after(()=>old.close());
+  assert.equal((await hit(publicBind,'/',{Host:'fixture.invalid:'+publicBind,Accept:'text/html'})).headers.location,'https://fixture.invalid/_bbff/pair?returnProfile=web');
 });

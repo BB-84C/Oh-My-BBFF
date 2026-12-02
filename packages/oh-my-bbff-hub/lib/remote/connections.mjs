@@ -42,7 +42,7 @@ export function readLegacyExposure(legacy){
 export function effectiveConnections({connections,legacy,profile='web'}={},state){
   if(state?.connections!==undefined||connections!==undefined)return normalizeConnections(state?.connections??connections);
   if(!legacy||!state)return normalizeConnections();
-  const old=readLegacyExposure(legacy), enabled=!isV2(state)||state.remote?.enabled!==false;
+  const old=readLegacyExposure(legacy), enabled=!isV2(state)||state.remote?.enabled===true;
   if(!enabled)return normalizeConnections();
   const origin=port=>`https://${old.hostname}${port===443?'':':'+port}`;
   const hub=state.remote?.hubHttpsPort??old.hubHttpsPort;

@@ -88,7 +88,7 @@ function unitFor(profile){
   ref.name.id=`unit-${profile}-name`;ref.name.textContent=profile;root.setAttribute('aria-labelledby',ref.name.id);
   ref.directHint.id=`unit-${profile}-direct-hint`;
   ref.more.addEventListener('toggle',()=>{if(ref.more.open)void loadLogs(profile);});
-  for(const name of ['auto','publish']){ref[`${name}Name`].id=`unit-${profile}-${name}`;ref[name].setAttribute('aria-labelledby',ref[`${name}Name`].id);}
+  ref.autoName.id=`unit-${profile}-auto`;ref.auto.setAttribute('aria-labelledby',ref.autoName.id);
   unitsEl.append(root);
   unit={root,ref};units.set(profile,unit);
   return unit;
@@ -115,9 +115,10 @@ function paintUnit(row){
   put(ref.line,lineFor(row));
   // The plain escape instance reads the same session list as the working profiles, so it is called out while it runs.
   ref.caution.hidden=!(v2&&row.sessionRisk&&RUNNING.includes(status));
-  ref.error.hidden=!row.lastError;
+  const issue=status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError;
+  ref.error.hidden=!issue;
   put(ref.errorLabel,status==='READY'?'Earlier error':'Last error');
-  put(ref.errorText,row.lastError??'');
+  put(ref.errorText,issue??'');
   ref.open.hidden=!can('open');
   for(const name of ['start','restart','stop'])ref[name].hidden=!can('lifecycle');
   if(v2){
@@ -252,6 +253,7 @@ function note(id,message){
 }
 let connectionPlan=null, connectionRevision=null, connectionBusy=false;
 const connectionLine=message=>put($('connectionReviewLine'),message);
+const unencryptedNotice='On http:// addresses the device cookie travels unencrypted. A captured cookie gives lasting access until you revoke the device.';
 function paintRemote(){
   const plan=remoteInfo?.connections, shown=!!plan&&['live','offline'].includes(app.dataset.view);
   $('remote').hidden=!shown;
@@ -287,17 +289,19 @@ async function reviewConnections(){
     if(!reply.ok){connectionLine(refusal(reply.body,'The connection change could not be prepared.'));return;}
     const p=connectionPlan=reply.body;
     const dropped=[...(p.changedBrowser?['Hub']:[]),...p.dropped];
-    connectionLine(`${p.recycleDoor?'The Door restarts once to support these addresses. ':''}${dropped.length?`Connections on ${dropped.join(', ')} will drop once. `:''}Running DSH processes are not restarted. Update your own forwarding if needed.`);
+    connectionLine(`${p.recycleDoor?'The Door restarts once to support these addresses. ':''}${dropped.length?`Connections on ${dropped.join(', ')} will drop once. `:''}${p.dropped.length?'Open tabs for this instance start fresh (new address = separate browser storage). ':''}${p.changedBrowser?'Update your forwarding for remote access to the Hub. ':''}Running DSH processes are not restarted.${p.unencrypted?' '+unencryptedNotice:''}`);
     $('connectionApply').hidden=false;$('connectionReview').hidden=true;$('connectionBack').focus();
   }catch{connectionLine(UNREACHED);}
   finally{connectionBusy=false;$('connectionReview').disabled=false;}
 }
 async function applyConnections(){
   if(connectionBusy||!online||!connectionPlan)return;
-  const p=connectionPlan;connectionPlan=null;connectionBusy=true;$('connectionApply').disabled=true;
+  const p=connectionPlan;
+  if(p.unencrypted&&!confirm(unencryptedNotice+' Continue with HTTP?'))return;
+  connectionPlan=null;connectionBusy=true;$('connectionApply').disabled=true;
   const say=message=>connectionLine(message);
   try{
-    const applied=await submit('connections',{planId:p.planId,confirm:true},say);
+    const applied=await submit('connections',{planId:p.planId,confirm:true,...(p.unencrypted?{confirmUnencrypted:true}:{})},say);
     if(applied){$('connectionDialog').close();note('connectionFlash','Connections updated.');void refresh();}
     else{$('connectionApply').hidden=true;$('connectionReview').hidden=false;}
   }finally{connectionBusy=false;$('connectionApply').disabled=false;}

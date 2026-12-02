@@ -521,7 +521,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(pending.size||[...supervisors.values()].some(ctl=>ctl.isActionPending()))throw failure('ACTION_PENDING');
         const input=await body();if(!input)throw failure('BAD_REQUEST',400);
         if(path.endsWith('/preview'))try{return [200,await netSettings.preview(input,viewer.session)];}catch(e){if(e.status)return [e.status,{code:e.code,message:e.message}];throw e;}
-        if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
+        if(!keys(input,'planId','confirm')&&!keys(input,'planId','confirm','confirmUnencrypted')||Object.hasOwn(input,'confirmUnencrypted')&&input.confirmUnencrypted!==true)throw failure('BAD_REQUEST',400);
         const job=netSettings.take(input,viewer.session);
         return queue('connections','hub',viewer,()=>exclusive(job),{resource:'connection-settings',also:[...supervisors.keys()]});
       }
@@ -707,7 +707,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         while(!closed&&Date.now()<end){
           await tick(key);const v=ctl.view();
           const ready=await exactReady(key);
-          if(ready){
+          if(ready&&v.status==='READY'&&!v.verificationPending){
             if(requested==='restart'&&v.pid===before.pid)throw failure('LIFECYCLE_UNVERIFIED');
             if(restart)await verifyLiveBundle(await liveManager(key,ready.launch.generation),{name:restart.bundle,version:restart.version},
               {memoryRole:partitionRow(key)?.role==='interactive'?key:null});
@@ -732,7 +732,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       }
       if(!options.door||hasGate(key)||row(key).launch)await tick(key);
     }
-    await options.door?.sync(snapshot());
+    if(!pending.has('connection-settings'))await options.door?.sync(snapshot());
     await workerSupervisor?.tick();await routes.get(DREAMING_PROFILE)?.verify();
     unmanaged=(await scans.read())?.writers??null;
   };

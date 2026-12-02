@@ -40,11 +40,13 @@ export function connectionSettings({snapshot,config,doorVersion,controlPort,port
       const changedBrowser=next.bind.port!==prior.bind.port||next.bind.host!==prior.bind.host;
       for(const [id,p] of plans)if(p.until<=now())plans.delete(id);
       if(plans.size>=32)throw refuse('ACTION_PENDING','Too many unconfirmed connection changes.');
-      const planId=randomUUID();plans.set(planId,{actor,stamp,prior,next,recycleDoor,until:now()+90000});
-      return {planId,recycleDoor,dropped,changedBrowser,connections:next.settings,ports:next.ports};
+      const unencrypted=next.settings.public.some(r=>r.origin.startsWith('http:'));
+      const planId=randomUUID();plans.set(planId,{actor,stamp,prior,next,recycleDoor,unencrypted,until:now()+90000});
+      return {planId,recycleDoor,dropped,changedBrowser,unencrypted,connections:next.settings,ports:next.ports};
     },
-    take({planId,confirm},actor){
+    take({planId,confirm,confirmUnencrypted},actor){
       const p=plans.get(planId);if(confirm!==true||!p||p.actor!==actor||p.until<=now())throw refuse('STALE_PLAN','Review and confirm the current connection change.');
+      if(p.unencrypted&&confirmUnencrypted!==true)throw refuse('HTTP_CONFIRMATION_REQUIRED','Confirm that device cookies will travel unencrypted on the HTTP address.',400);
       plans.delete(planId);
       return async()=>{
         if(digest(snapshot())!==p.stamp)throw refuse('STALE_PLAN','The listening configuration changed. Review it again.');
