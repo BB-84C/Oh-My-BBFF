@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.10
+
+- After an approved switch or Undo, the existing Scheduler wrapper can start the next Hub as soon as the old process exits. The minute trigger remains the fallback. Ordinary stops, uninstalls and crashes do not use the immediate handoff.
+- Switch reviews explain the automatic reconnect and how long to allow for a small setup. A pending control connection no longer keeps an approved switch waiting for the old Hub to exit.
+
 ## 0.8.9
 
 - Keep Web copies use their own storage even when launched directly with `dsh <copy>`. Hub can repair an older copy’s missing storage patch once, after verifying that the copy and any unknown writers are stopped.

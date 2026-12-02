@@ -544,12 +544,13 @@ function cutoverRoutes(plan){
   box.append(grid);
   return box;
 }
+const switchRestartNotice='After you confirm, the Hub restarts and this tab reconnects automatically. For a small setup, allow about 20 seconds. A larger switch or delayed restart can take longer.';
 function paintCutoverPlan(plan){
   const rollback=plan.direction==='rollback';
   put($('cutoverPlanTitle'),`${plan.exact?'Exact':'Draft'} ${plan.recovery?'restore':rollback?'rollback':'switch'} preview`);
   put($('cutoverPlanLine'),plan.recovery?'Review what the Hub will restore. Managed processes stay stopped until the Hub finishes restoring the previous setup.':
-    plan.exact?'Review this exact plan before confirming. The Hub will not use an older preview.':
-    'A preview does not stop or move anything. Prepare when you are ready for the Hub to stop its own processes and check the exact changes.');
+    plan.exact?`Review this exact plan before confirming. The Hub will not use an older preview. ${switchRestartNotice}`:
+    `A preview does not stop or move anything. Prepare when you are ready for the Hub to stop its own processes and check the exact changes. ${switchRestartNotice}`);
   const stop=cutoverItems(plan.stop);
   $('cutoverStop').hidden=(!stop.length&&plan.exact===true);
   put($('cutoverStopTitle'),plan.exact?'Stopped by the Hub':'Hub-managed processes');
@@ -809,8 +810,8 @@ function reviewCutover(choice){
   const text={
     prepare:['Prepare the exact preview',plan.bootstrap?'The Hub stops its own Web process and stages the verified template. It does not reset Web or move workspace data until you confirm the exact switch.':'The Hub will stop only the processes listed below that it manages. Save active work first. No workspace, task, or profile changes are made by this step.','Confirm preparation'],
     review:plan.recovery?['Confirm restore','Restore the previous setup as shown in the exact preview? This undoes the changes already made by the interrupted switch. The Hub may briefly go offline.','Confirm restore']:
-      rollback?['Confirm rollback','Restore the setup shown in the exact rollback preview? The Hub restarts and remote access may briefly go offline.','Confirm rollback']:
-        ['Confirm the switch','Apply the exact switch preview? This runs once. The Hub restarts and remote access may briefly go offline.','Confirm switch'],
+      rollback?['Confirm rollback',`Restore the setup shown in the exact rollback preview? ${switchRestartNotice}`,'Confirm rollback']:
+        ['Confirm the switch',`Apply the exact switch preview? ${switchRestartNotice}`,'Confirm switch'],
     cancel:plan.recovery?['Cancel this restore preview?','The interrupted switch will remain on hold. The Hub will keep the managed processes stopped.','Confirm cancellation']:
       ['Cancel preparation?','The Hub will release the preparation hold and resume its previous start policy. It will not apply the preview.','Confirm cancellation'],
   }[choice];
