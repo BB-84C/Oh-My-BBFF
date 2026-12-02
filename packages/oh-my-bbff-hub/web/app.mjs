@@ -7,6 +7,7 @@ let viewer=null, roster=null, remoteInfo=null, rosterKey='', reachKey='', reachB
 const noteTimers=new Map();
 const can=name=>viewer?.can?.[name]!==false;
 // A Hub that manages several profiles says so with schemaVersion 2. Without it none of the newer controls are mounted.
+let recoveryRows=[], recoveryKey='';
 let v2=false, defaultProfile=null, unmanaged=false, unmanagedMessage=null, registry=null, atlas=null, dream=null, slowAt=0, shelfKey='', atlasKey='', dreamBusy=false;
 const plans=new Map(), shelves=new Map(), inventories=new Map(), busyProfiles=new Set();
 // The newer capabilities must be granted in so many words; a Hub that does not mention one has not granted it.
@@ -1012,6 +1013,29 @@ function paintShelf(row){
     ref.planNo.disabled=working;
   }
 }
+function paintOfflineRecovery(){
+  const shown=viewer?.local===true&&recoveryRows.length>0;
+  $('offlineRecovery').hidden=!shown;
+  const key=JSON.stringify(shown?recoveryRows:[]);if(key===recoveryKey)return;recoveryKey=key;
+  $('offlineRecoveryRows').replaceChildren(...(shown?recoveryRows:[]).filter(row=>['workspace-move','profile-escrow'].includes(row.kind)&&/^[a-f0-9-]{36}$/.test(row.id)).map(row=>{
+    const li=document.createElement('li');li.className='bundle';
+    const label=document.createElement('span');label.textContent=row.kind==='workspace-move'?`${row.from} → ${row.to}`:row.profile;li.append(label);
+    const button=document.createElement('button');button.type='button';button.className='button button-small';button.textContent='Check recovery';li.append(button);
+    const path=`offline-recovery/${row.kind}/${row.id}`, say=message=>note('offlineRecoveryFlash',message);
+    button.onclick=async()=>{
+      if(!online)return;button.disabled=true;
+      try{
+        const res=await get(path), check=await res.json();
+        if(!res.ok||check.canResolve!==true){say(check.reason??'The recovery state did not verify.');return;}
+        if(!confirm('The saved files and registration now agree. Clear this recovery hold? This will not start an instance.'))return;
+        const done=await submit(path,{confirm:true},say);
+        if(done){say('Recovery verified. The affected profiles are still stopped.');await refresh();}
+      }catch{say(UNREACHED);}finally{button.disabled=false;}
+    };
+    return li;
+  }));
+}
+
 async function readProfileEscrow(){
   if(!online||!may('profileEscrow')||!$('profileEscrow').open)return;
   try{
@@ -1260,7 +1284,7 @@ async function previewWorkspaceMove(){
     const stopNames=stopped.filter(id=>typeof id==='string').join(' and '), canApply=plan.canApply===true&&!blockers.length;
     cutoverList($('workspaceMoveBlockers'),blockers.map(item=>item.reason??'The Hub could not verify this move.'));
     $('workspaceMoveBlockers').hidden=!blockers.length;
-    workspaceMoveNote(canApply?(stopNames?`The Hub will briefly stop ${stopNames} to move this workspace.`:'No instance needs to stop for this move.'):'This workspace cannot be moved as shown. Nothing has changed.');
+    workspaceMoveNote(canApply?(stopNames?`The Hub will stop ${stopNames} for this move. Only previously running profiles restart.`:'No instance needs to stop for this move.'):'This workspace cannot be moved as shown. Nothing has changed.');
     $('workspaceMoveApply').hidden=!canApply;
     if(!canApply)moveWorkspace.plan=null;
     $('workspaceMoveBack').focus();
@@ -1663,7 +1687,7 @@ async function refresh(){
     if(response.status===401){
       // A paired device whose session ended goes back to pairing. Signing in with one click is for the machine itself.
       if(!['127.0.0.1','localhost','[::1]'].includes(location.hostname)){location.replace('/_bbff/pair');return;}
-      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;registry=null;atlas=null;dream=null;slowAt=0;plans.clear();viewer=null;clearCutover();show('signin');return;
+      online=false;rows=[];pipKey='';roster=null;remoteInfo=null;registry=null;atlas=null;dream=null;slowAt=0;plans.clear();viewer=null;recoveryRows=[];paintOfflineRecovery();clearCutover();show('signin');return;
     }
     if(!response.ok)throw Error('Hub unavailable');
     const body=await response.json(), stamp=Date.parse(response.headers.get('date')??''), drift=stamp-Date.now();
@@ -1671,8 +1695,9 @@ async function refresh(){
     skew=Number.isNaN(stamp)||Math.abs(drift)<2000?0:drift;
     const previous=new Map(rows.map(row=>[row.profile,row.status]));
     rows=Array.isArray(body.instances)?body.instances.filter(row=>row&&typeof row.profile==='string'):[];
+    recoveryRows=Array.isArray(body.offlineRecovery)?body.offlineRecovery:[];
     if(viewer?.local===true&&body.viewer?.local!==true){viewer=null;clearCutover();}
-    viewer=body.viewer??null;
+    viewer=body.viewer??null;paintOfflineRecovery();
     v2=body.schemaVersion===2;
     // The profile API grants bundle edits only once a stop is verified. Refresh open inventories at that transition.
     if(v2&&rows.some(row=>shelves.get(row.profile)?.root.open&&(row.status==='STOPPED')!==(previous.get(row.profile)==='STOPPED')))slowAt=0;

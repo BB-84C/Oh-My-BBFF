@@ -1,6 +1,7 @@
 import {readUndoMerge} from './migrate-storages.mjs';
 import {execFile} from 'node:child_process';
 import {readEscapeStorage} from './escape-undo-merge.mjs';
+import {proveWorkspaceMoveChain} from './workspace-move-controller.mjs';
 import {promisify} from 'node:util';
 import {createReadStream} from 'node:fs';
 import {open,lstat,readFile,readdir,writeFile,realpath,unlink} from 'node:fs/promises';
@@ -383,29 +384,34 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const names=[...b.own.workProfiles,DREAMING_PROFILE], roots=Object.fromEntries(names.map(p=>[p,join(home,'profiles',p,'storages')]));
     const {readSettings}=await import('./hub.mjs');
     const state=await readSettings(home).catch(()=>null);
+    const registered=forward&&state?.topology?.kept===true?new Set(Object.keys(state.instances).concat(DREAMING_PROFILE)):null;
+    const activeRoots=registered?Object.fromEntries(Object.entries(roots).filter(([name])=>registered.has(name))):roots;
     const liveJournal=await loadPartitionRecord(paths,paths.journal).catch(()=>null);
     const archived=!forward&&!liveJournal?await inspectTerminalUndoStorage({home,activationId:b.activationId,migrationId:b.migrationId,custodyId:b.custodyId}).catch(()=>null):null;
     const journal=liveJournal??archived?.journal;
     let activated,rolledBack;
     try{
       const a=checkedApproval(journal?.approval);
-      const {sessionCwds:theCwds,...policy}=ownershipSpec(b.own);
-      if(a.id===b.activationId&&a.home===home&&a.direction==='split'&&a.profileStateId===b.custodyId&&same(a.ownership,policy)&&a.sessionEvidence===fingerprint(theCwds)&&same(a.destinations,roots))activated=a;
+      const originalOwn=forward?b.own:record.previous?.exact?.own;
+      const shape=originalOwn&&ownershipSpec(originalOwn), original=shape&&(({sessionCwds,...policy})=>({sessionCwds,policy}))(shape);
+      if(a.id===b.activationId&&a.home===home&&a.direction==='split'&&a.profileStateId===b.custodyId&&same(a.destinations,roots)&&(!original&&!forward||same(a.ownership,original?.policy)&&a.sessionEvidence===fingerprint(original?.sessionCwds)))activated=a;
       const r=checkedApproval(journal?.rollback);
       if(r.id===b.migrationId&&r.direction==='merge'&&r.home===home&&r.activationId===a.id&&r.legacy===paths.legacy)rolledBack=r;
     }catch{}
     await check('topology',forward?'The approved work profiles and private worker own the Hub topology.':'The approved legacy Hub topology has been restored.',async()=>{
       must(state?.hubPort===port&&state.homeId===b.restore.homeId,'Hub state is missing, unsafe or belongs to another home.');
       if(forward){
-        must(isV2(state)&&state.topology.activationId===b.activationId&&state.defaultWorkProfile===input.defaultProfile&&state.escapeProfile==='web'&&same(state.workspaceRules,ownershipSpec(b.own).workspaceRules),'Hub state has not switched to the approved topology.');
-        must(Object.keys(input.instances).every(p=>state.instances[p])&&!state.instances[DREAMING_PROFILE],'A work profile is missing or the private worker is exposed.');
+        must(isV2(state)&&state.topology.activationId===b.activationId&&state.defaultWorkProfile===input.defaultProfile&&state.escapeProfile==='web','Hub state has not switched to the approved topology.');
+        const rules=ownershipSpec(b.own).workspaceRules;
+        must(exact?same(state.workspaceRules,rules):await proveWorkspaceMoveChain(hubPaths(home),{homeId:state.homeId,activationId:b.activationId,before:rules,after:state.workspaceRules}),'Workspace routing does not match the verified move receipts.');
+        must((registered||Object.keys(input.instances).every(p=>state.instances[p]))&&!state.instances[DREAMING_PROFILE],'A work profile is missing or the private worker is exposed.');
         if(exact)must(same(Object.keys(state.instances).sort(),Object.keys(input.instances).sort())&&Object.entries(input.instances).every(([p,v])=>{const r=state.instances[p];return r.publicPort===v.publicPort&&r.autoStart===v.autoStart&&r.publish.enabled===v.publish&&r.publish.httpsPort===v.httpsPort;})&&same(state.remote??null,input.hubHttpsPort===null?null:{enabled:true,hubHttpsPort:input.hubHttpsPort}),'Hub instance policy differs from the approved target.');
       }else must(!isV2(state)&&state.profile===b.restore.profile&&state.instances.web.publicPort===b.restore.instances.web.publicPort,'Hub state has not returned to the legacy topology.');
     });
     await check('canonical-roots',forward?'Every approved profile has a direct independent native root.':'The restored native root and retained partition roots are direct.',async()=>{
       need(activated,'No exact approved root map in the native activation receipt.');
       await vetPartitionPath(home,paths.legacy,{required:!forward});
-      for(const [p,dir] of Object.entries(roots)){
+      for(const [p,dir] of Object.entries(forward?activeRoots:roots)){
         const canonical=archived?join(archived.archiveRoot,`partition-${p}`):dir;
         await vetPartitionPath(home,canonical,{required:true});
         must(!await maybe(join(home,'profiles',p,`.storages.bbff-stage-${b.activationId}`)),`${p} has an unresolved native staging directory.`);
@@ -417,7 +423,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       must(matchesStorageApproval(await snapshotStorages(paths,archived?.frozen??paths.frozen),a.legacyHashes),'Frozen legacy workspace or Schedule bytes differ from their approval.');
       if(!forward&&rolledBack?.escapeHashes)must(matchesStorageApproval(await snapshotStorages(paths,archived?join(archived.archiveRoot,'escape'):paths.escapeBackup),rolledBack.escapeHashes),'The prior stock root is missing or disagrees with the Undo escrow.');
     });
-    const target=forward?roots:{web:paths.legacy};
+    const target=forward?activeRoots:{web:paths.legacy};
     const reports=await Promise.all(Object.entries(target).map(async ([name,dir])=>{
       try{const files=await snapshotStorages(paths,dir);return {name,files,doc:readStorages(files)};}
       catch(e){return {name,error:e};}
@@ -427,7 +433,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
     const fieldMatches=(files,id,approval)=>storageApprovalHashes(files)[id]===approval?.[id];
     await check('workspace-ownership','Native workspace IDs, paths and memberships are under their approved owners.',()=>{
       const ids=new Set(), seenPaths=new Set(), sessions=new Set(), routed=ownershipSpec(b.own);
-      const policy={...routed,privateWorkspace:{path:routed.dreamingCwd,profile:DREAMING_PROFILE}};
+      const policy={...routed,...(forward&&!exact&&isV2(state)?{workspaceRules:[...state.workspaceRules].sort((a,b)=>b.path.length-a.path.length)}:{}),privateWorkspace:{path:routed.dreamingCwd,profile:DREAMING_PROFILE}};
       for(const {name,files,doc} of allRows()){
         if(exact)must(expected(name)&&fieldMatches(files,WORKSPACE_FILE,expected(name)),`${name} workspace bytes differ from the approval.`);
         for(const [id,row] of Object.entries(doc.ws)){
@@ -443,7 +449,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),t
       for(const {name,files,doc} of allRows()){
         if(exact)must(expected(name)&&fieldMatches(files,SCHEDULE_FILE,expected(name)),`${name} Schedule bytes differ from the approval.`);
         for(const id of Object.keys(doc.ts)){
-          must(!seen.has(id)&&(!forward||!Object.hasOwn(activated?.taskOwners??{},id)||activated.taskOwners[id]===name),`Duplicate or misowned native Schedule task ${id}.`);seen.add(id);
+          must(!seen.has(id)&&(!forward||!exact||!Object.hasOwn(activated?.taskOwners??{},id)||activated.taskOwners[id]===name),`Duplicate or misowned native Schedule task ${id}.`);seen.add(id);
         }
       }
       if(forward&&await maybe(join(paths.legacy,SCHEDULE_FILE))){

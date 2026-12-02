@@ -343,7 +343,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
     if(receipts.size>=256)throw failure('ACTION_PENDING');
     const operationId=randomUUID(), value={operationId,kind,target,state:'pending',error:null,viewer:hubActor(viewer)};
     for(const key of resources)pending.set(key,className);receipts.set(operationId,value);
-    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
+    value.work=Promise.resolve().then(fn).then(result=>{value.state='succeeded';if(kind==='bundles'&&result?.application)value.bundleResult=result;},e=>{value.state='failed';value.error={code:e.status?e.code:'OPERATION_FAILED',...(viewer.local&&['SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED'].includes(e.code)?{message:e.message}:{})};onError(e);}).finally(()=>{value.finished=Date.now();for(const key of resources)pending.delete(key);});
     return [202,{operationId}];
   }
   function operation(id,viewer){
@@ -424,7 +424,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   async function workspaces(){
     const s=snapshot(), rules=s.workspaceRules.slice().sort((a,b)=>b.path.length-a.path.length), items=[], seen=new Set();
     for(const key of Object.keys(s.instances)){
-      if(key===s.escapeProfile)continue;
+      if(key===s.escapeProfile||workspaceMoves?.held(key))continue;
       const p=partitionRow(key);
       let native;
       try{
@@ -450,7 +450,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
   try{workspaceMoves=await openWorkspaceMoves({paths,store,catalog:workspaces,
     // Only the safe roots already sealed in the active partition can move
     // native workspace storage. This action never creates a storage binding.
-    binding:key=>proof?.profiles.find(p=>p.name===key),verifyOffline:inventoryOffline,
+    binding:key=>proof?.profiles.find(p=>p.name===key),verifyOffline:inventoryOffline,writeNative:options.writeWorkspaceStorage,
     busy:key=>pending.has(key)||!!supervisors.get(key)?.isActionPending(),
     async readSessionCwds(_path,source,target){
       const a=readStorages(source), b=readStorages(target), sessionCwds=Object.create(null), missing=new Set();
@@ -479,8 +479,27 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       }
       throw failure('LIFECYCLE_UNVERIFIED');
     }});}catch(e){onError(e);}
+  const recoveryRows=()=>[
+    ...(workspaceMoves?.repairs()??[]).map(r=>({...r,kind:'workspace-move'})),
+    ...(profileEscrow?.repairs()??[]).map(r=>({...r,kind:'profile-escrow'}))
+  ];
   async function call({method,path,u,viewer,body}){
     try{
+      const recoveryRoute=path.match(/^\/api\/v1\/offline-recovery\/(workspace-move|profile-escrow)\/([a-f0-9-]{36})$/);
+      if(recoveryRoute){
+        if(!viewer.local||!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
+        const [_,kind,id]=recoveryRoute, r=recoveryRows().find(x=>x.id===id&&x.kind===kind);
+        if(!r)throw failure('NOT_FOUND',404);
+        const driver=kind==='workspace-move'?workspaceMoves:profileEscrow;
+        if(method==='GET')return [200,await driver.check(id)];
+        if(method==='POST'){
+          const x=await body();if(!keys(x,'confirm')||x.confirm!==true)throw failure('CONFIRMATION_REQUIRED',400);
+          const profiles=r.profile?[r.profile]:[r.from,r.to];
+          if(profiles.some(key=>supervisors.get(key)?.isActionPending()))throw failure('ACTION_PENDING');
+          return queue('offline-recovery',kind,viewer,()=>exclusive(()=>driver.resolve(id)),{resource:'offline-recovery',also:profiles});
+        }
+        return null;
+      }
       const escrowRoute=path.match(/^\/api\/v1\/profile-escrow(?:\/([a-f0-9-]{36})\/restore)?$/);
       if(escrowRoute){
         if(!viewer.local||viewer.managementGrant)throw failure('LOCAL_ONLY',403);
@@ -506,7 +525,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
         }
         if(!keys(input,'planId','confirm'))throw failure('BAD_REQUEST',400);
         const job=workspaceMoves.prepare(input,viewer.session);
-        return queue('workspace-move',job.from,viewer,job.run,{also:[job.to]});
+        return queue('workspace-move',job.from,viewer,job.run,{also:[job.to,'workspace-move-catalog']});
       }
       if(method==='GET'&&path==='/api/v1/workspaces'){
         if(!viewer.local)throw failure('LOCAL_ONLY',403);
@@ -737,7 +756,7 @@ async function makeFleet({paths,store,adapter,devices,port,tailscale,tailscaleRu
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
     async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
-    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},...(viewer.local&&workspaceMoves?.repairs().length?{workspaceMoveRecovery:workspaceMoves.repairs()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
+    instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:viewerCaps(viewer.local)},...(viewer.browserOwner&&recoveryRows().length?{offlineRecovery:recoveryRows()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,localCredential){
       if(!supervisors.has(key))return {code:'NOT_FOUND'};

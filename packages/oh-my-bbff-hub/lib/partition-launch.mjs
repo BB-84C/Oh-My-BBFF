@@ -1,4 +1,5 @@
 import {isV2,validateState} from './state.mjs';
+import {hubPaths} from './hub-paths.js';
 import {createHash,randomBytes} from 'node:crypto';
 import {knownDreamingManageError,normalizeDreamingManage,projectDreamingManage,writesDreaming} from './dreaming-manage.mjs';
 import {createReadStream} from 'node:fs';
@@ -55,7 +56,7 @@ async function proveProfileState(paths,approved){
   if(!state&&approved.profileStateId===null)return;
   if(state?.phase!=='activated'||state.version!==1||state.approval?.id!==approved.profileStateId||state.approval?.sourceProfile!=='web'||state.approval?.targetProfile!==approved.ownership.defaultProfile)throw error('PARTITION_RECOVERY_REQUIRED','Profile state transfer is missing or not committed for this activation');
 }
-async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false,verifyArtifact=true,registered=null}={}){
+async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false,verifyArtifact=true,registered=null,escrowHeld=()=>false}={}){
   if(armSchedules)await proveProfileState(paths,approved);
   const {home}=paths,{memory,ownership}=approved;
   if(!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Invalid Resident commissioning intent');
@@ -68,7 +69,7 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
   // Escape is a sibling of the frozen source and receives no override.
   await vetPartitionPath(home,paths.legacy);
   const profiles=[];
-  const activeWork=registered?ownership.workProfiles.filter(name=>Object.hasOwn(registered.instances,name)):ownership.workProfiles;
+  const activeWork=registered?ownership.workProfiles.filter(name=>Object.hasOwn(registered.instances,name)&&!escrowHeld(name)):ownership.workProfiles;
   if(!activeWork.includes(ownership.defaultProfile))throw Error('Registered work profiles lost the approved default root');
   for(const name of [...activeWork,WORKER]){
     if(name!==WORKER&&(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)||['web','bbff-hub'].includes(name)))throw Error('Unsafe partition profile name');
@@ -176,7 +177,12 @@ export async function openPartitionV2({home,activationId,recovery=false}){
   const state=await loadPartitionRecord(paths,join(paths.home,'hub','state.json'));
   const registered=state?.topology?.kept===true?validateState(state):null;
   if(registered&&(!isV2(registered)||registered.topology.activationId!==activationId||registered.escapeProfile!=='web'||registered.defaultWorkProfile!==opened.approved.ownership.defaultProfile))throw error('PARTITION_RECOVERY_REQUIRED','Kept setup does not match the approved partition identity');
-  return {...await inspectPinned(opened,{armSchedules:true,verifyArtifact:false,registered}),commissioningRecovery:!!commissioningRecovery};
+  let escrowHeld;
+  if(registered){
+    const {openProfileEscrow}=await import('./profile-escrow.mjs');
+    const escrow=await openProfileEscrow({paths:hubPaths(home),store:{snapshot:()=>registered}});escrowHeld=escrow.holds;
+  }
+  return {...await inspectPinned(opened,{armSchedules:true,verifyArtifact:false,registered,escrowHeld}),commissioningRecovery:!!commissioningRecovery};
 }
 export const memoryRoleFailure=message=>Object.assign(error('MEMORY_ROLE_INCOMPATIBLE',message),{status:409});
 /** Read the declaration, not an installed JavaScript module. Native --dump-config

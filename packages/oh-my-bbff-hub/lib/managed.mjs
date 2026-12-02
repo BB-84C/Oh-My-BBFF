@@ -254,9 +254,29 @@ export async function managedCommand(command,options={},deps={}){
       const report=await cutoverNative({home,port:saved.config.hubPort,registration:saved,adapter}).checkTarget({caller});
       cutover={phase:pending.phase,...report};
     }
+    // Offline reads do not require a live Hub and never edit a receipt.
+    const offlineRecovery=[];
+    const snapshot=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
+    if(isV2(snapshot)){
+      const paths=hubPaths(home), store={snapshot:()=>snapshot}, watched=new Map();
+      let offlineScan;
+      const verifyOffline=async key=>{
+        if(!watched.has(key))watched.set(key,(async()=>{
+          offlineScan??=(async()=>({known:await confirmedProcesses(snapshot,home,adapter),caller:await ownActor(adapter),service:(await readServiceReceipt(home).catch(()=>null))?.id,inventory:await adapter.inventory('recovery-status')}))();
+          const {known,caller,service,inventory}=await offlineScan;
+          const own=snapshot.instances[key]?.process;
+          return !inventory.uninspectablePids?.length&&inventory.processes.every(r=>!isCandidate(r,inventory)||[caller,service,...known.filter(x=>!sameIdentity(x,own))].some(p=>sameIdentity(r,p)));
+        })().catch(()=>false));
+        return watched.get(key);
+      };
+      for(const [kind,load] of [['workspace-move',async()=>(await import('./workspace-move-controller.mjs')).openWorkspaceMoves({paths,store,verifyOffline})],['profile-escrow',async()=>(await import('./profile-escrow.mjs')).openProfileEscrow({paths,store,verifyOffline})]]){
+        try{const driver=await load();for(const {id} of driver.repairs())offlineRecovery.push(await driver.check(id));}
+        catch{offlineRecovery.push({kind,canResolve:false,reason:'A recovery receipt could not be safely read.'});}
+      }
+    }
     const selected=view?.instances?.find(x=>x.profile===saved.config.profile);
     if(view&&!selected)throw Error('Managed profile does not match running Hub');
-    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(cutover?{cutover}:{}),...(view?.workspaceMoveRecovery?.length?{workspaceMoveRecovery:view.workspaceMoveRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
+    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:await lastServiceError(home),...(cutover?{cutover}:{}),...(offlineRecovery.length?{offlineRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);

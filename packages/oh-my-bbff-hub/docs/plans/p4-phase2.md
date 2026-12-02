@@ -20,13 +20,9 @@ Approved design; finish Phase 1 before implementation. Implement and gate indivi
 
 **After #12: Keep this setup.** Offer this one-time action only while the switch can still be undone. Confirm that it ends switch Undo, then convert the current profiles and storage roots into ordinary registered profiles. Hide Undo and reject old Undo plans after that transition. Profiles are no longer pinned and use the same deletion checks and Restore action. Do not add resealing machinery or restart unrelated profiles.
 
-## 9. Edit remote port and Tailscale hostname
+## 9. Edit the remote port
 
-**Design.** Extend the existing Tailscale preview/apply flow: select a port or validated hostname → show old/new entry → confirm. Reuse owned Serve-rule revision/fingerprint and the independent Door routing file. Validate exact local node name, certificate/readiness and collisions through read-only Serve inspection on demand; changing local Tailnet node identity, DNS ownership, or other nodes is not an automatic side effect. Port-only changes on the same hostname reuse DSH's hostname trust. For a new hostname, explicitly preview: ‘Each running instance restarts once to trust the new name (about 15 s each).’ Keep the old entry while verifying the new owned Serve route, then restart affected instances one at a time with the required host trust. Remove the old route only after all are verified back. The 15 seconds is an estimate, not a cutoff. No blind rewriting of browser authority, no widened wildcard trust, no new management port.
-
-**Failure.** Stale Serve state, conflicting owned/unowned rule or unverified certificate/host trust → old routes unchanged. Stage and verify the new entry before retiring the old one where both can coexist; on verified pre-commit failure restore only the exact owned preimage. If ownership becomes ambiguous, retain the old reachable entry where possible and stop with local recovery instructions, not a DSH restart.
-
-**Acceptance.** Real browser tests of a port change and a hostname change with paired access and revoke. Port-only: unchanged instance and worker births, no DSH restart. Hostname: preview names the restarts, verified new Serve rule before the first, each affected generation replaced once sequentially, old route retained until all are healthy, unaffected worker/peers unchanged. Test cold Hub reopen, unrelated connections, stale previews, foreign rules, invalid hostname, and injected publish/restart failure. A port-only success does not qualify hostname support.
+Keep the existing Tailscale port preview/apply, which does not restart DSH. Hostname change is not supported in Hub. Rename in Tailscale, then rerun setup with the new configured name; phones must pair again.
 
 ## 12. Undo after the escape hatch has been used
 

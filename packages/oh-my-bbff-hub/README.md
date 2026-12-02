@@ -45,6 +45,8 @@ The door reserves all configured instance ports even when a profile is stopped, 
 
 Setup adds the removable `oh-my-bbff-hub-admin` bundle to an eligible stopped escape profile. If the escape is running, stop it and rerun setup to provision the bundle. Its bearer is stored by DSH in the shared `.credentials.yaml`, readable by processes running as the same OS user. Treat that account as the security boundary. The `plugin_apply_live` tool lets an escape agent apply a reviewed plugin change without a human click. A `planId` proves the agent reviewed an exact version, not that a person approved it. The tool does not grant build-script approvals or stop or restart instances.
 
+Before downgrading below Hub 0.8.0, restore every profile in recovery storage and move any reassigned workspaces back to their pre-upgrade profiles. Resolve any holds before downgrading: older Hub versions do not understand the new recovery receipts.
+
 Before downgrading to an earlier Hub that does not recognize the admin bundle, stop the escape and run `dsh plugin --profile <escape-profile> remove oh-my-bbff-hub-admin`. Follow the existing door rollback sequence if necessary. For a downgrade to 0.6.5 after revoking a legacy Local operator sign-in, first run `dsh bbff-hub setup --rollback-door` on 0.7.2 to remove the old door task and retire its revoked legacy row. Then perform the downgrade and sign in locally again.
 
 **Upgrading to 0.7.0 replaces the door once to enable revocable local sign-ins.** The managed DSH processes stay running. Reopen an interrupted local instance from Hub. Then future Hub-only updates do not replace the door.

@@ -8,8 +8,9 @@ These are **not yet implemented** in the first multi-profile acceptance. The Hub
 | Delete a profile pinned by an active partition | Moving a pinned root would invalidate the approved activation and block unrelated profiles at Hub reboot. Unused unpinned profiles can now be moved to recovery storage. | Use **Keep this setup** when Undo is no longer needed. The existing recovery-storage Delete action then verifies dependency clearance without resealing the switch. |
 | Configure Dreaming from Hub | The worker is the only writer, and its existing route and session must remain intact during the first move. | Versioned owner-only worker commands for settings, route changes, rotation and candidate review, with readback and rollback. Status and pause/resume are in scope now. |
 | Select a workspace automatically when opening DSH | A stock instance has no supported workspace deep link. The existing BBFF bridge accepts a session ID, not a workspace selection. | A supported native navigation contract, reviewed session ownership checks and real browser proof across profiles. |
-| Edit the Tailscale hostname in Hub | Changing authority affects trusted hosts, cookie scope and multiple Serve routes. | A validated hostname/TLS preflight, diff and exact scoped Serve transaction, plus coordinated identity and restart handling. |
 | Undo after stock escape has populated the legacy workspace root | A real isolated Apply, access check and Resident review passed; Undo Prepare then refused to overwrite workspace records in the stock escape root. The records' provenance was not established. | Distinguish reconstructed session metadata from independent stock writes, then verify a non-overwriting merge that preserves both. Do not weaken the existing guard. Rehearse committed Undo, re-plan, injected failure, and real repair-agent handoff afterward. |
+
+**Tailscale:** Hostname change is not supported in Hub. Rename in Tailscale, then rerun setup with the new configured name; phones must pair again. Port editing remains available.
 
 ## Addressed in 0.3.1: preserve native storage sidecars
 

@@ -55,5 +55,13 @@ test('an interruption after rename holds the profile and preserves the exact esc
   await assert.rejects(x.esc.remove(x.profile,{planId:plan.planId,confirm:true},owner),{code:'PROFILE_ESCROW_REPAIR_REQUIRED'});
   const next=await x.open(), {entries:[receipt]}=await next.list();assert.equal(receipt.state,'repair-needed');
   assert.equal(next.holds(x.profile),true);await assert.rejects(access(x.dir),{code:'ENOENT'});
-  assert.equal(await readFile(join(x.paths.run,'profile-escrow',receipt.id,'profile','owner.txt'),'utf8'),'retain exact bytes\r\n');
+  const slot=join(x.paths.run,'profile-escrow',receipt.id);
+  assert.equal(await readFile(join(slot,'profile','owner.txt'),'utf8'),'retain exact bytes\r\n');
+  assert.equal((await next.check(receipt.id)).canResolve,false,'registry and birth disagree');
+  await assert.rejects(next.resolve(receipt.id),{code:'REPAIR_NOT_VERIFIED'});
+  delete x.data.instances[x.profile];delete x.data.profiles[x.profile];
+  const ready=await next.check(receipt.id);assert.equal(ready.canResolve,true);assert.equal(ready.outcome,'archived');
+  await next.resolve(receipt.id);const reopened=await x.open();assert.equal(reopened.holds(x.profile),false);
+  assert.equal((await reopened.list()).entries[0].canRestore,true);
+  const terminal=JSON.parse(await readFile(join(slot,'receipt.json'),'utf8'));assert.equal(terminal.state,'resolved');assert.equal(terminal.resolution,'archived');
 });

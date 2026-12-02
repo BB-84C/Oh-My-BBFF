@@ -21,7 +21,9 @@ async function physical(path,{file=false}={}){
 const birth=st=>[String(st.dev),String(st.ino)];
 async function readBounded(file,limit){const s=await physical(file,{file:true});if(s.size>BigInt(limit))throw fail('PROFILE_ESCROW_UNVERIFIED');return readFile(file);}
 const blocker=(code,reason)=>({code,reason});
-const PINNED='Undo the active partition before deleting this profile, then apply a new partition without it.';
+const PINNED='Choose Keep this setup before deleting this profile, if you no longer need switch Undo.';
+const activeEntry=r=>r.state==='archived'||r.state==='resolved'&&r.resolution==='archived';
+const interrupted=r=>['removing','restoring'].includes(r.state);
 
 async function storageBlocker(dir){
   const root=join(dir,'storages');if(!await exists(root))return null;
@@ -45,7 +47,9 @@ async function storageBlocker(dir){
 export async function openProfileEscrow({paths,store,inspect,template=async()=>null,pinned=()=>false,busy=()=>false,verifyOffline,detach,attach,move=rename,now=Date.now}){
   const dir=join(paths.run,'profile-escrow'), profiles=join(paths.home,'profiles'), receipts=new Map(), plans=new Map();
   const profileDir=key=>join(profiles,key), slot=id=>join(dir,id), receiptFile=id=>join(slot(id),'receipt.json'), contents=id=>join(slot(id),'profile');
-  const save=async r=>{await writeFileAtomic(receiptFile(r.id),JSON.stringify(r)+'\n');receipts.set(r.id,r);};
+  const save=async r=>{await physical(paths.run);await physical(dir);await physical(slot(r.id));
+    if(await exists(receiptFile(r.id)))await physical(receiptFile(r.id),{file:true});
+    await writeFileAtomic(receiptFile(r.id),JSON.stringify(r)+'\n');receipts.set(r.id,r);};
   if(await exists(dir)){
     await physical(paths.run);await physical(dir);
     for(const id of await readdir(dir)){
@@ -53,11 +57,11 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
       const f=receiptFile(id);await physical(slot(id));
       if(!await exists(f))continue; // reserved empty directory; no rename yet
       const r=JSON.parse(await readBounded(f,128*1024));
-      if(r?.schema!==1||r.id!==id||!isInstanceProfile(r.profile)||!['removing','archived','restoring','restored'].includes(r.state)||r.homeId!==store.snapshot().homeId||!Array.isArray(r.birth)||r.birth.length!==2)throw fail('PROFILE_ESCROW_UNVERIFIED','An escrow receipt could not be verified.');
+      if(r?.schema!==1||r.id!==id||!isInstanceProfile(r.profile)||!['removing','archived','restoring','restored','resolved'].includes(r.state)||r.state==='resolved'&&!['archived','active'].includes(r.resolution)||r.homeId!==store.snapshot().homeId||!Array.isArray(r.birth)||r.birth.length!==2)throw fail('PROFILE_ESCROW_UNVERIFIED','An escrow receipt could not be verified.');
       receipts.set(id,r);
     }
   }
-  const holds=key=>[...receipts.values()].some(x=>x.profile===key&&['removing','restoring'].includes(x.state));
+  const holds=key=>[...receipts.values()].some(x=>x.profile===key&&interrupted(x));
   function dependencies(state,key,currentTemplate){
     const r=state.instances[key], out=[];
     if(key===state.escapeProfile||key===state.profile)out.push(blocker('PROTECTED_PROFILE','The escape and command profiles cannot be deleted.'));
@@ -89,9 +93,34 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
     if(Object.keys(state.instances).some(n=>n.toLowerCase()===key.toLowerCase())||Object.keys(state.profiles).some(n=>n.toLowerCase()===key.toLowerCase())||
       (await readdir(profiles)).some(n=>n.toLowerCase()===key.toLowerCase()))throw fail('PROFILE_NAME_OCCUPIED','That profile name is already in use.');
   }
+  async function check(id){
+    const entry=receipts.get(id), key=entry?.profile, base={id,kind:'profile-escrow',profile:key,manualUrl:'/api/v1/cutover/manual'}, failed=reason=>({...base,canResolve:false,reason});
+    if(!entry||!interrupted(entry))return failed('This profile is not held.');
+    try{
+      const s=store.snapshot(), row=s.instances[key];
+      if(s.homeId!==entry.homeId||s.profile===key||s.escapeProfile===key||key===s.defaultWorkProfile||s.workspaceRules.some(r=>r.profile===key)||row&&!stopped(row))return failed('The profile still has a registered dependency or writer.');
+      if(!await verifyOffline(key))return failed('A possible writer has not been ruled out.');
+      await physical(profiles);await physical(slot(id));
+      const live=await exists(profileDir(key)), escrow=await exists(contents(id));
+      if(live===escrow)return failed('The original directory must exist at exactly one of its two saved paths.');
+      const existing=live?profileDir(key):contents(id);
+      if(!same(birth(await physical(existing)),entry.birth))return failed('The physical directory does not match the original birth.');
+      const current=store.snapshot();
+      if(!same(s.instances[key]??null,current.instances[key]??null)||!same(s.profiles[key]??null,current.profiles[key]??null))return failed('Profile registration changed during this check.');
+      if(escrow&&(row||Object.hasOwn(s.profiles,key))||live&&(!stopped(row)||!same(s.profiles[key]??{},entry.meta??{})))return failed('The physical directory and stopped profile registration do not agree.');
+      return {...base,canResolve:true,outcome:escrow?'archived':'active'};
+    }catch{return failed('Could not verify the physical profile and escrow paths.');}
+  }
   return {
-    holds,
-    async list(){return {entries:[...receipts.values()].filter(r=>r.state!=='restored').map(r=>({id:r.id,profile:r.profile,state:r.state==='archived'?'archived':'repair-needed',canRestore:r.state==='archived'}))};},
+    holds,check,
+    repairs:()=>[...receipts.values()].filter(interrupted).map(r=>({id:r.id,profile:r.profile})),
+    async resolve(id){
+      const entry=receipts.get(id), verdict=await check(id);
+      if(!verdict.canResolve||entry!==receipts.get(id))throw fail('REPAIR_NOT_VERIFIED',verdict.reason);
+      if(verdict.outcome==='active')await attach(entry.profile);else await detach(entry.profile);
+      await save({...entry,state:'resolved',resolution:verdict.outcome});return verdict;
+    },
+    async list(){return {entries:[...receipts.values()].filter(r=>interrupted(r)||activeEntry(r)).map(r=>({id:r.id,profile:r.profile,state:activeEntry(r)?'archived':'repair-needed',canRestore:activeEntry(r)}))};},
     async preview({profile,expectedRevision},actor){
       if(typeof expectedRevision!=='string'||!actor)throw fail('BAD_REQUEST','Review a profile first.',400);
       const p=await facts(profile,expectedRevision), canApply=!p.blocks.length;
@@ -128,7 +157,7 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
     },
     async restore({id,confirm}){
       if(confirm!==true||!uuid.test(id??''))throw fail('CONFIRMATION_REQUIRED');
-      const entry=receipts.get(id);if(entry?.state!=='archived')throw fail('NOT_FOUND','No restorable profile with that ID.',404);
+      const entry=receipts.get(id);if(!entry||!activeEntry(entry))throw fail('NOT_FOUND','No restorable profile with that ID.',404);
       const key=entry.profile, s=store.snapshot();
       await verifyFreeName(key,s);
       if(!await verifyOffline(key))throw fail('PROFILE_WRITER_UNVERIFIED','Could not verify that the profile name has no writer.');

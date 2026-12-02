@@ -281,6 +281,16 @@
         </section>
 
         <!-- Shown only by a Hub that manages several profiles, and each only to a viewer the Hub allows. -->
+        <section id="offlineRecovery" class="section" hidden aria-labelledby="offlineRecoveryTitle">
+          <header class="section-head"><h2 id="offlineRecoveryTitle">Recovery needed</h2><span class="section-rule" aria-hidden="true"></span></header>
+          <article class="card more-body">
+            <p>The affected profiles stay stopped until their files and Hub registration agree.</p>
+            <ul id="offlineRecoveryRows" class="bundles"></ul>
+            <p id="offlineRecoveryFlash" class="unit-flash" role="alert" hidden></p>
+            <a href="./api/v1/cutover/manual">Read the recovery guide</a>
+          </article>
+        </section>
+
         <section id="profiles" class="section" hidden aria-labelledby="profilesTitle">
           <header class="section-head">
             <h2 id="profilesTitle">Profiles</h2>

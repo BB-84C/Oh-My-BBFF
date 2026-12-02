@@ -12,7 +12,7 @@ const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-pha
 const work=(root,items)=>({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:Object.keys(items)},tables:{workspaces:items}});
 const sched=tasks=>({unit:{name:'schedule',version:2},global:null,tables:{tasks}});
 
-async function fixture({interrupt=false}={}){
+async function fixture({interrupt=false,fromStopped=false,failBeforeWrite=false,failAfterRules=false}={}){
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'move-'))), paths=hubPaths(home);
   const rows={base:join(home,'profiles','base','storages'),re:join(home,'profiles','re','storages')};
   for(const dir of [paths.run,...Object.values(rows)])await mkdir(dir,{recursive:true});
@@ -23,10 +23,11 @@ async function fixture({interrupt=false}={}){
   const s={homeId:'fixture-home',revision:40,topology:{phase:'partitioned',activationId:'fixture-activation'},escapeProfile:'web',defaultWorkProfile:'base',workspaceRules:[],instances:{base:newInstance(),re:newInstance(),untouched:newInstance()}};
   const events=[], before=[...await Promise.all(Object.values(rows).flatMap(r=>[readFile(join(r,WORKSPACE_FILE)),readFile(join(r,SCHEDULE_FILE))]))];
   for(const key of Object.keys(s.instances))s.instances[key].desired='running';
-  const args={paths,store:{snapshot:()=>structuredClone(s),async mutate(f){f(s);s.revision++;}},binding:key=>rows[key]?{role:'interactive',storageRoot:rows[key]}:null,
+  if(fromStopped)s.instances.base.desired='stopped';
+  const args={paths,store:{snapshot:()=>structuredClone(s),async mutate(f){f(s);s.revision++;if(failAfterRules&&s.workspaceRules.length)throw Error('fixture lost terminal receipt');}},binding:key=>rows[key]?{role:'interactive',storageRoot:rows[key]}:null,
     catalog:async()=>({revision:'fixture-revision',items:[{workspaceId:'alpha',profile:'base',path}]}),
     async stop(key){events.push(['stop',key]);s.instances[key].desired='stopped';},
-    async verifyOffline(key){events.push(['prove',key]);return s.instances[key].desired==='stopped';},
+    async verifyOffline(key){events.push(['prove',key]);return !(failBeforeWrite&&key==='re')&&s.instances[key].desired==='stopped';},
     async start(key){events.push(['start',key]);s.instances[key].desired='running';},
     async writeNative(_home,file,content){if(interrupt&&file.startsWith(rows.re))throw Error('fixture interrupted second root');await writeFileAtomic(file,content);}};
   return {paths,rows,s,events,before,task,path,ctl:await openWorkspaceMoves(args),reopen:()=>openWorkspaceMoves(args)};
@@ -57,4 +58,35 @@ test('second-root interruption keeps both profiles held and preserves original p
   const slot=join(f.paths.run,'workspace-moves',receipt.id);
   assert.deepEqual(await readFile(join(slot,`0-before-${SCHEDULE_FILE}`)),f.before[1]);
   assert.deepEqual(await readFile(join(slot,`1-before-${SCHEDULE_FILE}`)),f.before[3]);
+  assert.equal((await reopened.check(receipt.id)).canResolve,false,'mixed roots do not qualify');
+  await assert.rejects(reopened.resolve(receipt.id),{code:'REPAIR_NOT_VERIFIED'});
+  for(const [i,key] of ['base','re'].entries())for(const name of [WORKSPACE_FILE,SCHEDULE_FILE]){
+    await writeFile(join(f.rows[key],name),await readFile(join(slot,`${i}-before-${name}`)));
+  }
+  const checked=await reopened.check(receipt.id);assert.equal(checked.canResolve,true);assert.equal(checked.outcome,'before');
+  await reopened.resolve(receipt.id);assert.equal((await f.reopen()).held('base'),false);
+  const terminal=JSON.parse(await readFile(join(slot,'receipt.json'),'utf8'));assert.equal(terminal.phase,'resolved');assert.equal(terminal.resolution,'before');
+});
+
+
+test('move leaves a previously stopped participant stopped and reports the actual stop list',async()=>{
+  const f=await fixture({fromStopped:true}), preview=await f.ctl.preview(req,'owner');
+  assert.deepEqual(preview.profilesToStop,['re']);
+  await f.ctl.prepare({planId:preview.planId,confirm:true},'owner').run();
+  assert.equal(f.s.instances.base.desired,'stopped');
+  assert.deepEqual(f.events.filter(([kind])=>['stop','start'].includes(kind)),[['stop','re'],['start','re']]);
+});
+test('offline proof failure before mutation restores prior desired state and leaves no hold',async()=>{
+  const f=await fixture({fromStopped:true,failBeforeWrite:true}), preview=await f.ctl.preview(req,'owner');
+  await assert.rejects(f.ctl.prepare({planId:preview.planId,confirm:true},'owner').run(),{code:'WORKSPACE_WRITER_UNVERIFIED'});
+  assert.equal(f.s.instances.base.desired,'stopped');assert.equal(f.s.instances.re.desired,'running');
+  assert.deepEqual(f.ctl.repairs(),[]);assert.deepEqual(await readFile(join(f.rows.base,SCHEDULE_FILE)),f.before[1]);
+});
+test('loss after native and rule commits does not block routing for other profiles and resolves forward',async()=>{
+  const f=await fixture({failAfterRules:true}), preview=await f.ctl.preview(req,'owner');
+  await assert.rejects(f.ctl.prepare({planId:preview.planId,confirm:true},'owner').run(),{code:'WORKSPACE_MOVE_REPAIR_REQUIRED'});
+  const ctl=await f.reopen(), [{id}]=ctl.repairs();assert.equal(ctl.held('untouched'),false);assert.equal(ctl.held('base'),true);
+  assert.deepEqual(ctl.committedRules(f.s),f.s.workspaceRules);
+  assert.equal((await ctl.check(id)).outcome,'after');await ctl.resolve(id);
+  const next=await f.reopen();assert.deepEqual(next.committedRules(f.s),f.s.workspaceRules);assert.equal(next.held('re'),false);
 });
