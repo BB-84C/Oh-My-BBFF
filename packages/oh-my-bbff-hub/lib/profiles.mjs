@@ -5,8 +5,8 @@ import {createRequire} from 'node:module';
 import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {isMap,parse as parseYaml,parseDocument} from 'yaml';
-import {writeFileAtomic} from './atomic.mjs';
+import {isMap,isScalar,isSeq,parse as parseYaml,parseDocument} from 'yaml';
+import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
@@ -30,7 +30,43 @@ async function direct(p,kind){
 }
 const fixed=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app'];
 const officialBundle=id=>fixed.includes(id);
-const recoveryPatch="- id: storage-json\n  config:\n    root: !!js ctx.get('profileContext').dir + '/storages'\n";
+const copyRoot="ctx.get('profileContext').dir + '/storages'";
+const recoveryPatch=`- id: storage-json\n  config:\n    root: !!js ${copyRoot}\n`;
+// Persist only these two rows. The managed overlay still proves the effective
+// root and supplies the compatible interactive Memory role. A manual copy
+// must not instantiate the legacy Resident before Web is ever started.
+function planCopyPatch(bytes,{newCopy=false}={}){
+  const text=bytes.toString('utf8');
+  if(!Buffer.from(text).equals(bytes))throw error('COPY_STORAGE_UNVERIFIED');
+  const doc=parseDocument(text,{strict:true,uniqueKeys:true,keepSourceTokens:true});
+  if(doc.errors.length||!isSeq(doc.contents)||doc.warnings.some(w=>!w.message.includes('tag:yaml.org,2002:js')))throw error('COPY_STORAGE_UNVERIFIED');
+  try{doc.toJS({maxAliasCount:0});}catch{throw error('COPY_STORAGE_UNVERIFIED');}
+  const seq=doc.contents, rows=seq.items.filter(isMap);
+  const storage=rows.findLast(r=>r.get('id')==='storage-json');
+  const memory=rows.findLast(r=>r.get('id')==='oh-my-bbff-memory');
+  const root=storage?.getIn(['config','root'],true), own=isScalar(root)&&root.tag==='tag:yaml.org,2002:js'&&root.value===copyRoot&&storage.get('disabled')!==true;
+  if(own&&memory?.get('disabled')===true)return bytes;
+  // Never replace an existing copy's explicitly changed storage root.
+  if(storage&&!own&&!newCopy)throw error('COPY_STORAGE_OVERRIDE_CONFLICT');
+  let at, add;
+  if(seq.flow){
+    at=seq.items.length?seq.items.at(-1).range[1]:seq.srcToken?.end?.find(x=>x.type==='flow-seq-end')?.offset;
+    const rows=[];
+    if(!own)rows.push(`{ id: storage-json, config: { root: !!js ${JSON.stringify(copyRoot)} } }`);
+    if(memory?.get('disabled')!==true)rows.push('{ id: oh-my-bbff-memory, disabled: true }');
+    add=(seq.items.length?', ':'')+rows.join(', ');
+  }else{
+    at=seq.range[1];
+    const endline=text.includes('\r\n')?'\r\n':'\n', block=(own?'':recoveryPatch)+(memory?.get('disabled')===true?'':'- id: oh-my-bbff-memory\n  disabled: true\n');
+    add=(at&&!text.slice(0,at).endsWith('\n')?endline:'')+block.replaceAll('\n',endline);
+  }
+  if(!Number.isSafeInteger(at))throw error('COPY_STORAGE_UNVERIFIED');
+  return Buffer.from(text.slice(0,at)+add+text.slice(at));
+}
+function proveCopyStorage(dump){
+  const row=dump.split(/^(?=- id: )/m).find(section=>/^- id: storage-json\s*$/m.test(section));
+  if(!row?.split(/\r?\n/).includes(`    root: !!js ${copyRoot}`)||/^  disabled: true/m.test(row))throw error('COPY_STORAGE_UNVERIFIED');
+}
 
 /** Browser text cannot choose argv, the DSH installation, cwd, or an env key.
  * `profiles` is an adapter protocol (DSH rc.2 has no profile-list CLI);
@@ -146,8 +182,8 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-create'&&argv.length===7){
       const [, ,name,kind,source,expectedSeal,pin]=argv;
-      const switchCopy=kind==='switch-copy', copy=kind==='profile'||switchCopy;
-      if(!isInstanceProfile(name)||!['profile','switch-copy','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
+      const switchCopy=kind==='switch-copy', localCopy=kind==='isolated-copy', copy=kind==='profile'||switchCopy||localCopy;
+      if(!isInstanceProfile(name)||!['profile','isolated-copy','switch-copy','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
       const original=copy?await describe(n,source):null;
       const sourceDir=copy?await profileDir(n,source):null;
       const plan=copy?await readBootstrapSource(sourceDir,n.boot.PROFILE_PATCH_FILENAME):null;
@@ -199,7 +235,9 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       try{await mkdir(dest,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw error('PROFILE_EXISTS');throw e;}
       try{
         await direct(dest,'dir');n.boot.initProfile(dest,n.templates.web.bundles);
-        if(plan?.patch||kind==='recovery')await writeFileAtomic(join(dest,n.boot.PROFILE_PATCH_FILENAME),plan?.patch??recoveryPatch);
+        const patchFile=join(dest,n.boot.PROFILE_PATCH_FILENAME);
+        const patch=localCopy?planCopyPatch(plan.patch??await readFile(patchFile),{newCopy:true}):plan?.patch??(kind==='recovery'?Buffer.from(recoveryPatch):null);
+        if(patch)await writeFileAtomic(patchFile,patch);
         for(const spec of installs??(kind==='clean-dsh-bbff'?[`oh-my-bbff@${pin}`]:[]))await n.launcher(['plugin','--profile',name,'add',spec]);
         // Native install writes the package graph, but also reorders the
         // profile layer list. Preserve the verified source order and shipped
@@ -210,13 +248,34 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_READBACK_FAILED');
         const verified=await describe(n,name);
         if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_READBACK_FAILED');
-        if(plan?.patch&&!plan.patch.equals(await readFile(join(dest,n.boot.PROFILE_PATCH_FILENAME))))throw error('PROFILE_READBACK_FAILED');
+        if(patch&&!patch.equals(await readFile(patchFile)))throw error('PROFILE_READBACK_FAILED');
+        if(localCopy)proveCopyStorage(effective);
         const seal=kind==='recovery'||kind==='clean-dsh-bbff'?await bootstrapEscrowSeal(dest):(await readBootstrapSource(dest,n.boot.PROFILE_PATCH_FILENAME)).seal;
         const delta=original?compareBundles(verified.bundles,original.bundles):null;
         const drift=delta&&(delta.add.length||delta.remove.length||delta.replace.length)?{...delta,versions:delta.replace,order:false}:null;
         if(switchCopy&&(drift||!await readBootstrapSource(sourceDir,n.boot.PROFILE_PATCH_FILENAME).then(x=>x.seal===expectedSeal)))throw error('STALE_SOURCE');
         return JSON.stringify({name,seal,...(drift?{drift}:{})});
       }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true});}
+    }
+    if(argv[0]==='profiles'&&argv[1]==='copy-patch'&&(argv.length===4&&argv[3]==='check'||argv.length===5&&argv[3]==='repair')){
+      const name=argv[2];if(name==='web')throw error('PROTECTED_PROFILE');
+      const dir=await profileDir(n,name), file=join(dir,n.boot.PROFILE_PATCH_FILENAME);
+      const read=async()=>{if((await direct(file,'file')).size>2**20)throw error('COPY_STORAGE_UNVERIFIED');return readFile(file);};
+      const stamp=bytes=>createHash('sha256').update(bytes).digest('hex');
+      if(argv[3]==='check'){const bytes=await read();return JSON.stringify({ready:planCopyPatch(bytes).equals(bytes),stamp:stamp(bytes)});}
+      return withFileLock(file,async()=>{
+        const before=await read(), next=planCopyPatch(before);
+        if(next.equals(before))return '{"repaired":false}';
+        if(stamp(before)!==argv[4])throw error('STALE_SOURCE');
+        const homePatch=join(home,n.boot.PROFILE_PATCH_FILENAME);
+        try{await direct(homePatch,'file');if(n.boot.loadOverlayPatches('Hub',homePatch).length)throw error('COPY_STORAGE_UNVERIFIED');}
+        catch(e){if(e.code!=='ENOENT')throw e;}
+        if(!before.equals(await read()))throw error('STALE_SOURCE');
+        await writeFileAtomic(file,next);
+        if(!next.equals(await read()))throw error('COPY_STORAGE_UNVERIFIED');
+        proveCopyStorage(await n.launcher(['--profile',name,'--dump-config']));
+        return '{"repaired":true}';
+      });
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-clean-host'&&argv.length===2){
       const homePatch=join(home,n.boot.PROFILE_PATCH_FILENAME);

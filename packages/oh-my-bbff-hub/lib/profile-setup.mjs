@@ -162,7 +162,8 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       // A source changed since the page opened: surface a concrete hazard first.
       const original=input.source.kind==='profile'?eligible(live,input.source.profile):null;stale(live,input.expectedRevision);
       await save({...record,lastOperation:value});
-      const result=JSON.parse(await run(['profiles','bootstrap-create',input.profile,input.source.kind,input.source.profile??'',original?.seal??'',bbffVersion??'']));
+      const kind=original&&keptWebLayout(live.s)?'isolated-copy':input.source.kind;
+      const result=JSON.parse(await run(['profiles','bootstrap-create',input.profile,kind,input.source.profile??'',original?.seal??'',bbffVersion??'']));
       try{if(result.name!==input.profile)throw err('PROFILE_READBACK_FAILED');await created(input.profile,input.source);if(result.drift)value.warning={code:'SOURCE_COMPOSITION_DRIFT',message:'The new profile resolved a different plugin set or version than the source.',...result.drift};}
       catch(error){error.partial=true;throw error;}
       return record;

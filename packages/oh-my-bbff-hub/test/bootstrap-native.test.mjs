@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {randomInt,randomUUID} from 'node:crypto';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
+import {waitProcessExit} from '../lib/native-handle.mjs';
 import {createServer} from 'node:net';
-import {access,cp,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
+import {access,cp,lstat,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
@@ -60,7 +61,7 @@ async function fixture(t,{registry}={}){
     if(reload){await wait('durable setup followed by reload',()=>reloaded);await restart();}
     return wait('final operation receipt',async()=>{const s=await get();const op=s.lastOperation;return op?.id===receipt.value.operationId&&op.state!=='pending'?op:null;});
   }
-  return {home,paths,env,run,cli,hubPort,escapePort,get,req,start,result,wait,actors};
+  return {home,paths,env,run,cli,hubPort,escapePort,get,req,start,result,wait,actors,reopen:async()=>{await hub.close();await start();}};
 }
 
 async function stageWeb(f,pins=[]){
@@ -77,6 +78,29 @@ async function stageWeb(f,pins=[]){
   const dir=join(f.home,'profiles','web'), patch=Buffer.from('# retained source patch bytes\r\n- id: client-hmr\r\n  disabled: true\r\n');
   await writeFile(join(dir,'cordis.patch.yml'),patch);await mkdir(join(dir,'storages'));await writeFile(join(dir,'storages','owner-fixture.txt'),'do not copy');
   return {dir,patch,manifest:await readFile(join(dir,'package.json'))};
+}
+
+async function proveManualCopy(f,profile){
+  const p=await port(), cwd=join(f.home,'manual-copy-work'), legacy=join(f.home,'storages','workspace.json');await mkdir(cwd);
+  const old=await readFile(legacy).catch(e=>e.code==='ENOENT'?null:Promise.reject(e));
+  // Same argv as `dsh <copy>`: no Hub wrapper or --patch layer.
+  const child=spawn(process.execPath,[native,profile,'--host','127.0.0.1','--port',String(p),'--no-open'],{env:f.env,cwd:f.home,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  let base,held,out='',err='';child.stdout.on('data',b=>{out=(out+b).slice(-8000);});child.stderr.on('data',b=>{err=(err+b).slice(-3000);});
+  try{
+    await once(child,'spawn');const handles=windowsAdapter().handles;base=handles.open(child.pid);assert.equal(base?.metadata().parentPid,process.pid);
+    held=handles.open(child.pid,{filetime:base.filetime,signal:true});assert.ok(held?.active());
+    const url=await f.wait('manual copy listener',()=>{assert.ok(held.active(),err);return out.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/)?.[1];},30000);
+    const login=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(8000)});assert.equal(login.status,303);
+    const origin=new URL(url).origin,cookie=login.headers.get('set-cookie').split(';',1)[0];await login.body?.cancel();
+    const {workspace}=await f.wait('manual native workspace write',async()=>{
+      const method='workspace/create', r=await fetch(origin+'/api/'+method,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:randomUUID(),method,payload:{args:{request:{path:cwd}}}}),signal:AbortSignal.timeout(8000)});
+      const v=(await r.json()).result;if(v?.error?.code==='gateway/service-unavailable')return null;
+      assert.equal(v?.ok,true,JSON.stringify(v?.error));return v.value;
+    });
+    const local=await read(join(f.home,'profiles',profile,'storages','workspace.json'));
+    assert.equal(local.tables.workspaces[workspace.workspaceId].path,cwd);
+    assert.deepEqual(await readFile(legacy).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)),old);
+  }finally{try{if(held?.active())held.terminate();else if(!held&&child.exitCode===null&&child.signalCode===null)child.kill();if(held)assert.ok(await waitProcessExit(held,5000));}finally{held?.close();base?.close();}}
 }
 
 test('native configured Web: preview writes nothing; keep Web and safely clone profile setup',{...settings},async t=>{
@@ -102,12 +126,39 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
   const proof=JSON.parse(await f.run(['profiles','bootstrap-recovery',configured.escapeProfile]));assert.notEqual(proof.storageRoot,join(web.dir,'storages'));
   const clone=await f.result(await f.req('/api/v1/profiles',{profile:'work-copy',source:{kind:'profile',profile:'web'},expectedRevision:configured.revision}));
   assert.equal(clone.state,'succeeded',JSON.stringify(clone));const copy=join(f.home,'profiles','work-copy');
-  assert.deepEqual(await readFile(join(copy,'cordis.patch.yml')),web.patch);await assert.rejects(access(join(copy,'storages','owner-fixture.txt')),{code:'ENOENT'});
+  const copyPatch=join(copy,'cordis.patch.yml'), persisted=await readFile(copyPatch);
+  assert.ok(persisted.subarray(0,web.patch.length).equals(web.patch));
+  assert.match(persisted.toString('utf8'),/root: !!js ctx\.get\('profileContext'\)\.dir \+ '\/storages'/);
+  await assert.rejects(access(join(copy,'storages','owner-fixture.txt')),{code:'ENOENT'});
+  // Reproduce a pre-0.8.9 A copy: same Hub metadata, source patch only.
+  await writeFile(copyPatch,web.patch);await f.reopen();
+  assert.deepEqual(await readFile(copyPatch),persisted);
+  const repaired=await lstat(copyPatch,{bigint:true});
+  await f.reopen();
+  assert.deepEqual(await readFile(copyPatch),persisted);
+  assert.equal((await lstat(copyPatch,{bigint:true})).ino,repaired.ino,'repair must not atomically replace an already-correct patch');
+  await proveManualCopy(f,'work-copy');
+  const webFile=join(web.dir,'cordis.patch.yml');
+  await writeFile(webFile,Buffer.concat([web.patch,Buffer.from("- id: storage-json\n  config:\n    root: !!js dshHomePath('custom-store')\n")]));
+  try{
+    const start=await f.req('/api/v1/instances/web/actions',{action:'start'});assert.equal(start.status,202);
+    const verdict=await f.wait('typed kept Web storage refusal',async()=>{
+      const r=await f.req('/api/v1/operations/'+start.value.operationId);return r.value.state!=='pending'&&r.value;
+    });
+    assert.equal(verdict.state,'failed');assert.equal(verdict.error.code,'KEEP_WEB_CUSTOM_STORAGE');
+    assert.match(verdict.error.message,/custom storage root/);assert.equal((await read(f.paths.state)).instances.web.process,null);
+    // Clear the desired-running retry before restoring the known-good patch.
+    const stop=await f.req('/api/v1/instances/web/actions',{action:'stop'});
+    assert.ok([200,202].includes(stop.status),JSON.stringify(stop));
+    await f.wait('failed Web boot left explicitly stopped',async()=>{
+      const r=(await read(f.paths.state)).instances.web;return r.desired==='stopped'&&!r.launch;
+    });
+  }finally{await writeFile(webFile,web.patch);}
   assert.deepEqual((await read(join(copy,'package.json'))).dependencies,(await read(join(web.dir,'package.json'))).dependencies);
   assert.deepEqual((await read(join(copy,'package.json'))).dsh.profile.bundles,(await read(join(web.dir,'package.json'))).dsh.profile.bundles);
   const state=await read(f.paths.state);assert.equal(state.instances['work-copy'].desired,'stopped');assert.equal(state.instances['work-copy'].launch,null);assert.deepEqual(state.workspaceRules,[]);
   const marked=await f.get(), op=await f.result(await f.req('/api/v1/profile-setup/template',{profile:'work-copy',expectedRevision:marked.revision}));
-  assert.equal(op.state,'succeeded');assert.equal((await f.get()).templateProfile,'work-copy');assert.deepEqual(await readFile(join(copy,'cordis.patch.yml')),web.patch);
+  assert.equal(op.state,'succeeded');assert.equal((await f.get()).templateProfile,'work-copy');assert.deepEqual(await readFile(copyPatch),persisted);
   const target=`/api/v1/instances/${configured.escapeProfile}/actions`;
   assert.equal((await f.req(target,{action:'start'})).status,202);
   await f.wait('independent clean recovery READY',async()=>{
@@ -232,6 +283,10 @@ return {...result,source:text};}});`;
     const created=await call('profiles',{profile:'work-copy',source:{kind:'profile',profile:'web'},expectedRevision:done.revision},202);
     const creation=await f.wait('copy created',async()=>{const p=await call('profile-setup');return p.lastOperation?.id===created.operationId&&p.lastOperation.state!=='pending'&&p.lastOperation;},50000);
     assert.equal(creation.state,'succeeded',JSON.stringify(creation));
+    const refusal=await call('cutover/preview',{direction:'apply',bootstrap:'copy-reset-web'},409);
+    assert.equal(refusal.code,'CUTOVER_EXISTING_COPIES');
+    const cutover=await call('cutover');assert.equal(cutover.switchUnavailable.code,refusal.code);assert.notEqual(cutover.can.preview,true);
+    await assert.rejects(access(join(home,'hub','cutover.json')),{code:'ENOENT'});
     const folder=join(home,'new-work');await mkdir(folder);
     const spaces=await call('workspaces');
     const add=await call('workspaces/add/preview',{profile:'work-copy',path:folder,expectedRevision:spaces.revision});

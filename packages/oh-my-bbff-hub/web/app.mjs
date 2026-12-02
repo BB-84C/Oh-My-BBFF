@@ -696,7 +696,7 @@ function paintCutover(){
   const title=phase==='applied'?'Multi-profile is on':phase==='rolled-back'&&!switchAgain?'Rollback complete':phase==='applying'?`Switching…${step}`:phase==='rolling-back'?`Rolling back…${step}`:
     phase==='preparing'?`Preparing…${step}`:held?'Repair needed':kind==='rollback'?'Restore the previous setup':'Switch to multi-profile';
   put($('cutoverTitle'),title);
-  const intro=active||held||(CUTOVER_TERMINAL.includes(phase)&&!switchAgain)?'':kind==='rollback'?'Review the previous profile and workspace setup before restoring it.':cutoverSummary(data);
+  const intro=data.switchUnavailable?.message??(active||held||(CUTOVER_TERMINAL.includes(phase)&&!switchAgain)?'':kind==='rollback'?'Review the previous profile and workspace setup before restoring it.':cutoverSummary(data));
   $('cutoverIntro').hidden=!intro;put($('cutoverIntro'),intro);
   const stopped=held?`Stopped at: ${cutoverStepLabel(cutoverStopped(data))}.`:'';
   const heldLine="The switch didn’t finish. Your original data is kept.";
@@ -2196,7 +2196,9 @@ async function applyProfileToolsReview(){
   try{
     const r=await get('workspaces'), fresh=r.ok?await r.json():null;
     if(!Array.isArray(fresh?.items)||!fresh.items.some(item=>item.profile===to&&(p.workspaceId?item.workspaceId===p.workspaceId:item.path===p.path)))throw Error();
-    atlas=fresh;paintAtlas();$('profileToolsDialog').close();tell(to,`Workspace now opens in ${profileDisplay(to)}.`);
+    atlas=fresh;paintAtlas();$('profileToolsDialog').close();
+    const routing=d.mode==='add'&&bootstrap.data?.keptWebCopies?' Web hides this folder’s sessions after Web restarts.':'';
+    tell(to,`Workspace now opens in ${profileDisplay(to)}.${routing}`);
     $('createWorkspaceMode').value='';$('createWorkspaceFolder').value='';$('createWorkspaceChoice').value='';paintCreateWorkspace();
   }catch{say('The Hub finished the change, but the new workspace assignment could not be verified. Refresh before trying again.');}
 }

@@ -67,6 +67,9 @@ const isolationHelp='This profile stays stopped until it has isolated storage. U
 const actionReasons={
   PROFILE_ISOLATION_REQUIRED:isolationHelp,DOOR_ROUTE_PENDING:'The Door has not verified this profile’s listening port yet. Try again when it is ready.',
   PROFILE_ROUTING_STOP_REQUIRED:'Stop the other work profiles before adding this folder so all profiles reopen with the same session routing.',
+  COPY_STORAGE_UNVERIFIED:'Hub could not verify the copy’s own native storage patch.',
+  COPY_STORAGE_OVERRIDE_CONFLICT:'This copy already declares a different storage root. Review its profile patch before starting it.',
+  COPY_STORAGE_REPAIR_STOP_REQUIRED:'Stop this copy and any unverified DSH writers before Hub can repair its native storage patch.',
   BAD_REQUEST:'Review the supplied values and try again.',ACTION_PENDING:'Wait for the current operation to finish.',STALE_REVISION:'The profile or workspace changed; reload and review it again.',STALE_PLAN:'This review is no longer current; review the change again.',PROFILE_MUST_STOP:'Stop the profile and make sure no other process can write to it.',
   PROFILE_READBACK_FAILED:'Hub could not verify the installed plugin set; review the profile before applying another change.',PROFILE_UNAVAILABLE:'Hub could not read the native profile list.',PROFILE_EXISTS:'That native profile name is already in use.',PROFILE_WRITER_UNVERIFIED:'Hub could not confirm that every possible writer was stopped.',
   PROTECTED_PROFILE:'This action is not allowed on a protected profile.',LOCAL_ONLY:'Open Hub directly on this computer to make this change.',NOT_FOUND:'That item no longer exists in Hub.',INVALID_LABEL:'Enter a display name of 1–64 characters, or clear it.',INVALID_SPEC:'Choose a supported npm bundle or local archive.',LOCAL_BUNDLE_CHANGED:'The installed source changed; pick it again from the local list.',
@@ -130,6 +133,17 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   const needsBinding=key=>snapshot().profiles[key]?.awaitingIsolation===true&&!copy(key);
   const bootstrapRoot=key=>recovery(key)||copy(key)?join(paths.home,'profiles',key,'storages'):keptWeb(key)?join(paths.home,'storages'):null;
   const copyProfile=key=>copy(key)?{name:key,role:'interactive',inline:true,armSchedules:true,storageRoot:bootstrapRoot(key)}:null;
+  const copyPatchIssues=new Map();
+  async function ensureCopyPatch(key){
+    if(!copy(key))return;
+    const check=JSON.parse(await profileRunner(['profiles','copy-patch',key,'check']));
+    if(!check.ready){
+      const writable=()=>copy(key)&&!row(key).launch&&!row(key).process&&!row(key).operation;
+      if(!writable()||!await inventoryOffline(key)||!writable())throw failure('COPY_STORAGE_REPAIR_STOP_REQUIRED');
+      await profileRunner(['profiles','copy-patch',key,'repair',check.stamp]);
+    }
+    copyPatchIssues.delete(key);
+  }
   async function copyBinding(key){
     const p=copyProfile(key);if(!p)throw failure('PARTITION_UNVERIFIED');
     let dir,birth;
@@ -185,6 +199,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(start&&bootstrapRoot(key))await assertBootstrapWriter(key);
       if(recovery(key)&&start)await profileRunner(['profiles','bootstrap-recovery',key]);
       if(!copy(key))return null;
+      if(start)await ensureCopyPatch(key);
       const binding=await copyBinding(key), live=row(key)?.launch;
       if(live&&(live.activationDigest!==binding.activationDigest||live.storageRoot!==binding.storageRoot))throw failure('PARTITION_UNVERIFIED');
       return binding;
@@ -233,8 +248,9 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     if(keptWeb(key)){
       const {foreignSessionRouting:policy,hubNavigation}=await aRouting(key);
       return {overlay:policy?routingOverlay(policy,hubNavigation):'[]\n',assertComposition:dump=>{
-        const found=/^- id: storage-json\s*\r?\n((?:[ \t].*\r?\n)*)(?=^- id: |$)/m.exec(dump)?.[1];
-        if(!found||!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')")||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
+        const found=dump.split(/^(?=- id: )/m).find(section=>/^- id: storage-json\s*$/m.test(section));
+        if(!found||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
+        if(!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')"))throw failure('KEEP_WEB_CUSTOM_STORAGE');
         if(policy&&!assertForeignRouting(dump,policy,hubNavigation))throw failure('WORKSPACE_MOVE_ROUTING_UNVERIFIED');
       }};
     }
@@ -317,6 +333,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   }
   async function attach(key){
     if(supervisors.has(key))return;
+    if(copy(key))try{await ensureCopyPatch(key);}catch(e){copyPatchIssues.set(key,actionReasons[e.code]??actionReasons.COPY_STORAGE_UNVERIFIED);onError(e);}
     const p=hubPaths(paths.home,key), isEscape=key===snapshot().escapeProfile;
     await mkdir(p.cwd,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const st=await lstat(p.cwd);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub runtime directory');
@@ -446,7 +463,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:portConflict?'Assigned public port is unavailable':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+    return {...safe,label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:local&&copyPatchIssues.has(key)?copyPatchIssues.get(key):portConflict?'Assigned public port is unavailable':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,...(copy(key)?{dreamingOwner:PROFILE}:{}),...(isolation?{isolationRequired:true}:{}),
       ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&!catalogHeld&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&!catalogHeld&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
@@ -1141,7 +1158,11 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const inspectWith=a=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter:a,hubIdentity:id});
         const inspect=()=>inspectWith(adapter), observeInspect=fleet?()=>fleet.observe(inspectWith):inspect;
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
-        cutover=await createCutover({home:actualHome,config:input,bootstrap:options.registration.config.profile==='web',topology:()=>cutoverTopology(store.snapshot()),inspect,observeInspect,draft:native.planDraft,repair:rescue,
+        cutover=await createCutover({home:actualHome,config:input,bootstrap:options.registration.config.profile==='web',topology:()=>cutoverTopology(store.snapshot()),switchBlocker:()=>{
+           const s=store.snapshot();
+           if(!keptWebLayout(s)||!Object.keys(s.instances).some(key=>keptWebCopy(s,key)))return null;
+           return {code:'CUTOVER_EXISTING_COPIES',message:'This setup already has Keep Web copies. The switch cannot carry them safely. Keep this setup to retain their workspaces and storage.'};
+         },inspect,observeInspect,draft:native.planDraft,repair:rescue,
           async keepSetup(record){
             if(!fleet||fleet.hasPending())throw failure('ACTION_PENDING');
             const control=async()=>{

@@ -102,7 +102,7 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,bootstrap=false,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,keepSetup,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,bootstrap=false,switchBlocker=()=>null,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,keepSetup,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, queued=null, busy=false, cached=null, sampling=null, armingRepair=false;
   const save=async next=>{await j.save(next);current=next;};
@@ -131,6 +131,8 @@ export async function createCutover({home,topology,config,bootstrap=false,inspec
   function view(observed){
     let phase=cutoverFrozen(current)||!preview?current?.phase??'idle':'preview';const t=topology();
     if(t==='kept')return {available:false,phase:'kept',topology:t,can:{}};
+    const unavailable=switchBlocker();
+    if(unavailable&&!cutoverFrozen(current))return {available:true,phase:'idle',topology:t,can:{},switchUnavailable:unavailable};
     const live=observed??(available()&&typeof inspect==='function'&&!busy?observe():{blockers:[]});
     const replan=current?.phase==='rolled-back', undoObserved=!replan||live.undoId===current.plan.id;
     const undoError=replan&&undoObserved&&live.undoError;
@@ -222,6 +224,9 @@ export async function createCutover({home,topology,config,bootstrap=false,inspec
       return await j.exclusive(async()=>{
       if(busy)throw fault('ACTION_PENDING');
       current=await j.read();
+      if(route==='apply'||['preview','prepare'].includes(route)&&input?.direction==='apply'){
+        const blocked=switchBlocker();if(blocked)throw fault(blocked.code,blocked.message);
+      }
       if(route==='preview'){
         if(!keys(input,['direction'],['bootstrap'])||input.bootstrap!==undefined&&(!bootstrap||input.bootstrap!=='copy-reset-web'||input.direction!=='apply'))throw fault('BAD_REQUEST','Choose apply or rollback.',400);
         if(input.direction==='apply'&&!config&&!input.bootstrap)throw fault('CUTOVER_PHASE');
