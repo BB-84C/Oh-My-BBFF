@@ -86,6 +86,7 @@ function clientRegistry(t){
   function dispose(){for(const clear of root.splice(0).reverse())clear()}
   t.after(dispose)
   return {...initial,...base,provide(name){return register('service|'+name,root)},inject(names,fn){
+   if(!names.includes('sidebarRightTabs'))return
    childMount=()=>{const child=[],scope=createScope(child);childDispose=()=>{for(const clear of child.splice(0).reverse())clear()};const tabs={register:opts=>()=>{active.delete('tab|'+opts.id)}};tabs.register=opts=>{const c=[];return register('tab|'+opts.id,c)};fn({...scope,get:key=>key==='slots'?scope.slots:key==='sidebarRightTabs'?tabs:services[key],sidebarRightTabs:tabs})}
    root.push(stopChild);childMount()
   },dispose}
@@ -96,7 +97,7 @@ function clientRegistry(t){
 test('all Widgets client slots and sidebar tab type remount; optional dependency releases only its slots',async t=>{
  const state=clientRegistry(t)
  const shared={getResponse:body=>body.action==='family'?{ok:true,modules:[],foreignSessionsEnabled:true}:body.action==='locales'?{ok:true,packages:{}}:undefined,contextFactory:state.make}
- const expected=['conversation.session.header.actions|bbff-goal','main|oh-my-bbff-notes','main|oh-my-bbff-settings','service|bbffUi','sidebar.panellist|oh-my-bbff-notes','sidebar.panellist|oh-my-bbff-settings','sidebar.right.pane.tab.title|oh-my-bbff-widgets/goal','sidebar.right.pane.tab|oh-my-bbff-widgets/goal','sidebar.session.row.trailing|bbff-foreign-session','tab|oh-my-bbff-widgets/goal'].sort()
+ const expected=['conversation.view|bbff-goal','main|oh-my-bbff-notes','main|oh-my-bbff-settings','service|bbffUi','sidebar.panellist|oh-my-bbff-notes','sidebar.panellist|oh-my-bbff-settings','sidebar.right.pane.tab.title|oh-my-bbff-widgets/goal','sidebar.right.pane.tab|oh-my-bbff-widgets/goal','sidebar.session.row.trailing|bbff-foreign-session','tab|oh-my-bbff-widgets/goal'].sort()
  for(let i=0;i<2;i++){
   const client=await loadWidgetsClient(shared)
   assert.deepEqual([...state.active.keys()].sort(),expected)
@@ -105,4 +106,16 @@ test('all Widgets client slots and sidebar tab type remount; optional dependency
   state.remountTabs();assert.deepEqual([...state.active.keys()].sort(),expected)
   client.ctx.dispose();assert.equal(state.active.size,0)
  }
+})
+
+test('only one visible surface owns the session panel; closing restores the other and clears the session',async()=>{
+ const c=await loadWidgetsClient(),{claimStatusSurface,statusSurfaceOwner}=c.internals
+ const conversation={},sidebar={},other={}
+ const closeConversation=claimStatusSurface('one',conversation)
+ assert.equal(statusSurfaceOwner('one'),conversation)
+ const closeSidebar=claimStatusSurface('one',sidebar),closeOther=claimStatusSurface('two',other)
+ assert.equal(statusSurfaceOwner('one'),sidebar);assert.equal(statusSurfaceOwner('two'),other)
+ closeSidebar();assert.equal(statusSurfaceOwner('one'),conversation)
+ closeConversation();closeOther();assert.equal(statusSurfaceOwner('one'),undefined);assert.equal(statusSurfaceOwner('two'),undefined)
+ for(const dispose of c.cleanups.reverse())dispose()
 })

@@ -145,7 +145,7 @@ export function createLocaleService({ active = 'en', dictionaries = {}, language
 
 const MARKER = /    return \{\n      inject: \[[^\n]*\],/
 const EXPOSE = ['kitFor', 'renderSettingsLayout', 'SettingsLayout', 'SettingHelp', 'syncModuleNamespaces',
-  'mcpCompletenessRow', 'hostText', 'messageRef', 'stampRefs', 'producerNamespaceOf', 'ModuleCard','pollWhileVisible']
+  'mcpCompletenessRow', 'hostText', 'messageRef', 'stampRefs', 'producerNamespaceOf', 'ModuleCard','pollWhileVisible','claimStatusSurface','statusSurfaceOwner']
 
 /**
  * Load the real bundle and apply it with the services a browser host provides.

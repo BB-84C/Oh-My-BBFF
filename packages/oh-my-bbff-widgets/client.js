@@ -2912,7 +2912,7 @@ window.__ModuleLoader__.load({
         commitLayout(setColumnShares(layout, rowIndex, columnIndex, resizeSharePair(column.heights, boundaryIndex, delta)))
       }
 
-      if (!data) return h('div', { className: 'gb-root', ref: rootRef },
+      if (!data) return h('div', { className: 'gb-root', ref: rootRef, 'data-bbff-status': props.location },
         h('style', null, CSS), h('div', { className: 'gb-head' }, h('h2', { className: 'gb-title' }, t('statusTitle'))),
         h('div', { className: 'gb-body' }, spinner('state')))
 
@@ -3462,7 +3462,7 @@ window.__ModuleLoader__.load({
         }, insertDrop, children)
       })
 
-      return h('div', { className: 'gb-root', ref: rootRef },
+      return h('div', { className: 'gb-root', ref: rootRef, 'data-bbff-status': props.location },
         h('style', null, CSS),
         h('div', { className: 'gb-head' },
           h('h2', { className: 'gb-title' }, t('statusTitle'))),
@@ -3528,25 +3528,48 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Session header chip: always visible for the on-screen session, opens the tab. */
-    function HeaderGoalChip(props) {
-      const ctx = ctxRef.current
-      const t = rootT
-      const sessionId = String((props && props.sessionId) || '')
+    const STATUS_SURFACES = new Map()
+    function statusSurfaceOwner(sessionId) { return [...(STATUS_SURFACES.get(sessionId) || [])].at(-1) }
+    function claimStatusSurface(sessionId, token) {
+      const contenders = STATUS_SURFACES.get(sessionId) || new Set()
+      contenders.add(token); STATUS_SURFACES.set(sessionId, contenders); uiNotify()
+      return () => {
+        contenders.delete(token)
+        if (!contenders.size && STATUS_SURFACES.get(sessionId) === contenders) STATUS_SURFACES.delete(sessionId)
+        uiNotify()
+      }
+    }
+    function StatusSurface({ sessionId, visible, location }) {
+      const [token] = React.useState(() => ({}))
       useUiVersion()
-      const state = useSessionState(sessionId)
-      React.useEffect(() => { setUiSessionId(sessionId) }, [sessionId])
-      const goal = state.data && state.data.goal
       React.useEffect(() => {
-        if (!goal || goal.phase === 'complete' || settingsValues().autoOpenOnGoal !== true) return
+        if (sessionId && visible) return claimStatusSurface(sessionId, token)
+      }, [sessionId, visible, token])
+      if (!sessionId || !visible) return null
+      if (statusSurfaceOwner(sessionId) !== token) return h('p', { 'data-bbff-status-elsewhere': location }, rootT('statusElsewhere'))
+      return h(GoalTabPanel, { key: sessionId, sessionId, location })
+    }
+    function ConversationStatus(props) { return h(StatusSurface, { sessionId: props.sessionId, visible: true, location: 'conversation' }) }
+    function SidebarStatus(props) {
+      const tab = props.useTabInfo?.().tab
+      return h(StatusSurface, { sessionId: props.sessionId, visible: tab?.visible !== false, location: 'sidebar' })
+    }
+    function bindPanelNavigation(scope) {
+      const source = scope.get('sessions')?.list, remote = scope.get('remote')
+      if (!source?.subscribe || !source?.getSnapshot || !remote?.$on) return
+      const currentId = () => Object.values(source.getSnapshot().byId || {}).find(row => (row.retainedBy?.mainView || 0) > 0)?.id || ''
+      const sync = () => setUiSessionId(currentId())
+      const unsubscribe = source.subscribe(sync)
+      sync()
+      const stopGoals = remote.$on('goal/activation-changed', ({ sessionId, goal }) => {
+        if (!goal || goal.activation !== 'armed' || sessionId !== currentId() || settingsValues().autoOpenOnGoal !== true || !pageVisible()) return
         try {
           const key = 'oh-my-bbff:goal-tab-auto:' + sessionId
-          if (!localStorage.getItem(key) && openGoalTab(ctx)) localStorage.setItem(key, '1')
+          if (localStorage.getItem(key)) return
+          if (openGoalTab(scope)) localStorage.setItem(key, '1')
         } catch {}
-      }, [sessionId, goal && goal.id, settingsValues().autoOpenOnGoal])
-
-      return h('button', { className: 'gb-chip', title: t('toggle'), onClick: () => openGoalTab(ctx),
-        style: { maxWidth: '100%', minWidth: 0, whiteSpace: 'nowrap', boxSizing: 'border-box' } }, rootT('headerChip'))
+      })
+      return () => { unsubscribe(); stopGoals(); setUiSessionId('') }
     }
 
     let foreignLabels = {}, foreignLabelStamp = '', foreignLabelTimer = null
@@ -3677,7 +3700,7 @@ window.__ModuleLoader__.load({
           foreignLabelTimer?.()
           foreignLabelTimer = null; foreignLabels = {}; foreignLabelStamp = ''
           ROOT_DISPOSED = true; ROOT_SETTINGS_USERS = 0
-          ROOT_TIMER = null; ROOT_TIMER_MS = null; SESSION_STATES.clear()
+          ROOT_TIMER = null; ROOT_TIMER_MS = null; SESSION_STATES.clear(); STATUS_SURFACES.clear()
           for (const dispose of LOCALE_DISPOSERS.splice(0)) { try { dispose() } catch {} }
           LOCALE_READY = false; LOCALE_TRANSLATOR = null; LOCALE_VALUE = null; LOCALE_SUBSCRIBED = false
           KIT_CACHE.clear(); MODULE_NAMESPACES.clear()
@@ -3762,23 +3785,27 @@ window.__ModuleLoader__.load({
             kind: GOAL_KIND,
             title: () => rootT('statusTab'),
             keepMounted: true,
+             guide: [{ id: GOAL_TYPE_ID, order: 25, title: () => rootT('viewTab'), description: () => rootT('statusGuide') }],
           }), 'oh-my-bbff: status tab type')
           slots.inject('sidebar.right.pane.tab', () => slots.register({
             name: 'sidebar.right.pane.tab', key: GOAL_TYPE_ID,
-          }, GoalTabPanel))
+          }, SidebarStatus))
           slots.inject('sidebar.right.pane.tab.title', () => slots.register({
             name: 'sidebar.right.pane.tab.title', key: GOAL_TYPE_ID,
           }, GoalTabTitle))
         })
 
-        // The chip in the session header: visible without opening anything.
-        registerSlots('header', () => {
-          ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
-            name: 'conversation.session.header.actions',
-            id: 'bbff-goal',
-            order: 10,
-          }, HeaderGoalChip))
-        })
+         registerSlots('conversation status', () => {
+           ctx.slots.inject('conversation.view', () => ctx.slots.register({
+             name: 'conversation.view',
+             id: 'bbff-goal',
+             order: 25,
+             label: () => rootT('viewTab'),
+           }, ConversationStatus))
+         })
+         ctx.inject(['sessions', 'remote', 'sidebarRight'], scope => {
+           scope.effect(() => bindPanelNavigation(scope), 'oh-my-bbff: session navigation')
+         })
       },
     }
 

@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.17 — BBFF panel navigation
+
+- BBFF now has a conversation tab instead of a separate header button. The right sidebar’s new-tab Start page also opens this session’s BBFF status. BBFF settings stay in the left sidebar. Thanks, @YU80Rice, for the suggestion in #3.
+
 ## 1.0.16 — stop unused idle work
 
 - Session view maintenance follows native session commits and lifecycle events instead of rescanning all tracked views on a timer. Team cards refresh when their inputs change, including Team 1.0.12 binding and configuration updates.
