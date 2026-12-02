@@ -1801,27 +1801,6 @@ a.button {
   color: var(--dsw-alias-label-secondary);
 }
 
-.later {
-  display: grid;
-  padding: 0 var(--pad) 14px;
-}
-.later li {
-  padding: 10px 0;
-}
-.later li + li {
-  border-top: 1px solid var(--dsw-alias-border-l1);
-}
-.later p:first-child {
-  font-size: 14px;
-  line-height: 21px;
-  font-weight: 600;
-}
-.later p + p {
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-secondary);
-}
-
 .dream[data-stale] > * {
   opacity: 0.55;
 }

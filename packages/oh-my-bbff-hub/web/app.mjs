@@ -1303,25 +1303,30 @@ function wireWorkspaceMove(){
   dialog.addEventListener('close',()=>{moveWorkspace.epoch++;moveWorkspace.plan=null;});
 }
 
+const workspaceOpenOffered=item=>may('openIntent')&&typeof item.workspaceId==='string'&&item.workspaceId.length>0;
 function placeRow(item){
   const row=$('placeTemplate').content.firstElementChild.cloneNode(true), path=row.querySelector('[data-ref=path]');
   row.querySelector('[data-ref=name]').textContent=String(item.name??item.path??'');
   path.textContent=String(item.path??'');path.title=String(item.path??'');
   row.querySelector('[data-ref=profile]').textContent=String(item.profile??'');
-  if(may('openIntent')){const button=document.createElement('button');button.type='button';button.className='button button-small';button.textContent='Open';button.addEventListener('click',()=>void openInstance(item.profile,{v:1,kind:'workspace',workspaceId:item.workspaceId}));row.append(button);}
+  if(workspaceOpenOffered(item)){
+    const button=document.createElement('button');button.type='button';button.className='button button-small';button.textContent='Open';button.disabled=!online;
+    button.setAttribute('aria-label',`Open ${item.name??item.path} workspace`);
+    button.addEventListener('click',()=>void openInstance(item.profile,{v:1,kind:'workspace',workspaceId:item.workspaceId},message=>note('atlasFlash',message)));
+    row.append(button);
+  }
   return row;
 }
 function paintAtlas(){
   const view=app.dataset.view, shown=!!atlas&&may('workspaces')&&(view==='live'||view==='offline');
   $('workspaces').hidden=!shown;
   paintWorkspaceMove();
-  if($('laterWorkspaceMove'))$('laterWorkspaceMove').hidden=workspaceMoveAllowed();
   if(!shown)return;
   const fallback=atlas.defaultProfile, own=atlas.items.filter(item=>item.source==='explicit'), rest=atlas.items.filter(item=>item.source!=='explicit');
   put($('atlasCount'),String(atlas.items.length));
   $('atlas').toggleAttribute('data-stale',!online);
   put($('atlasLine'),`Each workspace belongs to one profile, where its sessions and scheduled tasks run.${fallback?` A workspace with no profile of its own belongs to ${fallback}.`:''}`);
-  const key=JSON.stringify([own,rest,fallback]);
+  const key=JSON.stringify([own,rest,fallback,may('openIntent'),online]);
   paintCreateWorkspace();
   if(key===atlasKey)return;
   atlasKey=key;
@@ -1639,8 +1644,6 @@ function paint(){
   paintAtlas();
   paintDream();
   paintCutover();
-  // What the Hub cannot do yet is listed for the person who would look for it: the local owner.
-  $('later').hidden=!(v2&&viewer?.local===true&&(view==='live'||view==='offline'));
 }
 
 function show(view){app.dataset.view=view;paint();}
@@ -1717,18 +1720,20 @@ async function act(profile,name){
   finally{pending.delete(profile);paint();void refresh();}
 }
 
-async function openInstance(profile,intent){
+async function openInstance(profile,intent,showError=message=>flash(profile,message)){
   if(!online)return;
   const tab=window.open('about:blank','_blank');
-  if(!tab){flash(profile,'Allow pop-ups to open DSH in a new tab.');return;}
+  if(!tab){showError('Allow pop-ups to open DSH in a new tab.');return;}
   tab.opener=null;
   try{
     const response=await fetch(intent?'./api/v1/open-intent':`./api/v1/instances/${encodeURIComponent(profile)}/open`,{method:'POST',signal:AbortSignal.timeout(6000),...(intent?{headers:{'Content-Type':'application/json'},body:JSON.stringify(intent)}:{})});
     const body=await response.json().catch(()=>null);
-    if(!response.ok){tab.close();flash(profile,refusal(body,'Unable to open DSH. Check the status and try again.'));return;}
+    if(!response.ok){tab.close();showError(intent?.kind==='workspace'&&body?.code==='NOT_READY'?
+      `Open ${profileDisplay(profile)} from Processes and choose the folder there.`:
+      refusal(body,'Unable to open DSH. Check the status and try again.'));return;}
     if(!/^\/api\/v1\/launch\/[\w-]+$/.test(body?.url))throw Error('Invalid launch ticket');
     tab.location.replace(new URL(body.url,location.origin).href);
-  }catch{tab.close();flash(profile,'Unable to open DSH. Check the status and try again.');}
+  }catch{tab.close();showError('Unable to open DSH. Check the status and try again.');}
 }
 
 async function openDirectInstance(profile){
@@ -1833,7 +1838,7 @@ function setupSummary(choice,web){
   if(!choice)return web?'No setup option is available right now. Your Web profile is unchanged.':
     (bootstrap.data?.choices?.some(option=>option.id==='clean-bbff'&&!option.canPreview)?
       `No Web profile is configured. ${bootstrap.data.choices.find(option=>option.id==='clean-bbff').unavailableReason??'Clean DSH + BBFF is not available yet.'}`:
-      'No Web profile is configured. The Hub does not have a setup option for this installation yet.');
+      'No Web profile is configured and none of the setup choices are available on this installation.');
   if(choice.id==='keep-web')return `Your ${name} profile stays as it is and becomes your template. The Hub adds a separate clean escape hatch.`;
   if(choice.id==='copy-reset-web')return `The Hub copies ${name} to ${choice.template}, verifies a backup, then resets ${name} to clean DSH. You can undo from this card.`;
   return `${web?`Your ${name} profile stays as it is. `:''}The Hub adds ${cleanBBFF(choice.bbffVersion??bootstrap.data?.cleanSources?.bbffVersion)} as the template and a separate clean escape hatch.`;
@@ -1863,7 +1868,7 @@ function paintProfileSetup(){
       const heading=document.createElement('strong');heading.textContent=option.id==='clean-bbff'?`Start with ${cleanBBFF(option.bbffVersion??data.cleanSources?.bbffVersion)}`:BOOT_CHOICES[option.id][0];
       const body=document.createElement('span');body.textContent=BOOT_CHOICES[option.id][1];
       text.append(heading,body);
-      if(!option.canPreview){const why=document.createElement('span');why.className='bootstrap-unavailable';why.textContent=option.id==='copy-reset-web'?'Not available yet':option.unavailableReason??'Not available yet';text.append(why);}
+      if(option.canPreview===false){const why=document.createElement('span');why.className='bootstrap-unavailable';why.dataset.setupUnavailable=option.id;why.textContent=busy?'Wait for the current setup request.':option.unavailableReason??'This setup choice is unavailable on this installation.';text.append(why);}
       label.append(radio,text);return label;
     }));
     if(focused)rows.querySelector(':checked')?.focus();

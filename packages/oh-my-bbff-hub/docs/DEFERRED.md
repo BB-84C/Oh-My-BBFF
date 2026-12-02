@@ -1,13 +1,13 @@
-# Deferred Hub features
+# Current Hub limitations
 
-## Scope competing-writer checks to the resolved DSH home
+## DSH in separate homes may still block start
 
-The same Windows account can run DSH in an isolated `DSH_HOME`. Today those processes can be reported as competing writers for a different Hub home. On a fresh census, bind a candidate to its exact PID and creation time and resolve the home and profile storage root it can write. Observe bounded cwd, argv, or a known home marker in-process, with no extra subprocesses. Ignore a process only when that evidence proves its roots cannot overlap ours. Ambiguous, unreadable, or aliased roots stay fail-closed. Rehearse same-home and isolated-home instances side by side before relaxing the guard.
+DSH running under the same Windows account in a different `DSH_HOME` can still be reported as a possible competing writer. The Hub blocks when it cannot prove the two storage roots are separate. It does not stop the other process. Verify the homes and process identities before taking any action.
 
 ## Native profile names
 
-Hub display labels do not rename profiles on disk. Native rename needs offline directory and receipt migration; DSH CLI, native UI and Widgets archive labels continue to show the stable native ID.
+Changing a display name in Hub does not rename the profile on disk. The DSH CLI, native UI and Widgets archive labels continue to use the stable native ID.
 
 ## Outside product scope
 
-A single-entry relay is not a Hub product feature. Any owner-machine setup would be separate local configuration and is not planned now.
+A single-entry relay is not a Hub feature. Declare the addresses you have set up in your own network under Connections.

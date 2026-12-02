@@ -69,6 +69,12 @@ On the local Hub page, **Keep Web** leaves your existing Web profile unchanged, 
 
 **Clean DSH + BBFF** creates a separate work template from the pinned compatible BBFF release. It does not reset an existing Web profile.
 
+## Open workspaces and manage profiles
+
+On the local Hub page, choose **Workspaces → Open** on a workspace’s row. Expand the default profile’s workspace group if needed. Direct workspace Open requires a verified switch to multi-profile and Widgets 1.0.15 or newer in the target work instance. If that instance was already running before it received Hub navigation, restart the **target instance** to load it. **Processes → Open** opens the profile without selecting a workspace. The Hub page does not list individual sessions.
+
+In **Profiles**, open a work profile to review removal into recovery storage or change its Hub display name. The display name does not change its native profile ID. In **Dreaming → Manage**, a running compatible worker lets the local owner review model and schedule settings, candidates, and rotation. See [current limitations](docs/DEFERRED.md) for how these controls differ from native DSH behavior.
+
 ## Optional settings
 
 Use `$DSH_HOME/hub.config.json` before setup. This file is optional. It is not generated or modified by setup. Relative overlay paths are relative to the DSH home.
