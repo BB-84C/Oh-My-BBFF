@@ -61,7 +61,7 @@ async function fixture(t,{registry}={}){
     if(reload){await wait('durable setup followed by reload',()=>reloaded);await restart();}
     return wait('final operation receipt',async()=>{const s=await get();const op=s.lastOperation;return op?.id===receipt.value.operationId&&op.state!=='pending'?op:null;});
   }
-  return {home,paths,env,run,cli,hubPort,escapePort,get,req,start,result,wait,actors,reopen:async()=>{await hub.close();await start();}};
+  return {home,paths,env,run,cli,hubPort,escapePort,get,req,start,result,wait,actors,adapter,reopen:async()=>{await hub.close();await start();}};
 }
 
 async function stageWeb(f,pins=[]){
@@ -275,15 +275,20 @@ return {...result,source:text};}});`;
     const call=async(path,payload,status=200)=>{const r=await request('/api/v1/'+path,payload);assert.equal(r.status,status,JSON.stringify(r));return r.v;};
     const preview=await call('profile-setup/preview',{action:'configure',choice:'keep-web',expectedRevision:plan.revision});
     const serviceReceipt=join(f.paths.run,'windows-service.json'), before=(await read(serviceReceipt)).id;
+    const old=f.adapter.handles.open(before.pid,{creationKey:before.creationKey});
+    assert.ok(old?.active());t.after(()=>old.close());
     const accepted=await call('profile-setup/apply',{planId:preview.planId,confirm:true},202);
     const done=await f.wait('reloaded Path A',async()=>{
       const r=await request('/api/v1/profile-setup').catch(()=>null);
+      assert.notEqual(r?.status,401,'startup must not revoke the original grant');
       if(r?.v?.lastOperation?.id!==accepted.operationId)return null;
       if(r.v.lastOperation.state==='failed')return r.v;
       // The retiring Hub may still complete a read assembled at two revisions.
       // Do not claim reload until a new Scheduler birth serves the ready state.
       const identity=(await read(serviceReceipt).catch(()=>null))?.id;
-      return identity?.creationKey&&identity.creationKey!==before.creationKey&&r.v.state==='ready'&&r.v.lastOperation.state==='succeeded'?r.v:null;
+      if(!identity?.creationKey||identity.creationKey===before.creationKey||r.v.state!=='ready'||r.v.lastOperation.state!=='succeeded')return null;
+      assert.equal(old.active(),false);assert.equal(identity.parentPid,before.parentPid,'bootstrap must not wait for a new Scheduled Task action');
+      return r.v;
     },85000);
     assert.equal(done.lastOperation.state,'succeeded',JSON.stringify(done.lastOperation));
     assert.equal(done.templateProfile,'web');

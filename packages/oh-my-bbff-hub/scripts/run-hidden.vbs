@@ -15,11 +15,14 @@ env("BBFF_HUB_SWITCH_SUCCESSOR") = ""
 successors = 0
 Do
   result = shell.Run(cmd, 0, True)
-  ' 75 is emitted only after an approved managed switch has drained.
-  ' Run waits for the child to exit before launching its successor. Cap the
-  ' relay (switch and Undo); all other exits go back to Scheduler as before.
-  If result <> 75 Or WScript.Arguments.Count <> 7 Or successors >= 2 Then Exit Do
+  ' Reserved clean exit: 75 for a switch, 76 for a committed profile setup.
+  ' Run waits for the child to exit. The same bounded action owns the relay.
+  If (result <> 75 And result <> 76) Or WScript.Arguments.Count <> 7 Or successors >= 2 Then Exit Do
   successors = successors + 1
-  env("BBFF_HUB_SWITCH_SUCCESSOR") = WScript.Arguments(4)
+  If result = 76 Then
+    env("BBFF_HUB_SWITCH_SUCCESSOR") = "bootstrap:" & WScript.Arguments(4)
+  Else
+    env("BBFF_HUB_SWITCH_SUCCESSOR") = WScript.Arguments(4)
+  End If
 Loop
 WScript.Quit result

@@ -13,11 +13,14 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,onError=()=>{}}){
+export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
   return createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
+    // TCP bind owns the singleton before any writes. It does not mean the
+    // browser grant ledger or API handlers are ready to answer.
+    if(!ready())return send(res,503,{code:'HUB_STARTING'},{'Retry-After':'1'});
     // The exact machine-to-machine route owns its independent auth. It never
     // reaches browser cookie, pairing, ticket or Origin handling below.
     if(req.url==='/mcp'&&mcp){

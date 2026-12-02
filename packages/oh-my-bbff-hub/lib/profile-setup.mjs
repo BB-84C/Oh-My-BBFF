@@ -11,6 +11,15 @@ const err=(code,message=code,status=409)=>Object.assign(Error(message),{code,sta
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const shape=(v,...keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const opaque=v=>typeof v==='string'&&v.length>0&&v.length<=128;
+export const approvedBootstrapRecycleExit=76;
+export async function committedBootstrapReload(paths,expected){
+  const file=join(paths.run,'profile-setup.json'), st=await lstat(file);
+  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2*1024*1024)return false;
+  const record=JSON.parse(await readFile(file,'utf8')), op=record?.lastOperation;
+  if(record?.schema!==1||op?.state!=='succeeded'||!/^[a-f0-9-]{36}$/.test(op.id??'')||expected&&(op.id!==expected.operationId||op.kind!==expected.action))return false;
+  return op.kind==='configure'?record.state==='ready'&&isInstanceProfile(record.templateProfile)&&isInstanceProfile(record.escapeProfile)&&record.templateProfile!==record.escapeProfile&&!!record.undo:
+    op.kind==='undo'&&record.state==='first-run'&&record.templateProfile===null&&record.escapeProfile===null&&record.undo===null;
+}
 const diagnostics=e=>({code:e?.status?e.code:'PROFILE_UNAVAILABLE',message:e?.status?e.message:'The profile operation could not be verified.',...(Array.isArray(e?.rowIds)?{rowIds:e.rowIds}:{})});
 const revisionState=s=>[s.schemaVersion,s.profile,s.topology,s.escapeProfile,s.defaultWorkProfile,Object.entries(s.instances).map(([k,x])=>[k,x.publicPort,x.autoStart,x.desired,x.launch?.generation??null])];
 
@@ -108,7 +117,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
         const {reload:restart,...next}=await fn(record,value), completed={...value,state:'succeeded'};
         sources.clear();
         await save({...next,lastOperation:completed});newest=completed;
-        if(restart)setImmediate(reload);
+        if(restart)setImmediate(()=>reload({operationId:value.id,action:kind}));
       }catch(error){
         value.state='failed';value.error=diagnostics(error);newest={...value};
         if(kind==='create'&&error.partial)await failedCreate(profile);

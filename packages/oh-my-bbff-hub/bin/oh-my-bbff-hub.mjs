@@ -3,7 +3,8 @@ import {parseArgs} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {serveHub,readSettings} from '../lib/hub.mjs';
 import {redactLog} from '../lib/launch.mjs';
-import {resolveDshHome} from '../lib/hub-paths.js';
+import {resolveDshHome,hubPaths} from '../lib/hub-paths.js';
+import {approvedBootstrapRecycleExit,committedBootstrapReload} from '../lib/profile-setup.mjs';
 import {controlService,recordServiceError} from '../lib/service.mjs';
 import {readFile} from 'node:fs/promises';
 
@@ -51,19 +52,24 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   const successor=process.env[successorEnvironment];
   delete process.env[successorEnvironment]; // do not pass the wrapper hint to DSH or probes
   const pendingApproval=async expected=>pendingRecycleApproval(await cutoverJournal(home).read(),expected);
+  const bootstrapApproval=expected=>committedBootstrapReload(hubPaths(home),expected);
   if(successor){
+    const proof=successor===serviceId?pendingApproval:successor===`bootstrap:${serviceId}`?bootstrapApproval:null;
     // No last-exit hint can revive an unregistered, disabled or already
     // consumed operation. This reads the exact Scheduler task; it never enables it.
-    if(!registration||successor!==serviceId||!await pendingApproval())return;
+    if(!registration||!proof||!await proof())return;
     const task=await nativeService(registration)('status');
-    if(!task.installed||task.enabled!==true||task.serviceId!==serviceId||task.runtime?.running!==false||task.runtime.listenerMissing||!await pendingApproval())return;
+    if(!task.installed||task.enabled!==true||task.serviceId!==serviceId||task.runtime?.running!==false||task.runtime.listenerMissing||!await proof())return;
   }
   const approvedRecycle=registration?async expected=>{
     if(!process.exitCode&&await pendingApproval(expected))process.exitCode=approvedRecycleExit;
   }:undefined;
+  const approvedBootstrapRecycle=registration?async expected=>{
+    if(!process.exitCode&&await bootstrapApproval(expected))process.exitCode=approvedBootstrapRecycleExit;
+  }:undefined;
   const startup=registration?await (await import('../lib/cutover-native.mjs')).runCutoverWorker({home,port:cfg.hubPort,registration,serviceId:values['service-id']}):null;
   const overlays=startup?.phase==='applied'?startup.exact.input.overlayFiles:cfg?.overlayFiles;
-  const hub=await serveHub({home,registration,approvedRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
+  const hub=await serveHub({home,registration,approvedRecycle,approvedBootstrapRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
   process.once('SIGINT',()=>void hub.close());process.once('SIGTERM',()=>void hub.close());
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }

@@ -1001,8 +1001,8 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         return authenticateAdminGrant(JSON.parse(await readFile(file,'utf8')),token);
       }catch{return null;}
     }});
-  let browserServer=null,browser={host:'127.0.0.1',port,separate:false};
-  const api=makeHttpServer({mcp,port:()=>port,browserPort:()=>browser.port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
+  let browserServer=null,browser={host:'127.0.0.1',port,separate:false}, httpReady=false;
+  const api=makeHttpServer({mcp,ready:()=>httpReady,port:()=>port,browserPort:()=>browser.port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
     devices:()=>devices,remote:()=>fleet?.remote()??({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),connections:store?{...effectiveConnections(connectionConfig,store.snapshot()),revision:String(store.snapshot().revision),ports:{hub:port,instances:[{profile,port:gatePort??null}]}}:null}),
     multi:()=>fleet,cutover:()=>cutover,profileSetup:()=>profileSetup,
     published:host=>fleet?fleet.published(host):(()=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};})(),
@@ -1219,11 +1219,15 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       const lifecycle=bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort:excluded=>selectPublicPort('auto',[door?.controlPort,...excluded]),stopping:()=>!!fleet?.hasPending()||!!supervisor?.isActionPending?.(),serviceIdentity:()=>registeredIdentity});
       profileSetup=makeProfileSetup({paths,run,snapshot:store.snapshot,bbffVersion:manifest.bootstrapBbffVersion??null,exclusive:fleet?.exclusive,canCopyReset:s=>!!cutover&&!isV2(s)&&s.profile==='web',
         preflightEscape:async(...args)=>!serviceId&&!options.bootstrapReload?'Profile setup requires a registered Hub service.':await lifecycle.preflightEscape(...args),
-        configure:lifecycle.configure,undo:lifecycle.undo,provisionRecovery:profile=>provisionAdminEscape({paths,profile,kind:'bootstrap-recovery',run}),failedCreate:lifecycle.failedCreate,reload:options.bootstrapReload??(()=>void close().catch(onError)),
+        configure:lifecycle.configure,undo:lifecycle.undo,provisionRecovery:profile=>provisionAdminEscape({paths,profile,kind:'bootstrap-recovery',run}),failedCreate:lifecycle.failedCreate,reload:options.bootstrapReload??(approved=>void (async()=>{
+           await timeCutover('bootstrap.recycle.close',()=>close({switching:true}));
+           await options.approvedBootstrapRecycle?.(approved);
+         })().catch(onError)),
         created:async(name,source)=>{await lifecycle.created(name,source);await fleet?.attach(name);}});
     }
     if(adoptionStamp)try{await unlink(handoff);}catch(e){if(e.code!=='ENOENT')await discardHandoff('unconsumable');}
     if(!maintenance){if(fleet)fleet.start();else startLegacy();}
+    httpReady=true;
     return {port,paths,supervisor,close,...legacyRoutes,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}
 }

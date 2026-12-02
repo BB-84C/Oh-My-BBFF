@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {approvedRecycleExit,pendingRecycleApproval,successorEnvironment} from '../lib/cutover.mjs';
+import {approvedBootstrapRecycleExit} from '../lib/profile-setup.mjs';
 
 const op='1'.repeat(8)+'-1111-4111-8111-'+'1'.repeat(12), planId='3'.repeat(64);
 test('only a fresh durable confirmed operation can signal a managed recycle',()=>{
@@ -31,6 +32,7 @@ setTimeout(()=>{fs.closeSync(lock);fs.unlinkSync(hold);process.exit(JSON.parse(p
   const wrapper=fileURLToPath(new URL('../scripts/run-hidden.vbs',import.meta.url)), exec=promisify(execFile), serviceId='f'.repeat(32);
   for(const [name,sequence,managed,observed,exit] of [
     ['ordinary-stop',[0],true,1,0],['crash',[1],true,1,1],['apply-then-stop',[approvedRecycleExit,0],true,2,0],
+    ['bootstrap-then-stop',[approvedBootstrapRecycleExit,0],true,2,0],
     ['apply-undo-cap',[approvedRecycleExit,approvedRecycleExit,approvedRecycleExit],true,3,approvedRecycleExit],['unmanaged',[approvedRecycleExit],false,1,approvedRecycleExit]
   ]){
     const home=join(root,name);await mkdir(home);
@@ -40,6 +42,6 @@ setTimeout(()=>{fs.closeSync(lock);fs.unlinkSync(hold);process.exit(JSON.parse(p
     const rows=(await readFile(join(home,'trace.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
     assert.equal(rows.length,observed,name);assert.equal(rows[0].hint,null,name);
     assert.equal(new Set(rows.map(r=>r.parent)).size,1,name);assert.equal(new Set(rows.map(r=>r.pid)).size,observed,name);
-    for(const child of rows.slice(1))assert.equal(child.hint,serviceId,name);
+    for(const [i,child] of rows.slice(1).entries())assert.equal(child.hint,sequence[i]===approvedBootstrapRecycleExit?'bootstrap:'+serviceId:serviceId,name);
   }
 });
