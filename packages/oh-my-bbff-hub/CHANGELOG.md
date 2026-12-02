@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.9
+
+- Keep Web copies use their own storage even when launched directly with `dsh <copy>`. Hub can repair an older copy’s missing storage patch once, after verifying that the copy and any unknown writers are stopped.
+- Explain custom-root refusals and when Web will hide a new folder’s sessions. A switch that cannot preserve existing Keep Web copies is refused before any changes.
+
 ## 0.8.8
 
 - After **Keep Web**, add a folder to a copied profile and start it directly. The copy uses its own verified storage root and session routing. The kept Web profile retains its original storage, entry, and Dreaming Resident if configured.
