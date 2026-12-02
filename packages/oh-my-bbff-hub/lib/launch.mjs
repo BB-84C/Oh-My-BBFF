@@ -85,7 +85,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   const occupied=async reason=>{
     let list;try{list=await adapter.inventory(reason);}catch(e){throw Object.assign(Error('Windows could not verify the current DSH writers.'),{code:'START_CENSUS_UNAVAILABLE',cause:e});}
     const competing=await unverified(list);
-    if(list.uninspectablePids?.length||competing.length)throw Object.assign(Error(competingWritersMessage(competing,list.uninspectablePids)),{code:'CONFLICT'});
+    if(list.uninspectablePids?.length||competing.length)throw Object.assign(Error(competingWritersMessage(competing,list.uninspectablePids)),{code:'CONFLICT',startDetail:competingWritersMessage(competing.slice(0,1),list.uninspectablePids?.slice(0,1)??[])});
     return list;
   };
   async function receipt(row){

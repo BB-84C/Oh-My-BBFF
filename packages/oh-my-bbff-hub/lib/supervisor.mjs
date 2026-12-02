@@ -28,11 +28,12 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
   let blocked=null;
-  async function issue(raw,phase,{recheck=false}={}){
+  async function issue(raw,phase,{recheck=false,detail}={}){
     const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row(), generation=r.launch?.generation??null;
     const attempts=blocked?.generation===generation?blocked.attempts+1:1;
     const wait=recheck&&transient.has(code)?waits[attempts-1]:undefined, at=now();
-    const record={code,phase,atUtc:iso(at),generation,message:`${wait!==undefined?'Start deferred':'Start not verified'}: ${startCauses[code]}`,...(wait!==undefined?{retryAtUtc:iso(at+wait)}:{})};
+    const explanation=code==='CONFLICT'&&typeof detail==='string'&&detail.length<270?detail.replace('. Stop the competing process','; stop the competing process'):startCauses[code];
+    const record={code,phase,atUtc:iso(at),generation,message:`${wait!==undefined?'Start deferred':'Start not verified'}: ${explanation}`,...(wait!==undefined?{retryAtUtc:iso(at+wait)}:{})};
     if(recheck)blocked={generation,attempts,next:wait===undefined?Infinity:at+wait};
     await update(x=>{x.startIssue=record;});lastError=record.message;return record;
   }
@@ -45,7 +46,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const startGeneration=()=>exclusive(async()=>{
     const gen=randomUUID();
     try {await ops.preflight(row());} catch(e) {
-      await issue(e.code,'preflight',{recheck:true});status=e.code==='UNSUPPORTED'?'FAILED':'BLOCKED';return false;
+      await issue(e.code,'preflight',{recheck:true,detail:e.startDetail});status=e.code==='UNSUPPORTED'?'FAILED':'BLOCKED';return false;
     }
     try{
       const spec=await ops.prepare(gen,row());
