@@ -47,6 +47,13 @@ export async function adminGrant(paths){
   if(grant&&!(grant.version===1&&/^[a-f0-9-]{36}$/i.test(grant.id??'')&&/^[a-f0-9]{64}$/.test(grant.tokenSha256??'')&&Object.keys(grant).length===3))throw fault();
   return grant;
 }
+/** A completed grant can be checked without taking a write lock or reissuing it. */
+export async function hasVerifiedAdminGrant(paths,credentials){
+  const saved=await adminGrant(paths);
+  if(!saved)return false;
+  const existing=(await credentials.resolve(ADMIN_CREDENTIAL))?.value;
+  return !!authenticateAdminGrant(saved,existing);
+}
 async function privateAuth(paths){
   await mkdir(paths.auth,{recursive:true,mode:0o700});const st=await lstat(paths.auth);
   if(!st.isDirectory()||st.isSymbolicLink()||await realpath(paths.auth)!==paths.auth)throw fault();

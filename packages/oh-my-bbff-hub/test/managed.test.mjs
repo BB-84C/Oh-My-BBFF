@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {resolve} from 'node:path';
-import {validateHubConfig,refuseForeignDsh,attestUpgradeEndpoint} from '../lib/managed.mjs';
+import {join,resolve} from 'node:path';
+import {mkdir,mkdtemp,realpath,readFile,writeFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {managedCommand,managementPath,validateHubConfig,refuseForeignDsh,attestUpgradeEndpoint} from '../lib/managed.mjs';
 import {buildArgv} from '../lib/launch.mjs';
+import manifest from '../package.json' with {type:'json'};
+import {hubPaths} from '../lib/hub-paths.js';
+import {openState,newInstance} from '../lib/state.mjs';
+import {openAuth} from '../lib/auth.mjs';
+import {adminGrantPath,ensureAdminGrant} from '../lib/admin-provision.mjs';
 
 test('setup uses a Web profile by default and layers user overlays in order',()=>{
  const home=resolve('.'), defaults=validateHubConfig({},home);
@@ -38,4 +46,30 @@ test('setup independently refuses any competing process but never echoes its com
  for(const x of [{...carrier,creationKey:'2'},{pid:40}]){
    await assert.rejects(refuseForeignDsh({inventory:async()=>({ownerId:'A',processes:[carrier,x]})},[carrier]),e=>e.code==='DSH_ALREADY_RUNNING'&&e.message.includes('Stop DSH first')&&!e.message.includes('secret'));
  }
+});
+
+
+test('setup makes a verified admin installation a read-only no-op even when another DSH is running',async()=>{
+  const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin/',import.meta.url));
+  for(const healthy of [true,false]){
+    await mkdir(scratch,{recursive:true});const home=await realpath(await mkdtemp(join(scratch,'idempotent-'))), paths=hubPaths(home), exe=resolve(home,'node.exe'), entry=resolve(home,'bin.js');
+    const config=validateHubConfig({hubPort:42979},home), taskName='Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
+    const carrier={pid:1,creationKey:'1',executable:exe,commandLine:`"${exe}" "${entry}" bbff-hub setup`};
+    await mkdir(join(home,'profiles','bbff-hub'),{recursive:true});await writeFile(managementPath(home),JSON.stringify({home,exe,entry,taskName,config,carrier}));
+    const state=await openState(paths,config.hubPort,{factoryFresh:true});await state.mutate(s=>{s.instances.web=newInstance({publicPort:3080});});
+    await openAuth(paths,`127.0.0.1:${config.hubPort}`);
+    let token=null, writes=0, scans=0, reads=0;
+    const credentials={async resolve(){return token?{value:token}:null;},async set(_,v){token=v;writes++;}};
+    await ensureAdminGrant(paths,credentials);const original=await readFile(adminGrantPath(paths));
+    if(!healthy)token=null; // exact bundle alone is not enough; repair needs the guard
+    const result=await managedCommand('setup',{}, {
+      home,adminCredentials:credentials,adapter:{supported:true,handles:{},inspect:async()=>carrier,async inventory(){scans++;return {ownerId:'local',processes:[{pid:82,ownerId:'local'}]};}},
+      service:()=>async action=>{assert.equal(action,'status');return {runtime:{running:true}};},
+      request:async url=>{assert.match(url,/\/api\/v1\/instances$/);return Response.json({version:manifest.version,instances:[{profile:'web'}]});},
+      profileRunner:async argv=>{reads++;assert.deepEqual(argv,['profiles','stock','web']);return JSON.stringify({adminInstalled:true});},
+    });
+    assert.equal(result.alreadyInstalled,true);assert.equal(reads,1);assert.equal(writes,1);assert.deepEqual(await readFile(adminGrantPath(paths)),original);
+    if(healthy){assert.equal(result.warning,undefined);assert.equal(scans,0);}
+    else{assert.match(result.warning,/DSH_ALREADY_RUNNING/);assert.equal(scans,1);}
+  }
 });

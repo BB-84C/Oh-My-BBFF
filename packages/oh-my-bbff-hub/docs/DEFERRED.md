@@ -11,6 +11,10 @@ These are **not yet implemented** in the first multi-profile acceptance. The Hub
 | Undo after stock escape has populated the legacy workspace root | A real isolated Apply, access check and Resident review passed; Undo Prepare then refused to overwrite workspace records in the stock escape root. The records' provenance was not established. | Distinguish reconstructed session metadata from independent stock writes, then verify a non-overwriting merge that preserves both. Do not weaken the existing guard. Rehearse committed Undo, re-plan, injected failure, and real repair-agent handoff afterward. |
 
 
+## Scope competing-writer checks to the resolved DSH home
+
+The same Windows account can run DSH in an isolated `DSH_HOME`. Today those processes can be reported as competing writers for a different Hub home. On a fresh census, bind a candidate to its exact PID and creation time and resolve the home and profile storage root it can write. Observe bounded cwd, argv, or a known home marker in-process, with no extra subprocesses. Ignore a process only when that evidence proves its roots cannot overlap ours. Ambiguous, unreadable, or aliased roots stay fail-closed. Rehearse same-home and isolated-home instances side by side before relaxing the guard.
+
 ## Addressed in 0.3.1: preserve native storage sidecars
 
 Production Prepare rejected a native `.<uuid>.tmp` orphan. The read-only inventory also found the legacy whole-unit `session_projcache.json`, and the operator set those files aside without deletion. Prepare now skips recognized native temp orphans and the legacy projection bootstrap source rather than reading or copying them. The original root retains their bytes when it is renamed into frozen custody. Unknown authoritative inputs and unsafe aliases still block the switch.

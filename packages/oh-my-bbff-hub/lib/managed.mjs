@@ -29,7 +29,7 @@ import {pairPath} from './remote/gate.mjs';
 import {cutoverJournal} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
-import {adminSetupWarning,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
+import {adminSetupWarning,ensureAdminGrant,hasVerifiedAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -323,9 +323,12 @@ export async function managedCommand(command,options={},deps={}){
         const prior=await readPrior(), paths=hubPaths(home), key=initial?PROFILE:prior?.escapeProfile??null;
         if(!key){step('grant');await ensureAdminGrant(paths,deps.adminCredentials);return;}
         const row=prior?.instances[key];
-        if(row&&(row.launch||row.process||row.operation||row.desired!=='stopped'))return adminSetupWarning('running');
         const run=deps.profileRunner??nativeProfileRunner({home,entry:native.entry,dshNode:native.exe}), kind=prior?.profiles?.[key]?.bootstrapRecovery?'bootstrap-recovery':'stock';
         step('stock');const current=JSON.parse(await run(['profiles',kind,key]));
+        // The native stock probe checks the installed bundle's pinned bytes.
+        // If its grant also verifies, there is no provisioning write to fence.
+        step('grant');if(current.adminInstalled===true&&await hasVerifiedAdminGrant(paths,deps.adminCredentials))return;
+        if(row&&(row.launch||row.process||row.operation||row.desired!=='stopped'))return adminSetupWarning('running');
         step('optOut');if(await refreshAdminOptOut(paths,key,current.adminInstalled,deps.adminCredentials))return;
         step('writers');if(!initial)await refuseForeignDsh(adapter,[await ownActor(adapter),...(await confirmedProcesses(prior,home,adapter)),(await readServiceReceipt(home))?.id].filter(Boolean));
         step('grant');await ensureAdminGrant(paths,deps.adminCredentials);
