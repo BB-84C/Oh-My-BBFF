@@ -396,7 +396,11 @@ const inlineProjections=[
 // The newer Widgets retired catalog.json, but older versions recorded user
 // forget tombstones there. Keep it sealed. The policy watermark and cache
 // bytes are left parked in the template, not promoted to the restored Web.
-const inlineRuntimeFile=path=>path==='cordis.yml'||inlineProjections.some(pattern=>pattern.test(path));
+const inlineRuntimeFile=path=>inlineProjections.some(pattern=>pattern.test(path));
+// DSH's CLI writes this exact empty include root on composition and Web
+// startup. Absence before first stock launch is equivalent to those bytes,
+// not to an arbitrary file at this path. Unknown bytes remain protected.
+const nativeEmptyRoot='c300dcf2ebc5f02062d6591268d29d3db6fe45e0cb138f5467276fe2ba06076e';
 const inlineBudget=4*2**20; // per profile; two projections share the 16 MiB journal with custody data
 async function inlineSurface(c,dir){
   let budget=0;const facts=Object.create(null), profile=basename(dir);
@@ -425,7 +429,10 @@ async function inlineSurface(c,dir){
           let body=text;
           for(const node of (document?.contents.items??[]).filter(n=>prefs.has(n.get('id'))).reverse())body=body.slice(0,node.range[0])+body.slice(node.range[2]);
           record(rel,hash(Buffer.from(body)));
-        }else record(rel,hash(bytes));
+        }else{
+          const sha=hash(bytes);
+          if(rel!=='cordis.yml'||sha!==nativeEmptyRoot)record(rel,sha);
+        }
       }else throw unsafe(rel,'the entry is not a regular file or directory');
     }
   }

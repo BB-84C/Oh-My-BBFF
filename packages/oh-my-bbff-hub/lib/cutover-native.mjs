@@ -523,7 +523,21 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
       const unknown=inventory.processes.find(p=>!sameIdentity(p,owned.get(p.pid))&&!descendant(p));
       must(!unknown,`Possible competing DSH writer: PID ${unknown?.pid??'unknown'}.`);
     });
-    return finish();
+    const report=finish();
+    // Post-commit drift can close Undo without making the active topology
+    // unhealthy. The strict same check remains a gate for offline recovery.
+    if(report.ok&&forward&&!exact&&state.topology?.kept!==true&&!usesPrivateWorker(input.policy)){
+      const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile};
+      try{
+        await verifyInlineProfileState(relocation,b.custodyId,await inlineBundleFacts(input));
+        report.undoAvailability={available:true};
+      }catch(e){
+        const changed=e.code==='UNDO_PROFILE_CHANGED';
+        const cause=changed?(/template\/|bundle composition/.test(e.message)?'template changed':'stock Web changed'):'profile custody could not be verified';
+        report.undoAvailability={available:false,message:`Undo unavailable: ${cause}.`,detail:failLine(e)};
+      }
+    }
+    return report;
   }
   return {planDraft,planExact,boot,checkTarget,terminalUndo};
 }

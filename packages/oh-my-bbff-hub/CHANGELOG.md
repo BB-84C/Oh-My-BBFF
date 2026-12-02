@@ -3,6 +3,7 @@
 ## 0.8.7
 
 - Keep **Undo** available after normal profile use. Routine Widgets and Memory projections no longer count as profile edits. User files and legacy catalog choices remain protected, and decision inbox answers still return with the restored Web profile.
+- Report when a changed profile closes Undo without marking the running setup unhealthy.
 
 ## 0.8.6
 

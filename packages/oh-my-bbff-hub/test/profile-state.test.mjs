@@ -118,7 +118,7 @@ test('inline Undo tolerates thousands of exact runtime projections but seals unk
   await mkdir(join(web,'oh-my-bbff-team','decision-inbox'),{recursive:true});
   const receipt=join(home,'hub','partition','profile-state.json'), before=await readFile(receipt);
   await verifyInlineProfileState(config,plan.id,[]);
-  for(const [name,file] of [['widgets preference',join(widgets,'settings.json')],['unknown projection sibling',join(views,'custom.json')],['obsolete alias',join(widgets,'catalog')]]){
+  for(const [name,file] of [['widgets preference',join(widgets,'settings.json')],['unknown projection sibling',join(views,'custom.json')],['obsolete alias',join(widgets,'catalog')],['operator-edited Cordis root',join(web,'cordis.yml')]]){
     await writeFile(file,name);
     await assert.rejects(verifyInlineProfileState(config,plan.id,[]),e=>e.code==='UNDO_PROFILE_CHANGED'&&e.message.includes(basename(file)));
     await unlink(file);
