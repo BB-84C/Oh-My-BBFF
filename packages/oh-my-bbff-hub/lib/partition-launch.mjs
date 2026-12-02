@@ -8,7 +8,7 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {sameIdentity} from './windows.mjs';
 import {parseDocument} from 'yaml';
-import {WORKER_PROFILE,SCHEDULE_FILE,readStorages} from './storage-domains.mjs';
+import {WORKER_PROFILE,SCHEDULE_FILE,readStorages,usesPrivateWorker,partitionOwners} from './storage-domains.mjs';
 import {WIDGETS_ROW,assertForeignRouting} from './foreign-routing.mjs';
 import {checkedApproval,digest,fingerprint,loadPartitionRecord,matchesStorageApproval,partitionArchivePending,partitionPaths,requireOffline,snapshotStorages,vetPartitionPath} from './migrate-storages.mjs';
 
@@ -58,9 +58,9 @@ async function proveProfileState(paths,approved){
 }
 async function inspectPinned({paths,approved,digest:activationDigest},{armSchedules=false,verifyArtifact=true,registered=null,escrowHeld=()=>false}={}){
   if(armSchedules)await proveProfileState(paths,approved);
-  const {home}=paths,{memory,ownership}=approved;
-  if(!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Invalid Resident commissioning intent');
-  if(verifyArtifact){
+  const {home}=paths,{memory,ownership}=approved, privateWorker=usesPrivateWorker(ownership.policy);
+  if(privateWorker&&!['active','paused'].includes(approved.residentPreviousStatus))throw Error('Invalid Resident commissioning intent');
+  if(verifyArtifact&&privateWorker){
     if(!memory||!isAbsolute(memory.tarball)||!hex.test(memory.sha256))throw Error('Complete partition activation proof and pinned Memory tarball required');
     const archive=await lstat(memory.tarball);
     if(!archive.isFile()||archive.isSymbolicLink()||archive.nlink!==1||archive.size>128*1024*1024||!same(await realpath(memory.tarball),memory.tarball)||await artifactDigest(memory.tarball)!==memory.sha256)throw Error('Pinned Memory archive mismatch');
@@ -71,13 +71,13 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
   const profiles=[];
   const activeWork=registered?ownership.workProfiles.filter(name=>Object.hasOwn(registered.instances,name)&&!escrowHeld(name)):ownership.workProfiles;
   if(!activeWork.includes(ownership.defaultProfile))throw Error('Registered work profiles lost the approved default root');
-  for(const name of [...activeWork,WORKER]){
+  for(const name of partitionOwners({...ownership,workProfiles:activeWork})){
     if(name!==WORKER&&(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)||['web','bbff-hub'].includes(name)))throw Error('Unsafe partition profile name');
     const worker=name===WORKER,role=worker?'dreaming':'interactive',profileDir=join(home,'profiles',name),storageRoot=join(profileDir,'storages');
     await vetPartitionPath(home,storageRoot,{required:true});
     if(!same(storageRoot,approved.destinations?.[name]))throw Error('Manifest storage root differs from the canonical profile root');
-    const binding={name,role,profileDir,storageRoot,armSchedules,...(worker?{commissioningId:approved.id,commissioningResume:approved.residentPreviousStatus==='active'}:{})};
-    if(!verifyArtifact){profiles.push(binding);continue;}
+    const binding={name,role,profileDir,storageRoot,armSchedules,...(!privateWorker?{inline:true}:{}),...(worker?{commissioningId:approved.id,commissioningResume:approved.residentPreviousStatus==='active'}:{})};
+    if(!verifyArtifact||!privateWorker){profiles.push(binding);continue;}
     const packagePath=await vetPartitionPath(home,join(profileDir,'package.json'),{file:true,required:true});
     const pkg=JSON.parse(await regular(packagePath)), dependency=pkg.dependencies?.['oh-my-bbff-memory'];
     if(typeof dependency!=='string'||!dependency.startsWith('file:')||!same(resolve(profileDir,dependency.slice(5)),memory.tarball))throw Error('Pinned Memory dependency is not installed in this profile');
@@ -88,12 +88,12 @@ async function inspectPinned({paths,approved,digest:activationDigest},{armSchedu
     if(digest(rolePatch)!==memory.patchSha256?.[role])throw Error('Pinned Memory role overlay mismatch');
     profiles.push({...binding,rolePatch:rolePatch.toString('utf8')});
   }
-  if(profiles.length!==(registered?activeWork.length+1:Object.keys(approved.destinations??{}).length)||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
-  return {profiles,escape:{name:'web',role:'escape',storageRoot:paths.legacy},scheduleOwner:WORKER,armSchedules,
+  if(profiles.length!==(registered?activeWork.length+Number(privateWorker):Object.keys(approved.destinations??{}).length)||new Set(profiles.map(p=>p.name)).size!==profiles.length)throw Error('Partition roots are missing or aliased');
+  return {profiles,escape:{name:'web',role:'escape',storageRoot:paths.legacy},scheduleOwner:privateWorker?WORKER:ownership.defaultProfile,armSchedules,...(!privateWorker?{inline:true}:{}),
     residentSessionId:ownership.residentSessionId,residentTaskId:ownership.residentTaskId,residentPreviousStatus:approved.residentPreviousStatus,
     // Keep `approval` as the existing ID; runtime consumers can use this
     // bounded projection of the verified cutover's ownership input.
-    routingOwnership:{workProfiles:activeWork,defaultProfile:ownership.defaultProfile,workspaceRules:ownership.workspaceRules.filter(r=>activeWork.includes(r.profile)),dreamingCwd:ownership.dreamingCwd},
+    routingOwnership:{workProfiles:activeWork,defaultProfile:ownership.defaultProfile,workspaceRules:ownership.workspaceRules.filter(r=>activeWork.includes(r.profile)),...(privateWorker?{dreamingCwd:ownership.dreamingCwd}:{})},
     activationDigest,activationId:approved.id,approval:approved.id};
 }
 async function verifyEscape({paths,approved},{initial=false}={}){
@@ -115,6 +115,7 @@ async function inspectInitial(opened,proof){
       if(seen.has(id)||approved.taskOwners[id]!==p.name)throw Error('Duplicate or misowned native schedule row');
       seen.add(id);
     }
+    if(p.inline&&proof.residentTaskId&&(ts[proof.residentTaskId]?.target?.sessionId??ts[proof.residentTaskId]?.sessionId)!==proof.residentSessionId)throw Error('Inline Resident no longer matches its captured schedule');
     if(p.name===WORKER){
       const row=ts[proof.residentTaskId];
       if(Object.keys(ts).length!==1||row?.status!=='paused'||(row.target?.sessionId??row.sessionId)!==proof.residentSessionId)throw Error('Expected exactly one paused native Resident');
@@ -171,7 +172,7 @@ export async function openPartitionV2({home,activationId,recovery=false}){
   const opened=await activation(home,activationId), {paths}=opened;
   verifyArming(await loadPartitionRecord(paths,paths.arming),opened);
   await verifyEscape(opened);
-  const receipt=await loadPartitionRecord(paths,join(paths.home,'memory','.dreaming','worker-commissioning.json'));
+  const receipt=usesPrivateWorker(opened.approved.ownership.policy)?await loadPartitionRecord(paths,join(paths.home,'memory','.dreaming','worker-commissioning.json')):null;
   const commissioningRecovery=receipt?.id===activationId&&(receipt.phase!=='armed'||receipt.version!==1||receipt.taskId!==opened.approved.ownership.residentTaskId);
   if(commissioningRecovery&&!recovery)throw error('PARTITION_RECOVERY_REQUIRED','An interrupted Resident commissioning requires explicit recovery');
   const state=await loadPartitionRecord(paths,join(paths.home,'hub','state.json'));
@@ -213,8 +214,8 @@ export function verifyMemoryRole(profile,installed){
 }
 export function partitionStartup(){let tail=Promise.resolve();return fn=>{const result=tail.then(fn);tail=result.catch(()=>{});return result;};}
 export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionRouting,hubNavigation}={}){
-  if(!p?.rolePatch||!['interactive','dreaming'].includes(p.role)||armSchedules&&p.armSchedules!==true)throw Error('A verified partition role and arming proof are required');
-  let rolePatch=p.rolePatch.trimEnd();
+  if((!p?.rolePatch&&p?.inline!==true)||!['interactive','dreaming'].includes(p.role)||armSchedules&&p.armSchedules!==true)throw Error('A verified partition role and arming proof are required');
+  let rolePatch=p.rolePatch?.trimEnd()??'';
   if(p.name===WORKER){
     const row='      name: oh-my-bbff-memory/dreaming';
     if(!rolePatch.includes(row)||!hex.test(p.commissioningId??'')||typeof p.commissioningResume!=='boolean')throw Error('Missing Dreaming commissioning input');
@@ -229,7 +230,7 @@ export function overlayFor(p,{armSchedules=p.armSchedules??false,foreignSessionR
     // extending this overlay. Never inject an additional Widgets row.
     blocks.push(`- id: ${WIDGETS_ROW}\n  config:\n    foreignSessionRouting: ${JSON.stringify(foreignSessionRouting)}${hubNavigation?'\n    hubNavigation: '+JSON.stringify(hubNavigation):''}`);
   }
-  return blocks.join('\n')+'\n';
+  return blocks.filter(Boolean).join('\n')+'\n';
 }
 export function assertComposition(dump,profile,{armSchedules=profile.armSchedules??false,foreignSessionRouting,hubNavigation}={}){
   if(typeof dump!=='string'||dump.length>16*1024*1024)throw Error('Invalid native composition readback');
@@ -244,7 +245,8 @@ export function assertComposition(dump,profile,{armSchedules=profile.armSchedule
   const named=(id,name)=>sections.get(id)?.some(line=>line.match(/^  name: ['"]?([^'"]+)['"]?$/)?.[1]===name);
   if(!sections.get('storage-json')?.includes('    root: !!js '+STORAGE)||down('storage-json'))throw Error('Wrong effective storage root for profile');
   if(!named('schedule','@deepseek-ai/dsh-schedule')||!!down('schedule')===armSchedules)throw Error('Wrong native Schedule arming state');
-  if(!named(`bbff-memory-${role}`,`oh-my-bbff-memory/${worker?'dreaming':'interactive'}`)||down(`bbff-memory-${role}`)||!named(`bbff-memory-${role}-persistence`,'oh-my-bbff-memory/profile-persistence')||down(`bbff-memory-${role}-persistence`)||!sections.get(`bbff-memory-${role}-persistence`)?.includes(`    role: ${worker?'dreaming':'interactive'}`)||!down('session-persistence-jsonl')||!down('oh-my-bbff-memory')||sections.has(`bbff-memory-${other}`)||sections.has(`bbff-memory-${other}-persistence`))throw Error('Wrong effective Memory composition or persistence role');
+  if(!profile.inline&&(!named(`bbff-memory-${role}`,`oh-my-bbff-memory/${worker?'dreaming':'interactive'}`)||down(`bbff-memory-${role}`)||!named(`bbff-memory-${role}-persistence`,'oh-my-bbff-memory/profile-persistence')||down(`bbff-memory-${role}-persistence`)||!sections.get(`bbff-memory-${role}-persistence`)?.includes(`    role: ${worker?'dreaming':'interactive'}`)||!down('session-persistence-jsonl')||!down('oh-my-bbff-memory')||sections.has(`bbff-memory-${other}`)||sections.has(`bbff-memory-${other}-persistence`)))throw Error('Wrong effective Memory composition or persistence role');
+  if(profile.inline&&(worker||sections.has('bbff-memory-worker')&&!down('bbff-memory-worker')||sections.has('bbff-memory-worker-persistence')&&!down('bbff-memory-worker-persistence')))throw Error('Inline partition cannot activate private Worker rows');
   for(const id of sections.keys())if(named(id,'oh-my-bbff-scope')&&!down(id))throw Error('Scope must be inactive in the partitioned topology');
   if(foreignSessionRouting)assertForeignRouting(dump,foreignSessionRouting,hubNavigation);
   if(worker){

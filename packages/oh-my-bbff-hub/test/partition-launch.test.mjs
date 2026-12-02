@@ -46,6 +46,28 @@ test('partition proof refuses partial activation and verifies one exact paused n
   const journal=JSON.parse(await readFile(f.paths.journal,'utf8'));journal.phase='prepared';await writeFile(f.paths.journal,text(journal));
   await assert.rejects(api.openPartition(f),{code:'PARTITION_RECOVERY_REQUIRED'});
 });
+test('inline partition keeps the original store and arms only the work root',async()=>{
+  await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'inline-unit-')),paths=partitionPaths(home);
+  await mkdir(paths.legacy);await mkdir(join(home,'profiles','work'),{recursive:true});
+  const workspace=text({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}});
+  const schedule=text({unit:{name:'schedule',version:2},global:null,tables:{tasks:{}}});
+  await writeFile(join(paths.legacy,'workspace.json'),workspace);await writeFile(join(paths.legacy,'schedule.json'),schedule);
+  const legacyBirth=await lstat(paths.legacy,{bigint:true}), ownership={policy:{worker:'inline'},defaultProfile:'work',workProfiles:['work'],workspaceRules:[],sessionCwds:{}};
+  const config={home,ownership,inspectOffline:()=>[]}, planned=await planMigration(config);
+  await applyMigration(config,planned.id);
+  const flags={...config,activationId:planned.id}, activated=await api.openPartition(flags);
+  assert.equal(activated.scheduleOwner,'work');assert.equal(activated.profiles.length,1);assert.equal(activated.profiles[0].inline,true);
+  assert.equal((await lstat(activated.profiles[0].storageRoot,{bigint:true})).ino,legacyBirth.ino);
+  assert.deepEqual(await readFile(join(paths.frozen,'schedule.json'),'utf8'),schedule);
+  const seen=[];
+  await api.armPartition({...flags,inspectComposition:({profile,overlay})=>{
+    seen.push(profile.armSchedules);assert.doesNotMatch(overlay,/bbff-memory/);
+    return overlay.replace('- id: schedule\n','- id: schedule\n  name: @deepseek-ai/dsh-schedule\n');
+  }});
+  assert.deepEqual(seen,[false,true]);const opened=await api.openPartitionV2(flags);
+  assert.equal(opened.inline,true);assert.equal(opened.profiles[0].armSchedules,true);assert.equal(opened.escape.storageRoot,paths.legacy);
+  assert.equal((await api.partitionFence(flags)).phase,'armed');
+});
 test('installed Memory role checks accept the current contract but reject extra rows and wrong roots',async()=>{
   for(const role of ['interactive','dreaming']){
     const patch=await readFile(new URL(`../../oh-my-bbff-memory/${role}.patch.yml`,import.meta.url),'utf8');

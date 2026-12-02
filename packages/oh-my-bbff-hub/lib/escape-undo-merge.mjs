@@ -58,7 +58,7 @@ export function mergeEscapeUndo({work,escape,original,ownership}){
   if(Object.keys(e.ts).length&&e.s.unit.version!==w.s.unit.version)throw fail('Escape and work schedule versions differ.');
   for(const [id,row] of Object.entries(e.ts)){
     if(Object.hasOwn(tasks,id)||id===ownership.residentTaskId)throw fail(`Schedule ${id} is also present in a work root. Reconcile it before Undo.`);
-    if([row.target?.sessionId,row.sessionId,row.pendingDelivery?.targetSessionId].some(x=>x===ownership.residentSessionId||(ownership.previousResidentSessionIds??[]).includes(x)))throw fail('An escape schedule references private Dreaming.');
+    if(ownership.residentSessionId&&[row.target?.sessionId,row.sessionId,row.pendingDelivery?.targetSessionId].some(x=>x===ownership.residentSessionId||(ownership.previousResidentSessionIds??[]).includes(x)))throw fail('An escape schedule references private Dreaming.');
     tasks[id]=row;
   }
   const pins=new Set([...w.pins,...e.pins]), archives=new Set([...w.archives,...e.archives]);

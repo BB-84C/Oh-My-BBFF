@@ -43,7 +43,29 @@ export function readStorages(files){
   for(const [id,row] of Object.entries(ts))if(!identity(id)||!object(row?.record)||row.record.id!==id||!['active','paused','ended','inactive'].includes(row.status??'active')||!Number.isFinite(Date.parse(row.record.scheduledAt)))throw Error('Invalid native schedule row');
   return {w,s,g,ws,ts,pins,archives,cache};
 }
+// An absent field belongs to the original production switch contract.
+export function usesPrivateWorker(policy){
+  if(policy?.worker===undefined||policy.worker==='required')return true;
+  if(policy.worker==='inline')return false;
+  throw Error('Unknown switch worker policy');
+}
+export const partitionOwners=spec=>usesPrivateWorker(spec.policy)?[...spec.workProfiles,WORKER_PROFILE]:spec.workProfiles;
 export function ownershipSpec(spec){
+  if(!object(spec))throw Error('Verified ownership is required');
+  if(!usesPrivateWorker(spec.policy)){
+    const workProfiles=sequence(spec.workProfiles,'work profiles');
+    if(workProfiles.length!==1||workProfiles[0]!==spec.defaultProfile||!profileName(spec.defaultProfile)||!Array.isArray(spec.workspaceRules)||spec.workspaceRules.length>4096||!object(spec.sessionCwds))throw Error('Inline switch requires one work owner');
+    const routes=new Set();const workspaceRules=spec.workspaceRules.map(row=>{
+      const path=pathKey(row?.path);
+      if(row.profile!==spec.defaultProfile||routes.has(path))throw Error('Invalid inline workspace assignment');routes.add(path);return {path,profile:row.profile};
+    }).sort((a,b)=>b.path.length-a.path.length||a.path.localeCompare(b.path));
+    const hasResident=spec.residentTaskId!=null||spec.residentSessionId!=null;
+    if(hasResident&&(!identity(spec.residentTaskId)||!identity(spec.residentSessionId)))throw Error('Invalid inline Resident identity');
+    const sessionCwds=dict();
+    for(const [id,path] of Object.entries(spec.sessionCwds)){if(!identity(id))throw Error('Invalid session identity');if(path)sessionCwds[id]=pathKey(path);}
+    return {policy:{worker:'inline'},workProfiles,defaultProfile:spec.defaultProfile,workspaceRules,
+      residentTaskId:spec.residentTaskId??null,residentSessionId:spec.residentSessionId??null,previousResidentSessionIds:[],sessionCwds};
+  }
   if(!object(spec)||!identity(spec.residentSessionId)||!identity(spec.residentTaskId)||!object(spec.sessionCwds)||spec.residentPresetId!=='oh-my-bbff-memory-dreaming')throw Error('Verified Resident identity, private preset, and schedule are required');
   const workProfiles=sequence(spec.workProfiles,'work profiles').slice().sort();
   if(!workProfiles.length||workProfiles.length>64||workProfiles.some(p=>!profileName(p))||!workProfiles.includes(spec.defaultProfile)||!Array.isArray(spec.workspaceRules)||spec.workspaceRules.length>4096)throw Error('Invalid work profile mapping');
@@ -71,19 +93,19 @@ export function ownershipSpec(spec){
   };
 }
 function owners(spec,workspaces){
-  const p=ownershipSpec(spec), memberships=new Map(), seenPaths=new Set(), reservedIds=new Set([p.residentSessionId,...p.previousResidentSessionIds]);
-  const policy={...p,privateWorkspace:{path:p.dreamingCwd,profile:WORKER_PROFILE}};
+  const p=ownershipSpec(spec), inline=!usesPrivateWorker(p.policy), memberships=new Map(), seenPaths=new Set(), reservedIds=new Set([p.residentSessionId,...p.previousResidentSessionIds]);
+  const policy=inline?p:{...p,privateWorkspace:{path:p.dreamingCwd,profile:WORKER_PROFILE}};
   const byCwd=path=>workspaceOwner(policy,pathKey(path));
   for(const row of Object.values(workspaces)){
     const key=pathKey(row.path), owner=byCwd(key);
     if(seenPaths.has(key))throw Error('Duplicate workspace path');seenPaths.add(key);
     for(const id of row.sessionIds){
       if(memberships.has(id))throw Error(`Conflicting workspace membership: ${id}`);
-      if(reservedIds.has(id)&&owner!==WORKER_PROFILE)throw Error('Resident membership conflicts with private workspace');
+      if(!inline&&reservedIds.has(id)&&owner!==WORKER_PROFILE)throw Error('Resident membership conflicts with private workspace');
       memberships.set(id,owner);
     }
   }
-  const known=id=>reservedIds.has(id)?WORKER_PROFILE:memberships.get(id)??(has(p.sessionCwds,id)?byCwd(p.sessionCwds[id]):null);
+  const known=id=>!inline&&reservedIds.has(id)?WORKER_PROFILE:memberships.get(id)??(has(p.sessionCwds,id)?byCwd(p.sessionCwds[id]):null);
   const session=id=>known(id)??p.defaultProfile;
   function task(id,row){
     const t=row.target, pending=row.pendingDelivery;
@@ -93,7 +115,7 @@ function owners(spec,workspaces){
     const sid=t?t.sessionId:row.sessionId, reservedTarget=pending?.targetSessionId;
     if(id===p.residentTaskId){
       if(sid!==p.residentSessionId||t&&t.kind!=='session'||reservedTarget!==undefined&&reservedTarget!==sid)throw Error('Resident schedule target does not match its saved session');
-      return WORKER_PROFILE;
+      return inline?p.defaultProfile:WORKER_PROFILE;
     }
     if(sid!==undefined&&reservedTarget!==undefined&&sid!==reservedTarget)throw Error(`Conflicting schedule destination and pending delivery: ${id}`);
     const facts=[sid===undefined?null:known(sid),reservedTarget===undefined?null:known(reservedTarget),t?.create?.cwd===undefined?null:byCwd(t.create.cwd)].filter(v=>v!==null);
@@ -102,7 +124,7 @@ function owners(spec,workspaces){
     if(owner===WORKER_PROFILE)throw Error(`Unexpected non-Resident schedule in Dreaming: ${id}`);
     return owner;
   }
-  return {profiles:[...p.workProfiles,WORKER_PROFILE],p,session,task,workspace:row=>byCwd(row.path)};
+  return {profiles:partitionOwners(p),p,session,task,workspace:row=>byCwd(row.path)};
 }
 function encode(template,global,workspaces,tasks,cache){
   return {...cache,[WORKSPACE_FILE]:bytes({...template.w,global,tables:{workspaces}}),[SCHEDULE_FILE]:bytes({...template.s,tables:{tasks}})};
@@ -111,6 +133,11 @@ const subset=(entries,keep)=>Object.fromEntries(Object.entries(entries).filter((
 const ordered=(prior,current)=>{const remaining=new Set(current);return [...prior.filter(id=>remaining.delete(id)),...remaining];};
 export function splitStorages(files,spec){
   const x=readStorages(files), r=owners(spec,x.ws), row=x.ts[r.p.residentTaskId];
+  if(!usesPrivateWorker(r.p.policy)){
+    if(r.p.residentTaskId&&!row)throw Error('Saved inline Resident schedule is missing');
+    for(const row of Object.values(x.ws))r.workspace(row);
+    return {partitions:{[r.p.defaultProfile]:files},residentPreviousStatus:row?.status??null,taskOwners:Object.fromEntries(Object.entries(x.ts).map(([id,task])=>[id,r.task(id,task)]))};
+  }
   if(!has(x.ts,r.p.residentTaskId))throw Error('Saved Resident schedule is missing');
   const residentPreviousStatus=row.status??'active';
   if(!['active','paused'].includes(residentPreviousStatus))throw Error('Resident schedule must be active or paused before commissioning');
@@ -128,7 +155,7 @@ export function splitStorages(files,spec){
 }
 function combine(into,from,label){for(const [key,value] of Object.entries(from)){if(has(into,key))throw Error(`Duplicate ${label} in storage partitions: ${key}`);into[key]=value;}}
 export function mergeStorages(partitions,spec,{original,restoreUnarmed=false,generatedArchive=()=>false}={}){
-  const p=ownershipSpec(spec), profiles=[...p.workProfiles,WORKER_PROFILE];
+  const p=ownershipSpec(spec), profiles=partitionOwners(p);
   if(!object(partitions)||Object.keys(partitions).length!==profiles.length||profiles.some(profile=>!has(partitions,profile)))throw Error('Incomplete storage partitions');
   const ws=dict(),ts=dict(), byProfile=dict(), workspaceIds=[], pins=[], archives=[], cache=dict(), seen=new Set();
   for(const profile of profiles){
@@ -136,7 +163,7 @@ export function mergeStorages(partitions,spec,{original,restoreUnarmed=false,gen
     combine(ws,row.ws,'workspace');combine(ts,row.ts,'schedule');workspaceIds.push(...row.g.workspaceIds);
   }
   const baseline=original?readStorages(original):null, first=byProfile[p.defaultProfile], r=owners(p,ws);
-  if(!has(ts,p.residentTaskId))throw Error('Resident task missing from Dreaming partition');
+  if(p.residentTaskId&&!has(ts,p.residentTaskId))throw Error('Resident task missing from Dreaming partition');
   for(const profile of profiles){
     const row=byProfile[profile];
     if(row.s.unit.version!==first.s.unit.version)throw Error('Schedule domain versions disagree');
@@ -157,7 +184,7 @@ export function mergeStorages(partitions,spec,{original,restoreUnarmed=false,gen
   const defaultSide=priorDefault&&has(ws,priorDefault)?r.workspace(ws[priorDefault]):p.defaultProfile;
   const defaultId=byProfile[defaultSide].g.defaultWorkspaceId??first.g.defaultWorkspaceId;
   if(defaultId!==undefined)g.defaultWorkspaceId=defaultId;
-  if(restoreUnarmed){
+  if(restoreUnarmed&&usesPrivateWorker(p.policy)){
     if(!baseline||!has(baseline.ts,p.residentTaskId)||ts[p.residentTaskId].status!=='paused')throw Error('Missing or inconsistent unarmed Resident rollback evidence');
     const latest=ts[p.residentTaskId], saved=baseline.ts[p.residentTaskId];
     // Undo only the imposed pause, keeping all other newest fields and native receipts.

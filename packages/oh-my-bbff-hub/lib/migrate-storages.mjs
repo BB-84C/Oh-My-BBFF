@@ -5,7 +5,7 @@ import {mergeEscapeUndo} from './escape-undo-merge.mjs';
 import {isAbsolute,relative,resolve,join,dirname,basename,sep} from 'node:path';
 import {lstat,mkdir,readFile,readdir,realpath,rename,open} from 'node:fs/promises';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
-import {containsPath,pathKey,ownershipSpec,readStorages,mergeStorages,splitStorages,WORKER_PROFILE,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
+import {containsPath,pathKey,ownershipSpec,partitionOwners,usesPrivateWorker,readStorages,mergeStorages,splitStorages,WORKER_PROFILE,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
 export {mergeStorages,splitStorages};
 
 export const digest=content=>createHash('sha256').update(content).digest('hex');
@@ -59,8 +59,8 @@ async function normalize(config){
   if(!['split','restore','merge'].includes(direction)||typeof config.inspectOffline!=='function')throw Error('Invalid migration direction or missing offline inspector');
   await vetPartitionPath(p.home,p.meta);
   for(const dir of [p.legacy,p.frozen,p.escapeBackup])await vetPartitionPath(p.home,dir);
-  const ownership=ownershipSpec(config.ownership), names=[...ownership.workProfiles,WORKER_PROFILE];
-  if(pathKey(join(p.home,'dreaming'))!==ownership.dreamingCwd)throw Error('Resident cwd does not match this home’s private workspace');
+  const ownership=ownershipSpec(config.ownership), names=partitionOwners(ownership);
+  if(usesPrivateWorker(ownership.policy)&&pathKey(join(p.home,'dreaming'))!==ownership.dreamingCwd)throw Error('Resident cwd does not match this home’s private workspace');
   const roots=Object.create(null);
   for(const name of names){
     const dir=join(p.home,'profiles',name);
@@ -151,7 +151,8 @@ async function stage(c,path,files,{recoverInterrupted=false}={}){
 }
 async function splitInput(c,journal){
   const legacy=await stat(c.legacy), frozen=await stat(c.frozen);
-  if(!journal&&(!legacy||frozen)||journal?.phase==='prepared'&&(!legacy===!frozen)||journal&& !['prepared','activated'].includes(journal.phase))throw Error('Ambiguous or already superseded native storage freeze');
+  const inline=!usesPrivateWorker(c.ownership.policy);
+  if(!journal&&(!legacy||frozen)||journal?.phase==='prepared'&&(inline?!legacy&&!frozen:!legacy===!frozen)||journal&& !['prepared','activated'].includes(journal.phase))throw Error('Ambiguous or already superseded native storage freeze');
   if(journal?.phase==='activated'&&!frozen)throw Error('Committed partition has no frozen native source');
   return snapshotStorages(c,frozen?c.frozen:c.legacy);
 }
@@ -271,9 +272,48 @@ export async function planMigration(config){
   if(c.direction==='split')return splitFacts(c,await splitInput(c,journal)).descriptor;
   return await resumedRollback(c,journal)??(await rollbackFacts(c,journal)).descriptor;
 }
+/** Write the normal migration fence without mutating either native root. */
+export async function prepareMigration(config,id){
+  const c=await normalize(config);
+  if(c.direction!=='split'||usesPrivateWorker(c.ownership.policy))throw Error('Early partition fence is only used for a single-owner switch');
+  await mkdir(c.meta,{recursive:true,mode:0o700});await vetPartitionPath(c.home,c.meta,{required:true});
+  return withFileLock(c.lock,async()=>{
+    await c.offline();
+    const prior=await loadPartitionRecord(c,c.journal), {descriptor}=splitFacts(c,await splitInput(c,prior));
+    if(descriptor.id!==id)throw Error('Migration approval fingerprint changed');
+    if(prior){if(prior.phase!=='prepared'||!same(prior.approval,descriptor))throw Error('A different partition operation is already present');return;}
+    const key=c.ownership.defaultProfile, stages={[key]:stageRoot(c.roots[key],id)};
+    if(await stat(c.frozen)||await stat(c.roots[key])||await stat(stages[key]))throw Error('Unjournaled inline partition path exists');
+    await persist(c,{phase:'prepared',approval:descriptor,stages});
+  });
+}
+
+/** B uses the same partition journal, but preserves the native directory ID
+ * by promoting the exact legacy directory rather than a staged filtered copy. */
+async function applySingleOwner(c,descriptor,files,journal){
+  const key=c.ownership.defaultProfile, target=c.roots[key], id=descriptor.id;
+  const stages={[key]:stageRoot(target,id)}, original=files[key];
+  if(!journal){
+    if(await stat(target)||await stat(c.frozen)||await stat(stages[key]))throw Error('Unjournaled inline partition path exists');
+    journal={phase:'prepared',approval:descriptor,stages};await persist(c,journal);
+  }else if(!same(journal.approval,descriptor)||!same(journal.stages,stages))throw Error('Incompatible single-owner partition journal');
+  if(journal.phase==='activated'){await prove(c,target,descriptor.legacyHashes);return {...journal,...descriptor,alreadyApplied:true};}
+  // The frozen file bytes are the preimage, not a second writable store.
+  if(!await stat(c.frozen))await stage(c,c.frozen,original);
+  await prove(c,c.frozen,descriptor.legacyHashes);
+  if(!await stat(target)){
+    await prove(c,c.legacy,descriptor.legacyHashes);await move(c,c.legacy,target);
+  }
+  if(await stat(c.legacy))throw Error('Two candidate single-owner domains exist during cutover');
+  await prove(c,target,descriptor.legacyHashes);
+  journal={...journal,phase:'activated'};await persist(c,journal);
+  return {...journal,...descriptor,alreadyApplied:false};
+}
+
 async function applySplit(c,id,journal){
   const {descriptor,files}=splitFacts(c,await splitInput(c,journal));
   if(descriptor.id!==id)throw Error('Migration approval fingerprint changed');
+  if(!usesPrivateWorker(c.ownership.policy))return applySingleOwner(c,descriptor,files,journal);
   const stages=Object.fromEntries(c.names.map(name=>[name,stageRoot(c.roots[name],id)]));
   if(journal){
     if(!same(checkedApproval(journal.approval),descriptor)||!same(journal.stages,stages))throw Error('Incompatible migration journal; explicit recovery is required');
@@ -357,7 +397,7 @@ function archiveCandidates(paths,journal,activation){
   const approved=activatedJournal(journal,activation), rollback=checkedApproval(journal.rollback);
   if(journal.phase!=='rolled-back'||approved.home!==paths.home||approved.legacy!==paths.legacy||approved.frozen!==paths.frozen||rollback.activationId!==activation||rollback.legacy!==paths.legacy||!['restore','merge'].includes(rollback.direction))throw Error('Only an exact finalized rollback can be archived');
   const pathsByKey=new Map();
-  const names=[...approved.ownership.workProfiles,WORKER_PROFILE];
+  const names=partitionOwners(approved.ownership);
   if(names.length>65||new Set(names).size!==names.length)throw Error('Invalid archive partition names');
   for(const name of names){
     if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)||['web','bbff-hub'].includes(name))throw Error('Unsafe archive partition name');
