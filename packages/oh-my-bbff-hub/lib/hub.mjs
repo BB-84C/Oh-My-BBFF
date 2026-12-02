@@ -192,6 +192,13 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(!found||!found.split(/\r?\n/).includes("    root: !!js dshHomePath('storages')")||/^  disabled: true/m.test(found))throw failure('PARTITION_UNVERIFIED');
     }};
     if(!binding||key===snapshot().escapeProfile)return binding;
+    // Policy comes from the verified partition receipt, not the profile name
+    // or the request. The original work profile preserves its inline plugins.
+    const established=partitionRow(key);
+    if(established?.inline){
+      const overlayOptions={armSchedules:true};
+      return {...binding,overlay:partition.overlayFor(established,overlayOptions),assertComposition:stdout=>partition.assertComposition(stdout,established,overlayOptions)};
+    }
     let installed;
     try{installed=JSON.parse(await profileRunner(['profiles','memory-role',key]));}
     catch{throw partition.memoryRoleFailure(`Cannot start ${key}: install Oh-My-BBFF Memory with the required split role in this profile.`);}
@@ -1059,7 +1066,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         const inspectWith=a=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter:a,hubIdentity:id});
         const inspect=()=>inspectWith(adapter), observeInspect=fleet?()=>fleet.observe(inspectWith):inspect;
         const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
-        cutover=await createCutover({home:actualHome,config:input,topology:()=>cutoverTopology(store.snapshot()),inspect,observeInspect,draft:native.planDraft,repair:rescue,
+        cutover=await createCutover({home:actualHome,config:input,bootstrap:options.registration.config.profile==='web',topology:()=>cutoverTopology(store.snapshot()),inspect,observeInspect,draft:native.planDraft,repair:rescue,
           async keepSetup(record){
             if(!fleet||fleet.hasPending())throw failure('ACTION_PENDING');
             const control=async()=>{
@@ -1095,7 +1102,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(!maintenance){
       const run=options.profileRunner??nativeProfileRunner({home:actualHome,entry:options.entry,dshNode:options.dshNode,env:options.env});
       const lifecycle=bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort:excluded=>selectPublicPort('auto',[door?.controlPort,...excluded]),stopping:()=>!!fleet?.hasPending()||!!supervisor?.isActionPending?.(),serviceIdentity:()=>registeredIdentity});
-      profileSetup=makeProfileSetup({paths,run,snapshot:store.snapshot,bbffVersion:manifest.bootstrapBbffVersion??null,exclusive:fleet?.exclusive,
+      profileSetup=makeProfileSetup({paths,run,snapshot:store.snapshot,bbffVersion:manifest.bootstrapBbffVersion??null,exclusive:fleet?.exclusive,canCopyReset:s=>!!cutover&&!isV2(s)&&s.profile==='web',
         preflightEscape:async(...args)=>!serviceId&&!options.bootstrapReload?'Profile setup requires a registered Hub service.':await lifecycle.preflightEscape(...args),
         configure:lifecycle.configure,undo:lifecycle.undo,provisionRecovery:profile=>provisionAdminEscape({paths,profile,kind:'bootstrap-recovery',run}),failedCreate:lifecycle.failedCreate,reload:options.bootstrapReload??(()=>void close().catch(onError)),
         created:async(name,source)=>{await lifecycle.created(name,source);await fleet?.attach(name);}});

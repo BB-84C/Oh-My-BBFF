@@ -11,7 +11,7 @@ import {PROFILE,HUB_PORT,hubPaths,isHubProfile,resolveDshHome} from './hub-paths
 import {DREAMING_PROFILE,isPort,isV2,managedRows,newInstance,runtimeStamp,validateState} from './state.mjs';
 import {nativeProfileRunner} from './profiles.mjs';
 import {armPartition,openPartitionV2,partitionFence} from './partition-launch.mjs';
-import {applyMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
+import {applyMigration,prepareMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {windowsPowerShell} from './windows-powershell.mjs';
 import {readServiceReceipt,lastServiceError,portIsFree} from './service.mjs';
@@ -26,10 +26,10 @@ import {createLaunchOps} from './launch.mjs';
 import {connectionRoutes,effectiveConnections,normalizeConnections,readLegacyExposure} from './remote/connections.mjs';
 import {openDevices} from './remote/devices.mjs';
 import {pairPath} from './remote/gate.mjs';
-import {cutoverJournal} from './cutover.mjs';
+import {cutoverJournal,cutoverFrozen} from './cutover.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {doorManagement} from './door-managed.mjs';
-import {adminSetupWarning,ensureAdminGrant,hasVerifiedAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
+import {adminGrant,adminSetupWarning,ensureAdminGrant,hasVerifiedAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from './admin-provision.mjs';
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&isAbsolute(a)&&isAbsolute(b)&&resolve(a).toLowerCase()===resolve(b).toLowerCase();
 function hubCommand(id,{entry,exe}={}){
   // Exact executable and entry; only inert Node flags can precede the bin.
@@ -188,9 +188,20 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,act
   const migration={home,ownership,memory,profileStateId:profileState.id,inspectOffline,beforeMutation};
   const relocation={home,sourceProfile:PROFILE,targetProfile:ownership.defaultProfile,entry:native.entry,inspectOffline,beforeMutation};
   // Resolve optional migration machinery before any state is moved.
-  const {applyProfileState}=await import('./profile-state.mjs');
-  await onStep('storage');await applyMigration(migration,activation.id);
-  await onStep('profile-state');await applyProfileState(relocation,profileState.id);
+  const {applyProfileState,sealInlineProfileState}=await import('./profile-state.mjs');
+  if(ownership.policy?.worker==='inline'){
+    // Both journal fences are already durable before the Web directory moves.
+    await prepareMigration(migration,activation.id);
+    await onStep('profile-state');await applyProfileState(relocation,profileState.id);
+    await onStep('storage');await applyMigration(migration,activation.id);
+    const paths=hubPaths(home), run=nativeProfileRunner({home,entry:native.entry,dshNode:native.exe,env:native.env});
+    if(await adminGrant(paths))await provisionAdminEscape({paths,profile:PROFILE,run});
+    const facts=await Promise.all([PROFILE,ownership.defaultProfile].map(async key=>JSON.parse(await run(['profiles','composition-facts',key]))));
+    await sealInlineProfileState(relocation,profileState.id,facts);
+  }else{
+    await onStep('storage');await applyMigration(migration,activation.id);
+    await onStep('profile-state');await applyProfileState(relocation,profileState.id);
+  }
   await armPartition({home,activationId:activation.id,inspectOffline,inspectComposition});
   const proof=await openPartitionV2({home,activationId:activation.id});
   const paths=hubPaths(home), migrationPaths=partitionPaths(home), committed=checkedApproval((await loadPartitionRecord(migrationPaths,migrationPaths.journal,{required:true})).approval);
@@ -239,7 +250,8 @@ export async function managedCommand(command,options={},deps={}){
   if(command==='status'){
     const saved=await readManagement(home);
     if(!saved){const lastStartupError=await lastServiceError(home);return lastStartupError?{installed:false,lastStartupError}:{installed:false};}
-    const pending=await cutoverJournal(home).read();
+    const pending=await cutoverJournal(home).read().catch(()=>({phase:'held',unreadable:true}));
+    if(pending?.unreadable)return {installed:true,running:false,port:saved.config.hubPort,cutover:{phase:'held',checks:[{id:'switch-receipt',ok:false,message:'The cutover receipt is unreadable; ordinary starts are blocked.'}]}};
     if(['applying','rolling-back'].includes(pending?.phase)){
       const worker=pending.worker&&sameIdentity(await adapter.inspect(pending.worker.pid),pending.worker)?pending.worker:null;
       return {installed:true,running:false,port:saved.config.hubPort,profile:saved.config.profile,cutover:{phase:pending.phase,operationId:pending.operation.id,worker:worker?{pid:worker.pid,creationKey:worker.creationKey}:null}};
@@ -279,6 +291,8 @@ export async function managedCommand(command,options={},deps={}){
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);
+    const cutover=await cutoverJournal(home).read().catch(()=>({phase:'held'}));
+    if(cutoverFrozen(cutover)||(await partitionFence({home})).phase==='pending')throw Error('Finish cutover recovery before changing the Hub installation. No service was stopped.');
     if(command==='uninstall'){
       if(!saved)return {installed:false};
       const cutover=await cutoverJournal(home).read();

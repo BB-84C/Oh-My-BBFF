@@ -382,6 +382,54 @@ function checkRollback(record,activationId){
   if(!hex(id)||record.activationId!==activationId||fingerprint(facts)!==id)throw Error('Invalid profile state rollback approval');
   return record;
 }
+// Closed list: mutable native stores and specific rebuildable outputs.
+const inlineMutable=new Set(['storages','node_modules','cordis.yml','.plugin-manager/logs','oh-my-bbff-team/decision-inbox','oh-my-bbff-widgets/catalog','oh-my-bbff-widgets/snapshots']);
+async function inlineSurface(c,dir){
+  let count=0;const facts={};
+  async function scan(at,names){
+    for(const entry of await readdir(at,{withFileTypes:true})){
+      const rel=[...names,entry.name].join('/'), path=join(at,entry.name);
+      if(inlineMutable.has(rel))continue;
+      if(++count>4096||entry.isSymbolicLink())throw Error('Cannot verify static switch path: '+rel);
+      if(entry.isDirectory()){
+        await vetPartitionPath(c.home,path,{required:true});facts[rel]='directory';await scan(path,[...names,entry.name]);
+      }else if(entry.isFile()){
+        const bytes=await file(c,path,8*1024*1024);
+        if(rel===c.patch){
+          const {text,document}=yaml(c,bytes);const prefs=approveRows(c,document);
+          let body=text;
+          for(const node of (document?.contents.items??[]).filter(n=>prefs.has(n.get('id'))).reverse())body=body.slice(0,node.range[0])+body.slice(node.range[2]);
+          facts[rel]=hash(Buffer.from(body));
+        }else facts[rel]=hash(bytes);
+      }else throw Error('Cannot verify static switch path: '+rel);
+    }
+  }
+  await vetPartitionPath(c.home,dir,{required:true});await scan(dir,[]);return facts;
+}
+export async function sealInlineProfileState(config,id,bundles){
+  const c=await setup(config);
+  return transaction(c,async saved=>{
+    const a=approval(c,saved,id);
+    if(saved.phase!=='activated')throw Error('Cannot seal an incomplete profile switch');
+    await proveOriginal(c,a,locations(c,saved).backup);
+    const inputs={web:await inlineSurface(c,c.source),template:await inlineSurface(c,c.target),bundles};
+    if(saved.inlineSeal&&saved.inlineSeal.id!==fingerprint(inputs))throw Error('Inline switch surface changed');
+    await save(c,{...saved,inlineSeal:{...inputs,id:fingerprint(inputs)}});
+  });
+}
+export async function verifyInlineProfileState(config,id,bundles){
+  const c=await setup(config,{readOnly:true}), saved=await loadPartitionRecord(c,c.stateFile,{required:true});
+  approval(c,saved,id);
+  const {id:seal,...inputs}=saved.inlineSeal??{};
+  if(!seal||fingerprint(inputs)!==seal)throw Error('The original inline profile seal could not be verified');
+  const diff=[];
+  for(const [key,dir] of [['web',c.source],['template',c.target]]){
+    const now=await inlineSurface(c,dir), prior=inputs[key];
+    for(const path of new Set([...Object.keys(now),...Object.keys(prior)]))if(now[path]!==prior[path])diff.push(`${key}/${path}`);
+  }
+  if(fingerprint(inputs.bundles)!==fingerprint(bundles))diff.push('profiles/node_modules (bundle composition)');
+  if(diff.length)throw Object.assign(Error(`Undo would overwrite edits: ${diff.slice(0,20).join(', ')}. Keep this setup instead.`),{code:'UNDO_PROFILE_CHANGED',status:409});
+}
 async function carryFacts(c,a,p){
   await proveOriginal(c,a,p.backup);
   await vetPartitionPath(c.home,c.source,{required:true});

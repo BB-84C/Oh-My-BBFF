@@ -5,6 +5,7 @@ import {createRequire} from 'node:module';
 import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
+import {parse as parseYaml} from 'yaml';
 import {writeFileAtomic} from './atomic.mjs';
 import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
@@ -137,10 +138,32 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-create'&&argv.length===7){
       const [, ,name,kind,source,expectedSeal,pin]=argv;
-      if(!isInstanceProfile(name)||!['profile','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
-      const original=kind==='profile'?await describe(n,source):null;
+      const switchCopy=kind==='switch-copy', copy=kind==='profile'||switchCopy;
+      if(!isInstanceProfile(name)||!['profile','switch-copy','clean-dsh','clean-dsh-bbff','recovery'].includes(kind)||Object.keys(n.templates).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('INVALID_PROFILE',400);
+      const original=copy?await describe(n,source):null;
       if(original?.bundles.some(x=>x.id===ADMIN_BUNDLE))throw sourceBlocked('The recovery-only Hub admin bundle cannot be copied.');
-      const plan=kind==='profile'?await readBootstrapSource(await profileDir(n,source),n.boot.PROFILE_PATCH_FILENAME):null;
+      const sourceDir=copy?await profileDir(n,source):null;
+      const plan=copy?await readBootstrapSource(sourceDir,n.boot.PROFILE_PATCH_FILENAME):null;
+      let installs=plan?.specs;
+      if(switchCopy){
+        if(source!=='web'||!original?.isWeb||original.bundles.some(b=>!b.enabled||!b.version))throw sourceBlocked('The Web template has unresolved installed bundle versions.');
+        // Native pnpm preferences can grant build execution. Do not copy a
+        // source policy or silently drop approvals that were used by Web.
+        const config=join(sourceDir,'pnpm-workspace.yaml'), st=await direct(config,'file');
+        if(st.size>65536)throw sourceBlocked('Web’s pnpm build policy could not be verified.');
+        const workspace=parseYaml(await readFile(config,'utf8'));
+        if(Object.keys(workspace??{}).some(k=>['allowBuilds','onlyBuiltDependencies','onlyBuiltDependenciesFile','ignoredBuiltDependencies','neverBuiltDependencies','dangerouslyAllowAllBuilds'].includes(k)))throw sourceBlocked('Review Web’s native pnpm build approvals before using Copy and reset.');
+        installs=plan.specs.map((spec,i)=>{
+          const id=plan.ids[i], row=original.bundles.find(b=>b.id===id);
+          if(!row?.version||!row.enabled)throw sourceBlocked('Web has a dependency that is not a verified installed bundle.',[id]);
+          if(spec.startsWith('file:')){
+            if(!row.spec?.startsWith('file:'))throw sourceBlocked('The selected package source cannot be verified.',[id]);
+            return spec;
+          }
+          if(spec.includes('@npm:'))throw sourceBlocked('A registry alias cannot be safely copied as an exact native bundle.',[id]);
+          return `${id}@${row.version}`;
+        });
+      }
       if(plan&&plan.seal!==expectedSeal)throw error('STALE_SOURCE');
       if(kind==='clean-dsh-bbff'&&!/^\d+\.\d+\.\d+$/.test(pin))throw error('BBFF_NOT_AVAILABLE');
       await mkdir(n.registry,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await direct(n.registry,'dir');
@@ -150,12 +173,12 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       try{
         await direct(dest,'dir');n.boot.initProfile(dest,n.templates.web.bundles);
         if(plan?.patch||kind==='recovery')await writeFileAtomic(join(dest,n.boot.PROFILE_PATCH_FILENAME),plan?.patch??recoveryPatch);
-        for(const spec of plan?.specs??(kind==='clean-dsh-bbff'?[`oh-my-bbff@${pin}`]:[]))await n.launcher(['plugin','--profile',name,'add',spec]);
+        for(const spec of installs??(kind==='clean-dsh-bbff'?[`oh-my-bbff@${pin}`]:[]))await n.launcher(['plugin','--profile',name,'add',spec]);
         // Native install writes the package graph, but also reorders the
         // profile layer list. Preserve the verified source order and shipped
         // layers that have no separate dependency declaration.
         if(plan){const copied=n.boot.readProfileManifest('Hub',dest);n.boot.writeProfileManifest(dest,{...copied,dsh:{...copied.dsh,profile:{...copied.dsh.profile,bundles:plan.bundles}}});}
-        await mkdir(join(dest,'storages'),{mode:0o700});await direct(join(dest,'storages'),'dir');
+        if(!switchCopy){await mkdir(join(dest,'storages'),{mode:0o700});await direct(join(dest,'storages'),'dir');}
         const effective=await n.launcher(['--profile',name,'--dump-config']);
         if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_READBACK_FAILED');
         const verified=await describe(n,name);
@@ -164,6 +187,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         const seal=kind==='recovery'||kind==='clean-dsh-bbff'?await bootstrapEscrowSeal(dest):(await readBootstrapSource(dest,n.boot.PROFILE_PATCH_FILENAME)).seal;
         const delta=original?compareBundles(verified.bundles,original.bundles):null;
         const drift=delta&&(delta.add.length||delta.remove.length||delta.replace.length)?{...delta,versions:delta.replace,order:false}:null;
+        if(switchCopy&&(drift||!await readBootstrapSource(sourceDir,n.boot.PROFILE_PATCH_FILENAME).then(x=>x.seal===expectedSeal)))throw error('STALE_SOURCE');
         return JSON.stringify({name,seal,...(drift?{drift}:{})});
       }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true});}
     }

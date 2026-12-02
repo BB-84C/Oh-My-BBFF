@@ -94,12 +94,12 @@ export function cutoverJournal(home){
 }
 
 /** `inspect` proves processes; no browser-supplied pid/argv is ever consumed. */
-export async function createCutover({home,topology,config,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,keepSetup,onError=()=>{},now=Date.now}){
+export async function createCutover({home,topology,config,bootstrap=false,inspect,observeInspect=inspect,draft,exact,quiesce,resume,recycle,repair,checks,terminalUndo,keepSetup,onError=()=>{},now=Date.now}){
   const j=cutoverJournal(home);
   let current=await j.read(), preview=null, queued=null, busy=false, cached=null, sampling=null, armingRepair=false;
   const save=async next=>{await j.save(next);current=next;};
-  const direction=()=>topology()==='legacy'&&config&&(current?.phase!=='rolled-back'||terminalUndo)?'apply':topology()==='partitioned'?'rollback':null;
-  const available=()=>!!config||!!current;
+  const direction=()=>topology()==='legacy'&&(config||bootstrap)&&(current?.phase!=='rolled-back'||terminalUndo)?'apply':topology()==='partitioned'?'rollback':null;
+  const available=()=>!!config||bootstrap||!!current;
   const frozen=()=>busy&&queued?.kind!=='preview'||cutoverFrozen(current);
   const enqueue=(kind,direction,work)=>{
     const operation=queued={id:randomUUID(),kind,direction,state:'pending',error:null};busy=true;
@@ -215,14 +215,15 @@ export async function createCutover({home,topology,config,inspect,observeInspect
       if(busy)throw fault('ACTION_PENDING');
       current=await j.read();
       if(route==='preview'){
-        if(!keys(input,['direction']))throw fault('BAD_REQUEST','Choose apply or rollback.',400);
+        if(!keys(input,['direction'],['bootstrap'])||input.bootstrap!==undefined&&(!bootstrap||input.bootstrap!=='copy-reset-web'||input.direction!=='apply'))throw fault('BAD_REQUEST','Choose apply or rollback.',400);
+        if(input.direction==='apply'&&!config&&!input.bootstrap)throw fault('CUTOVER_PHASE');
         if(input.direction!==direction()||cutoverFrozen(current))throw fault('CUTOVER_PHASE');
         const directionName=input.direction, record=current, sessionHash=fingerprint(session);
         preview=null;
         return enqueue('preview',directionName,async()=>{
           const observed=await timeCutover(`preview.${directionName}.census`,inspect);
           if(record?.phase==='rolled-back')try{await terminalUndo(record);observed.undoId=record.plan.id;}catch(e){cached={result:{...observed,undoId:record.plan.id,undoError:e.message},at:now()};throw fault('UNDO_CUSTODY_UNVERIFIED',e.message);}
-          const d=await timeCutover(`preview.${directionName}.draft`,()=>draft(directionName,observed,record));
+          const d=await timeCutover(`preview.${directionName}.draft`,()=>draft(directionName,observed,record,input.bootstrap));
           const plan={...d,direction:directionName,exact:false,stop:observed.stop.map(x=>({...x,state:'will-stop'}))};
           const latest=await j.read();
           if(latest?.plan?.id!==record?.plan?.id||latest?.phase!==record?.phase||direction()!==directionName)throw fault('STALE_PLAN');
@@ -236,7 +237,7 @@ export async function createCutover({home,topology,config,inspect,observeInspect
         const acceptedDraft=preview, record=current, directionName=input.direction;
         return enqueue('prepare',directionName,async operation=>{
           const observed=await timeCutover(`prepare.${directionName}.census`,inspect);refuse(observed);
-          if(observed.stamp!==acceptedDraft.observed.stamp||fingerprint(await draft(directionName,observed,record))!==fingerprint((({id,direction,exact,stop,archivesPrevious,...d})=>d)(acceptedDraft.plan)))throw fault('STALE_PLAN');
+          if(observed.stamp!==acceptedDraft.observed.stamp||fingerprint(await draft(directionName,observed,record,acceptedDraft.plan.bootstrap))!==fingerprint((({id,direction,exact,stop,archivesPrevious,...d})=>d)(acceptedDraft.plan)))throw fault('STALE_PLAN');
           const next={phase:'preparing',direction:directionName,plan:acceptedDraft.plan,prior:observed.prior,previous:previousOf(record),progress:progress('quiesce','running',directionName),operation:{...operation}};
           await save(next);preview=null;
           try{

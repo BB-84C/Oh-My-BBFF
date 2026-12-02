@@ -16,10 +16,10 @@ import {isV2,managedRows,runtimeStamp,validateState,zeroRetry,DREAMING_PROFILE} 
 import {windowsAdapter,sameIdentity} from './windows.mjs';
 import {createLaunchOps,redactLog} from './launch.mjs';
 import {nativeProfileRunner,recordProfileLineage} from './profiles.mjs';
-import {readStorages,pathKey,ownershipSpec,splitStorages,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
+import {readStorages,pathKey,ownershipSpec,splitStorages,usesPrivateWorker,partitionOwners,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
 import {workspaceOwner} from './workspace-routing.js';
 import {digest,fingerprint,checkedApproval,loadPartitionRecord,partitionPaths,planMigration,applyMigration,vetPartitionPath,snapshotStorages,requireOffline,matchesStorageApproval,storageApprovalHashes,partitionArchivePending,archiveRolledBackPartition,inspectTerminalUndoStorage} from './migrate-storages.mjs';
-import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState} from './profile-state.mjs';
+import {inspectProfileCustody,planProfileState,planProfileStateRollback,rollbackProfileState,verifyInlineProfileState} from './profile-state.mjs';
 import {assertComposition,inspectArmingReceipt,overlayFor} from './partition-launch.mjs';
 import {repairHome,verifyRepairGeneration} from './repair.mjs';
 import {readServiceReceipt,portIsFree} from './service.mjs';
@@ -109,16 +109,24 @@ async function legacyResident(home){
   return {resident,task,previous};
 }
 export async function readCutoverOwnership(home,input,docs){
-  const {resident,task,previous}=await legacyResident(home);
-  const ids=new Set([resident,...previous]), destinations=[];
+  const inline=!usesPrivateWorker(input.policy);
+  let residentFact;
+  if(!inline||await maybe(join(home,'memory','.dreaming','state.json')))residentFact=await legacyResident(home);
+  const {resident=null,task=null,previous=[]}=residentFact??{};
+  const ids=new Set([...(resident?[resident]:[]),...previous]), destinations=[];
   for(const {ws,ts,pins,archives} of docs){
     for(const id of [...pins,...archives,...Object.values(ws).flatMap(r=>r.sessionIds)])ids.add(id);
     for(const [taskId,row] of Object.entries(ts))for(const id of [row.target?row.target.sessionId:row.sessionId,row.pendingDelivery?.targetSessionId])if(typeof id==='string'){
       ids.add(id);destinations.push({taskId,id});
     }
   }
-  const {headers,unreadable}=await directIds(home,ids), actual=headers[resident];
+  const {headers,unreadable}=ids.size?await directIds(home,ids):{headers:{},unreadable:new Set()}, actual=headers[resident];
   for(const {taskId,id} of destinations)if(unreadable.has(id))throw fail('SCHEDULE_SESSION_UNREADABLE',`Schedule task ${taskId} targets unreadable native Session ${id}.`);
+  if(inline){
+    const matches=task?docs.flatMap(d=>Object.hasOwn(d.ts,task)?[d.ts[task]]:[]):[];
+    if(task&&(matches.length!==1||(matches[0].target?.sessionId??matches[0].sessionId)!==resident))throw fail('RESIDENT_UNVERIFIED','The inline Resident schedule does not match the saved session.');
+    return {policy:input.policy,workProfiles:input.workProfiles,defaultProfile:input.defaultProfile,workspaceRules:input.workspaceRules,residentSessionId:resident,residentTaskId:task,sessionCwds:Object.fromEntries(Object.entries(headers).map(([id,h])=>[id,h.cwd]))};
+  }
   if(!actual?.cwd||pathKey(actual.cwd)!==pathKey(join(home,'dreaming'))||actual.preset!=='oh-my-bbff-memory-dreaming')throw Error('The private Resident preset and cwd could not be proved from its native header.');
   return {workProfiles:input.workProfiles,defaultProfile:input.defaultProfile,workspaceRules:input.workspaceRules,dreamingCwd:actual.cwd,residentSessionId:resident,residentTaskId:task,residentPresetId:actual.preset,previousResidentSessionIds:previous,sessionCwds:Object.fromEntries(Object.entries(headers).map(([id,h])=>[id,h.cwd]))};
 }
@@ -168,8 +176,38 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     await inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:b.input.defaultProfile},{id:b.custodyId,rollbackId:b.custodyRollbackId,exact:false,journalPath:archive.profileState});
     return archive;
   }
-  async function planDraft(direction,observed,record){
+  const inlinePolicy={worker:'inline'}, inlineTemplate='work-template';
+  async function bootstrapInput(observed){
+    const {prior}=observed, src=join(home,'profiles','web'), dst=join(home,'profiles',inlineTemplate);
+    if(isV2(prior)||prior.profile!=='web'||Object.keys(prior.instances).length!==1)throw fail('CUTOVER_PHASE','Copy and reset requires the original managed Web setup.');
+    await runner(['profiles','bootstrap-clean-host']);
+    const {seal}=JSON.parse(await runner(['profiles','bootstrap-source','web']));
+    if(await maybe(dst))throw fail('PROFILE_EXISTS',`A previously staged template exists. Keep it by renaming profiles/${inlineTemplate} to an unused sibling on the same volume before trying again.`);
+    const escapePort=prior.instances.web.publicPort??config.instancePort;
+    if(!Number.isInteger(escapePort))throw fail('PORT_UNVERIFIED','The current Web browser port is not yet verified.');
+    let publicPort;
+    for(let p=escapePort+1;p<Math.min(escapePort+33,65536);p++)if(p!==port&&p!==3080&&await portIsFree(p)){publicPort=p;break;}
+    if(!publicPort)throw fail('PORT_UNVERIFIED','A distinct template entry port is not available.');
+    const files=await snapshotStorages(paths,paths.legacy), {ws,ts}=readStorages(files);
+    const workspaceRules=Object.values(ws).map(r=>({path:r.path,profile:inlineTemplate})).sort((a,b)=>a.path.localeCompare(b.path));
+    const entries=(await readdir(src)).sort().map(name=>({name,action:({ 'package.json':'rebuild','node_modules':'rebuild','pnpm-lock.yaml':'rebuild','pnpm-workspace.yaml':'rebuild','cordis.yml':'rebuild','cordis.patch.yml':'move','decisions':'move'})[name]??'stays parked'}));
+    const declared=await readSettingsConnections(home,config), stock=declared.public.find(r=>r.role==='instance'&&r.profile==='web');
+    const providerOnly=/^\s*(?:-\s+)?(?:name|id):.*(?:provider|agent-default-model)/m.test(await readFile(join(src,'cordis.patch.yml'),'utf8'));
+    const instances={web:{autoStart:false,publicPort:escapePort,publish:false,httpsPort:null},[inlineTemplate]:{autoStart:true,publicPort,publish:false,httpsPort:null}};
+    return {input:{policy:inlinePolicy,workProfiles:[inlineTemplate],defaultProfile:inlineTemplate,workspaceRules,overlayFiles:config.overlayFiles??[],instances,escapePort},seal,
+      origin:{escape:stock?.origin??`http://127.0.0.1:${escapePort}`,template:`http://127.0.0.1:${publicPort}`},entries,providerOnly,docs:{ws,ts},storageSeal:storageApprovalHashes(files)};
+  }
+  const inlineBundleFacts=input=>Promise.all(['web',input.defaultProfile].map(async k=>JSON.parse(await runner(['profiles','composition-facts',k]))));
+  async function planDraft(direction,observed,record,bootstrap){
     if(direction==='apply'&&record?.phase==='rolled-back')await terminalUndo(record);
+    if(direction==='apply'&&bootstrap==='copy-reset-web'){
+      const b=await bootstrapInput(observed);
+      return {bootstrap,input:b.input,sourceSeal:b.seal,storageSeal:b.storageSeal,origins:b.origin,profileEntries:b.entries,providerOnly:b.providerOnly,
+        workspaces:Object.entries(b.docs.ws).map(([id,w])=>({id,path:w.path,profile:b.input.defaultProfile})),
+        schedule:Object.entries(b.docs.ts).map(([id,t])=>({id,title:t.record.title,profile:b.input.defaultProfile,active:t.status!=='paused',nextDueAt:t.record.scheduledAt})),
+        instances:Object.entries(b.input.instances).map(([profile,r])=>({profile,...r})),overlays:await overlayRead(b.input),
+        profileState:{source:'web',target:b.input.defaultProfile,stockReset:true,inboxCount:null,uiRows:[]},teams:{scope:'shared-home',defaultProfile:b.input.defaultProfile},serve:{before:[],after:[]}};
+    }
     const input=direction==='apply'?await readCutoverInput(home,port):record?.exact?.input;
     if(!input)throw Error('No cutover input is available for this direction.');
     if(config.profile!=='web')throw Error('Cutover requires the registered legacy Web.');
@@ -185,7 +223,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     const applying=direction==='apply', instances=applying?Object.entries(input.instances).map(([profile,r])=>({profile,...r})):Object.entries(record?.exact?.restore?.instances??{}).map(([profile,r])=>({profile,autoStart:r.desired==='running',publicPort:r.publicPort}));
     return {input,overlays,teams:{scope:'shared-home',defaultProfile:applying?input.defaultProfile:'web'},workspaces:applying?input.workspaceRules:input.workspaceRules.map(r=>({...r,profile:'web'})),schedule:[],resident,
       profileState:{source:applying?'web':input.defaultProfile,target:applying?input.defaultProfile:'web',stockReset:applying,inboxCount:null,uiRows:[]},
-      instances,serve:{before:remote?.before??[],after:remote?.after??[]}};
+      instances,serve:{before:[],after:[]}};
   }
   async function compose(input,profile,overlay){
     const file=join(home,'hub','run',`cutover-compose-${randomUUID()}.yml`);await vetPartitionPath(home,file,{file:true});
@@ -210,11 +248,11 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     return {text,digest:compositionDigest(text,{profile:p.name,storageRoot,bundles,versions,layers},{custodyRows:transfer?.uiRows})};
   }
   async function dryRun(input,activationId,residentPreviousStatus,inspectOffline,custody,after=false){
-    const rows=await Promise.all([...input.workProfiles,DREAMING_PROFILE].map(async name=>{
+    const rows=await Promise.all(partitionOwners(input).map(async name=>{
       const facts=JSON.parse(await runner(['profiles','composition-facts',name]));
       const worker=name===DREAMING_PROFILE, role=worker?'dreaming':'interactive';
-      const rolePatch=await readFile(join(home,'profiles',name,'node_modules','oh-my-bbff-memory',role+'.patch.yml'),'utf8');
-      const profile={name,role,rolePatch,commissioningId:activationId,commissioningResume:residentPreviousStatus==='active'};
+      const inline=!usesPrivateWorker(input.policy), rolePatch=inline?undefined:await readFile(join(home,'profiles',name,'node_modules','oh-my-bbff-memory',role+'.patch.yml'),'utf8');
+      const profile={name,role,rolePatch,...(inline?{inline:true}:{}),commissioningId:activationId,commissioningResume:residentPreviousStatus==='active'};
       const result=[];
       for(const armSchedules of [false,true]){
         const p={...profile,armSchedules};result.push((await seal(input,p,overlayFor(p),{custody,facts,after})).digest);
@@ -226,18 +264,25 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
   }
   async function planExact(direction,record,inspectOffline){
     await requireOffline(inspectOffline,home);
-    const view=await planDraft(direction,{prior:record.prior},record.previous), {input,overlays}=view;
+    const view=await planDraft(direction,{prior:record.prior},record.previous,record.plan.bootstrap), {input,overlays}=view;
+    const inline=!usesPrivateWorker(input.policy);
+    if(direction==='apply'&&inline){
+      if(view.sourceSeal!==record.plan.sourceSeal||!same(view.storageSeal,record.plan.storageSeal)||!same(input,record.plan.input)||!same(overlays,record.plan.overlays))throw fail('STALE_PLAN','The exact Web inputs changed; review the switch again.');
+      await runner(['profiles','bootstrap-create',input.defaultProfile,'switch-copy','web',view.sourceSeal,'']);
+      await requireOffline(inspectOffline,home);
+    }
     if(direction==='apply'&&record.previous?.phase==='rolled-back'){
       const {archiveRoot}=await archiveRolledBackPartition({home,activationId:record.previous.exact.activationId,inspectOffline});
       const receipt=join(archiveRoot,'hub-cutover.json'), prior=await loadPartitionRecord(paths,receipt);
       if(prior&&!same(prior,record.previous))throw fail('UNDO_CUSTODY_UNVERIFIED','Archived Hub Undo record differs from the exact terminal receipt.');
       if(!prior){await requireOffline(inspectOffline,home);await vetPartitionPath(home,receipt,{file:true});await writeFile(receipt,JSON.stringify(record.previous)+'\n',{flag:'wx',mode:0o600});}
     }
-    const installed=direction==='apply'?await profileFacts(input):null;
+    const installed=direction==='apply'?(inline?JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile])):await profileFacts(input)):null;
     const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline};
     const custody=direction==='apply'?await planProfileState(relocation):await loadPartitionRecord(paths,paths.profileState,{required:true}).then(x=>x.approval);
+    if(direction==='rollback'&&inline)await verifyInlineProfileState(relocation,custody.id,await inlineBundleFacts(input));
     const custodyRollback=direction==='rollback'?await timeCutover('exact.rollback.profile-state',()=>planProfileStateRollback(relocation,custody.id)):null;
-    const roots=direction==='apply'?{legacy:paths.legacy}:Object.fromEntries([...input.workProfiles,DREAMING_PROFILE].map(p=>[p,join(home,'profiles',p,'storages')]));
+    const roots=direction==='apply'?{legacy:paths.legacy}:Object.fromEntries(partitionOwners(input).map(p=>[p,join(home,'profiles',p,'storages')]));
     const stores=Object.fromEntries(await Promise.all(Object.entries(roots).map(async ([name,path])=>[name,await snapshotStorages(paths,path)])));
     const docs=Object.values(stores).map(readStorages);
     if(direction==='rollback'&&await maybe(paths.legacy))docs.push(readEscapeStorage(await snapshotStorages(paths,paths.legacy)));
@@ -257,7 +302,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     }
     await requireOffline(inspectOffline,home);
     return {public:{...view,workspaces,schedule,resident:{sessionId:own.residentSessionId,taskId:own.residentTaskId},profileState:{...view.profileState,inboxCount:custody.inboxes.length,uiRows:custody.uiAdded}},
-      binding:{direction,input,overlays,installed,compositions,custodySeal,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote:null,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
+      binding:{direction,input,overlays,installed,...(inline?{sourceSeal:direction==='apply'?view.sourceSeal:record.previous?.exact?.sourceSeal}:{}),compositions,custodySeal,own,migrationId:migration.id,custodyId:custody.id,custodyRollbackId:custodyRollback?.id??null,residentPreviousStatus:migration.residentPreviousStatus??null,activationId:activationId??migration.id,remote:null,restore:direction==='apply'?record.prior:record.previous.exact.restore}};
   }
   async function boot(record,step,mark){
     const {cutoverInspector,applyHubCutover}=await import('./managed.mjs'), inspectOffline=cutoverInspector(adapter,{hubPort:port});
@@ -268,6 +313,18 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     if(b.remote)throw fail('LEGACY_EXTERNAL_OPERATION','This older plan includes an external network operation. It will not be replayed. Follow the recovery guide before confirming a new storage-only plan.');
     const [profileJournal,migrationJournal]=await Promise.all([loadPartitionRecord(paths,paths.profileState),loadPartitionRecord(paths,paths.journal)]);
     if(b.direction==='apply'){
+      if(!usesPrivateWorker(input.policy)){
+        await runner(['profiles','bootstrap-clean-host']);
+        const fresh=JSON.parse(await runner(['profiles','bootstrap-source','web']));
+        if(fresh.seal!==b.sourceSeal||!same(await overlayRead(input),overlays)||!same(JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile])),b.installed)||!await portIsFree(input.instances[input.defaultProfile].publicPort))throw fail('STALE_PLAN','The source, template, or reviewed browser entry changed.');
+        approved((await planProfileState(relocation)).id,b.custodyId,'Profile custody');
+        approved((await planMigration(storage)).id,b.migrationId,'Native migration');
+        if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline,b.custodySeal),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
+        await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:null},profileState:{id:b.custodyId},instancePolicy:input.instances,
+          connections:await readSettingsConnections(home,config),native:{entry,exe,env},onStep:step,beforeMutation:mark,
+          async inspectComposition({profile,overlay}){const result=await seal(input,profile,overlay,{custody:b.custodySeal,after:true});approved(result.digest,b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return result.text;}},adapter);
+        return;
+      }
       if(!same(await readCutoverInput(home,port),input)||!same(await overlayRead(input),overlays))throw fail('STALE_PLAN','Cutover configuration or overlay bytes changed after confirmation.');
       const facts=await profileFacts(input);
       const expected=structuredClone(b.installed);
@@ -280,10 +337,11 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
       approved((await planMigration(storage)).id,b.migrationId,'Native migration');
       if(!same(await dryRun(input,b.activationId,b.residentPreviousStatus,inspectOffline,b.custodySeal,after),b.compositions))throw fail('STALE_PLAN','Effective native composition changed after confirmation.');
       await applyHubCutover({home,hubPort:port,escapePort:input.escapePort,activation:{id:b.migrationId,ownership:own,memory:input.memory},profileState:{id:b.custodyId},instancePolicy:input.instances,profiles:Object.fromEntries(input.workProfiles.filter(p=>p!==input.defaultProfile).map(p=>[p,facts[p].lineage])),
-        connections:await readSettingsConnections(home,config),native:{entry},onStep:step,beforeMutation:mark,
+        connections:await readSettingsConnections(home,config),native:{entry,exe,env},onStep:step,beforeMutation:mark,
         async inspectComposition({profile,overlay}){const result=await seal(input,profile,overlay,{custody:b.custodySeal,after:true});approved(result.digest,b.compositions[profile.name][profile.armSchedules?1:0],'Effective native composition');return result.text;}},adapter);
     }else{
       const reverse={...storage,activationId:b.activationId,direction:'merge'};
+      if(!usesPrivateWorker(input.policy))await verifyInlineProfileState(relocation,b.custodyId,await inlineBundleFacts(input));
       if(b.custodyId)approved((await planProfileStateRollback(relocation,b.custodyId)).id,b.custodyRollbackId,'Profile rollback');
       if(migrationJournal?.phase!=='rolled-back')approved((await planMigration(reverse)).id,b.migrationId,'Native rollback');
       await step('profile-state');await rollbackProfileState(relocation,b.custodyId,b.custodyRollbackId);
@@ -317,7 +375,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     });
     if(!record)return finish();
     const b=record.exact,{input}=b, forward=b.direction==='apply', exact=!['applied','rolled-back'].includes(record.phase);
-    const names=[...b.own.workProfiles,DREAMING_PROFILE], roots=Object.fromEntries(names.map(p=>[p,join(home,'profiles',p,'storages')]));
+    const names=partitionOwners(b.own), roots=Object.fromEntries(names.map(p=>[p,join(home,'profiles',p,'storages')]));
     const {readSettings}=await import('./hub.mjs');
     const state=await readSettings(home).catch(()=>null);
     const registered=forward&&state?.topology?.kept===true?new Set(Object.keys(state.instances).concat(DREAMING_PROFILE)):null;
@@ -369,7 +427,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     const fieldMatches=(files,id,approval)=>storageApprovalHashes(files)[id]===approval?.[id];
     await check('workspace-ownership','Native workspace IDs, paths and memberships are under their approved owners.',()=>{
       const ids=new Set(), seenPaths=new Set(), sessions=new Set(), routed=ownershipSpec(b.own);
-      const policy={...routed,...(forward&&!exact&&isV2(state)?{workspaceRules:[...state.workspaceRules].sort((a,b)=>b.path.length-a.path.length)}:{}),privateWorkspace:{path:routed.dreamingCwd,profile:DREAMING_PROFILE}};
+      const policy={...routed,...(forward&&!exact&&isV2(state)?{workspaceRules:[...state.workspaceRules].sort((a,b)=>b.path.length-a.path.length)}:{}),...(usesPrivateWorker(routed.policy)?{privateWorkspace:{path:routed.dreamingCwd,profile:DREAMING_PROFILE}}:{})};
       for(const {name,files,doc} of allRows()){
         if(exact)must(expected(name)&&fieldMatches(files,WORKSPACE_FILE,expected(name)),`${name} workspace bytes differ from the approval.`);
         for(const [id,row] of Object.entries(doc.ws)){
@@ -412,9 +470,11 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
     });
     await check('profile-custody','Original Web, raw inbox files and the allowlisted UI rows are in verified custody.',()=>inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:input.defaultProfile},{id:b.custodyId,rollbackId:forward?null:b.custodyRollbackId,exact,journalPath:archived?.profileState}));
     await check('resident',forward?'Only the private worker owns the Resident and its commissioning state.':'The restored native Schedule owns the Resident and its latest receipt.',async()=>{
-      const rows=allRows().find(r=>r.name===(forward?DREAMING_PROFILE:'web')).doc.ts, id=b.own.residentTaskId, row=rows[id];
+      const privateWorker=usesPrivateWorker(input.policy), id=b.own.residentTaskId;
+      if(!id&&!privateWorker)return;
+      const rows=allRows().find(r=>r.name===(forward?(privateWorker?DREAMING_PROFILE:input.defaultProfile):'web')).doc.ts, row=rows[id];
       must(row&&(row.target?.sessionId??row.sessionId)===b.own.residentSessionId,'The Resident task is missing or points to another Session.');
-      if(forward){
+      if(forward&&privateWorker){
         const receipt=await loadPartitionRecord(paths,join(home,'memory','.dreaming','worker-commissioning.json'));
         must(Object.keys(rows).length===1,'Private worker has an ordinary Schedule task.');
         must(receipt?receipt.version===1&&receipt.id===b.activationId&&receipt.taskId===id&&receipt.phase==='armed':row.status==='paused','Resident is not safely paused or armed.');

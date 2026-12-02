@@ -7,7 +7,7 @@ import {once} from 'node:events';
 import {request} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 import {applyHubCutover} from '../lib/managed.mjs';
-import {mkdir,mkdtemp,readFile,writeFile,realpath,rename} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,realpath,rename,lstat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -173,4 +173,45 @@ test('after applied cutover: configured routes stay verified during a blocked ad
     assert.equal((await get('/api/schedule/list','application/json')).status,401);
     assert.equal((await get('/','text/html','foreign.invalid:8443')).status,403);
   }finally{release.resolve();await hub?.close();Date.now=now;}
+});
+
+
+test('native Option B creates and seals an inline work template in the normal switch journal',gated,async()=>{
+  const f=await sample(), web=join(f.home,'profiles','web');
+  const entryPort=await ephemeral();f.restore.instances.web.publicPort=entryPort;
+  await json(join(f.home,'hub','state.json'),f.restore);
+  await mkdir(join(f.home,'hub','run'));
+  await writeFile(join(web,'cordis.patch.yml'),'- id: client-hmr\n  disabled: true\n');
+  const registration={home:f.home,entry:f.nativeFile,exe:process.execPath,config:{profile:'web',instancePort:entryPort,overlayFiles:[]}};
+  const tmp=join(f.home,'fixture-tmp');await mkdir(tmp);
+  for(const [id,cwd] of Object.entries(f.own.sessionCwds)){
+    const dir=join(f.home,'sessions','fixture',id);await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'session.v4.jsonl'),JSON.stringify({type:'session',version:4,id,cwd})+'\n');
+  }
+  const native=cutoverNative({home:f.home,port:f.port,registration,adapter:f.adapter,env:{...process.env,DSH_HOME:f.home,HOME:f.home,USERPROFILE:f.home,APPDATA:f.home,LOCALAPPDATA:f.home,TEMP:tmp,TMP:tmp,TMPDIR:tmp}});
+  const prior=f.restore, preview=await native.planDraft('apply',{prior},null,'copy-reset-web');
+  const record={direction:'apply',prior,plan:preview};
+  const original=(await lstat(f.paths.legacy,{bigint:true})).ino;
+  const approved=await native.planExact('apply',record,f.cfg.inspectOffline);
+  const steps=[];let firstMarker=false;
+  await native.boot({...record,exact:approved.binding},async step=>steps.push(step),async()=>{firstMarker=true;});
+  assert.equal(firstMarker,true);assert.deepEqual(steps.slice(0,3),['verify','profile-state','storage']);
+  const state=await load(join(f.home,'hub','state.json'));assert.equal(state.topology.phase,'partitioned');assert.equal(state.defaultWorkProfile,preview.input.defaultProfile);assert.equal(state.worker,undefined);
+  assert.equal((await lstat(join(f.home,'profiles',preview.input.defaultProfile,'storages'),{bigint:true})).ino,original);
+  assert.equal((await partitionFence({home:f.home})).phase,'armed');
+  const previous={direction:'apply',phase:'applied',exact:approved.binding,plan:{id:fingerprint(approved.binding),direction:'apply'},accepted:'fixture',mutated:true};
+  for(const name of ['workspace.json','schedule.json'])assert.deepEqual(await readFile(join(f.home,'profiles',state.defaultWorkProfile,'storages',name)),await readFile(join(f.paths.frozen,name)));
+  await mkdir(f.paths.legacy);
+  const empty={unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}};
+  await json(join(f.paths.legacy,'workspace.json'),empty);
+  const extra={record:{id:'escape-only',title:'Escape only',scheduledAt:'2039-12-24T12:00:00.000Z'},status:'paused',target:{kind:'new'}};
+  await json(join(f.paths.legacy,'schedule.json'),{unit:{name:'schedule',version:2},global:null,tables:{tasks:{'escape-only':extra}}});
+  const reverse={direction:'rollback',prior:state,previous,plan:await native.planDraft('rollback',{prior:state},previous)};
+  const undo=await native.planExact('rollback',reverse,f.cfg.inspectOffline);
+  await native.boot({...reverse,exact:undo.binding},async()=>{},async()=>{});
+  assert.equal((await partitionFence({home:f.home})).phase,'rolled-back');
+  const restored=await load(join(f.paths.legacy,'schedule.json'));
+  assert.deepEqual(restored.tables.tasks['escape-only'],extra);
+  assert.deepEqual(restored.tables.tasks.ordinary,f.doc.tables.tasks.ordinary);
+  assert.equal((await load(join(f.home,'hub','state.json'))).schemaVersion,1);
 });

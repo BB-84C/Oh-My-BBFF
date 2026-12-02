@@ -562,6 +562,9 @@ function paintCutoverPlan(plan){
     profiles.push(`${state.source} → ${state.target}${pieces.length?` · ${pieces.join(' · ')}`:''}`);
   }
   if(state?.stockReset===true)profiles.push('Reset web to stock DeepSeek Harness. Keep it as a recovery profile.');
+  if(plan.origins)profiles.push(`Web escape: ${plan.origins.escape}`,`Work template: ${plan.origins.template}`);
+  if(plan.providerOnly)profiles.push('Web-only model settings follow the template. The stock escape needs a model available through native DSH defaults.');
+  for(const row of cutoverItems(plan.profileEntries))profiles.push(`${row.name} · ${row.action}`);
   const instances=cutoverItems(plan.instances).map(row=>[row.profile,
     typeof row.autoStart==='boolean'?row.autoStart?'Starts automatically':'Auto-start off':null,
     Number.isInteger(row.publicPort)?`Local port ${row.publicPort}`:null,
@@ -804,7 +807,7 @@ function reviewCutover(choice){
   if(!cutoverOwn()||!plan||cutoverDialog.open)return;
   const rollback=plan.direction==='rollback', resume=phase==='held'&&choice==='review';
   const text={
-    prepare:['Prepare the exact preview','The Hub will stop only the processes listed below that it manages. Save active work first. No workspace, task, or profile changes are made by this step.','Confirm preparation'],
+    prepare:['Prepare the exact preview',plan.bootstrap?'The Hub stops its own Web process and stages the verified template. It does not reset Web or move workspace data until you confirm the exact switch.':'The Hub will stop only the processes listed below that it manages. Save active work first. No workspace, task, or profile changes are made by this step.','Confirm preparation'],
     review:plan.recovery?['Confirm restore','Restore the previous setup as shown in the exact preview? This undoes the changes already made by the interrupted switch. The Hub may briefly go offline.','Confirm restore']:
       rollback?['Confirm rollback','Restore the setup shown in the exact rollback preview? The Hub restarts and remote access may briefly go offline.','Confirm rollback']:
         ['Confirm the switch','Apply the exact switch preview? This runs once. The Hub restarts and remote access may briefly go offline.','Confirm switch'],
@@ -822,7 +825,7 @@ function reviewCutover(choice){
   cutoverList($('cutoverConfirmRows'),choice==='prepare'?steps.map(cutoverProcess):[]);
   cutover.dialog={choice,planId:plan.id,phase};cutoverDialog.showModal();
 }
-async function sendCutover(choice,reviewed){
+async function sendCutover(choice,reviewed,bootstrapChoice){
   const data=cutover.data, plan=data?.plan;
   const direction=cutoverDirection(data);
   if(!data||!cutoverOwn()||!online||cutover.sending||cutover.receipt||cutover.unknown||cutoverPreviewChecking(data)||!direction)return;
@@ -834,7 +837,7 @@ async function sendCutover(choice,reviewed){
   if(data.can?.[capability]!==true||(choice==='review'&&(plan.exact!==true||data.phase!=='ready')))return;
   if(['prepare','review'].includes(choice)&&cutoverPlanStale(data))return;
   if(!['preview','cancel'].includes(choice)&&cutoverItems(data.blockers).length)return;
-  const body=choice==='preview'?{direction}:choice==='prepare'?{direction,planId:plan.id,confirm:true}:{planId:plan.id,confirm:true};
+  const body=choice==='preview'?{direction,...(bootstrapChoice?{bootstrap:bootstrapChoice}:{})}:choice==='prepare'?{direction,planId:plan.id,confirm:true}:{planId:plan.id,confirm:true};
   const before=cutoverSignature(data);
   cutover.sending=choice;cutover.note='';const epoch=++cutover.epoch;paintCutover();
   try{
@@ -1906,6 +1909,12 @@ async function requestSetupReview(){
   if(!bootLocal()||!data||bootLocked())return;
   const undo=data.state==='ready'&&data.undo?.canPreview;
   if(!undo&&(data.state!=='first-run'||!data.can?.preview||!bootChoice()?.canPreview))return;
+  if(!undo&&bootstrap.selected==='copy-reset-web'){
+    await readCutover(true);
+    await sendCutover('preview',null,'copy-reset-web');
+    $('cutoverCard')?.scrollIntoView({block:'nearest'});
+    return;
+  }
   bootstrap.busy=true;bootstrap.error='';paintProfileSetup();
   const ask=undo?{action:'undo',receiptId:data.undo.receiptId,expectedRevision:data.revision}:
     {action:'configure',choice:bootstrap.selected,expectedRevision:data.revision};

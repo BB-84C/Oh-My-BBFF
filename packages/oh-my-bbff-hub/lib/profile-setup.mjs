@@ -14,7 +14,7 @@ const diagnostics=e=>({code:e?.status?e.code:'PROFILE_UNAVAILABLE',message:e?.st
 const revisionState=s=>[s.schemaVersion,s.profile,s.topology,s.escapeProfile,s.defaultWorkProfile,Object.entries(s.instances).map(([k,x])=>[k,x.publicPort,x.autoStart,x.desired,x.launch?.generation??null])];
 
 /** The optional UI workflow never falls through to a legacy mutation route. */
-export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,provisionRecovery,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
+export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,canCopyReset=()=>false,provisionRecovery,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
   const file=join(paths.run,'profile-setup.json'), plans=new Map(), sources=new Map();
   let pending=null, newest=null;
   async function read(){
@@ -51,7 +51,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
     const recovery=state==='first-run'?reserve('recovery'):null, clean=state==='first-run'?reserve('work-template'):null;
     const revision=hash([record.state,template,escape,record.undo?.receiptId??null,revisionState(s),inv.names.slice().sort(),profiles.map(x=>[x.name,x.seal,x.unavailableReason,x.rowIds])]);
     const choices=state!=='first-run'?[]:[
-      ...(existingWeb?[{id:'keep-web',template:existingWeb,escape:recovery,canPreview:!pending},{id:'copy-reset-web',template:clean,escape:existingWeb,canPreview:false,unavailableReason:bUnavailable}]:[]),
+      ...(existingWeb?[{id:'keep-web',template:existingWeb,escape:recovery,canPreview:!pending},{id:'copy-reset-web',template:'work-template',escape:existingWeb,canPreview:canCopyReset(s)&&!pending,unavailableReason:bUnavailable}]:[]),
       {id:'clean-bbff',template:clean,escape:recovery,canPreview:!!bbffVersion&&!pending,bbffVersion,...(!bbffVersion?{unavailableReason:bbffUnavailable}:{})}
     ];
     return {record,s,inv,revision,state,existingWeb,templateProfile:template,escapeProfile:escape,profiles,choices,
@@ -79,6 +79,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
     if(input.action==='configure'){
       p=f.choices.find(x=>x.id===input.choice);
       if(!p||f.state!=='first-run')throw err('CHOICE_UNAVAILABLE','This setup choice is unavailable.');
+      if(p.id==='copy-reset-web')throw err('USE_SWITCH_REVIEW','Use the switch review to copy and reset Web.');
       if(!p.canPreview)blocks.push({label:'Unavailable',message:p.unavailableReason});
       if(p.canPreview){const why=await preflightEscape(f.s);if(why)blocks.push({label:'Current instance',message:why});}
     }else{
