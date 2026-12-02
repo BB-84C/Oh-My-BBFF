@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.7
+
+- Keep **Undo** available after normal profile use. Routine Widgets and Memory projections no longer count as profile edits. User files and legacy catalog choices remain protected, and decision inbox answers still return with the restored Web profile.
+
 ## 0.8.6
 
 - Complete **Copy and reset Web**. Keep the original profile in custody, preserve the native storage directory when switching to the new work template, and give stock Web the old entry.
