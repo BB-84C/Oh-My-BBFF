@@ -107,6 +107,7 @@ const bare=url=>String(url??'').replace(/\/$/,'');
 
 function paintUnit(row){
   const {root,ref}=unitFor(row.profile), [tone,glyph]=kind(row.status), status=row.status??'UNKNOWN';
+  put(ref.name,displayProfile(row));
   const locked=!online||pending.has(row.profile)||!!row.operation, tied=!online||busyProfiles.has(row.profile);
   root.dataset.status=status;root.dataset.tone=tone;root.toggleAttribute('data-stale',!online);root.toggleAttribute('data-alert',!!row.memory?.alert);
   if(ref.glyph.getAttribute('href')!==`#g-${glyph}`)ref.glyph.setAttribute('href',`#g-${glyph}`);
@@ -186,7 +187,11 @@ const REFUSALS={
   NOT_READY:'It is not ready to open yet.',
   NOT_PUBLISHED:'It is not published to paired devices.',
 };
-const refusal=(body,fallback)=>REFUSALS[body?.code]??(typeof body?.message==='string'&&body.message?body.message:fallback);
+const refusal=(body,fallback)=>{
+  const reason=body?.error??body;
+  if(typeof reason?.message==='string'&&reason.message.trim())return reason.message;
+  return REFUSALS[reason?.code]??(typeof reason?.code==='string'&&reason.code?`The Hub refused this change (${reason.code}).`:fallback);
+};
 async function call(path,body){
   const response=await fetch(`./api/v1/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
   return {ok:response.ok,status:response.status,body:await response.json().catch(()=>null)};
@@ -209,10 +214,10 @@ async function settle(operationId){
 async function submit(path,body,say,onSuccess){
   try{
     const sent=await call(path,body);
-    if(!sent.ok){say(refusal(sent.body,'The Hub did not accept the change.'));return false;}
+    if(!sent.ok){say(refusal(sent.body,'The Hub did not accept the change.'),sent.body);return false;}
     if(sent.status===202&&typeof sent.body?.operationId==='string'){
       const done=await settle(sent.body.operationId);
-      if(done.state==='failed'){say(refusal(done.error,'The change did not go through.'));return false;}
+      if(done.state==='failed'){say(refusal(done.error,'The change did not go through.'),done.error);return false;}
       if(done.state!=='succeeded'){say(UNCONFIRMED);return false;}
       onSuccess?.(done);
     }
@@ -875,7 +880,7 @@ function shelfFor(profile){
   ref.addForm.addEventListener('submit',event=>{event.preventDefault();void addBundle(profile);});
   ref.deleteProfile.addEventListener('click',()=>void reviewProfileDeletion(profile));
   $('profileRows').append(root);
-  shelf={root,ref,key:'',plan:null};shelves.set(profile,shelf);
+  shelf={root,ref,key:'',plan:null};shelves.set(profile,shelf);wireProfileShelf(shelf,profile);
   return shelf;
 }
 async function loadInventory(profile){
@@ -899,8 +904,10 @@ function paintShelf(row){
   const worker=row.role==='dreaming', tag=worker?'Private worker':bootFeature()&&row.profile===bootstrap.data.templateProfile?'Template':row.role==='escape'?'Escape hatch':row.profile===base?'Base':'';
   ref.tag.hidden=!tag;put(ref.tag,tag);
   const working=row.busy===true||busyProfiles.has(`profile:${row.profile}`);
-  const drift=detail?.drift??row.drift;
-  const syncLabel=working?'Working…':drift?.state?(row.sync==='available'?'Base update available':''):SYNC[row.sync]??'';
+  put(ref.name,displayProfile(detail?.label===undefined?row:detail));
+  const drift=detail?.drift??row.drift, exactSync=detail?.sync??row.sync;
+  const checkedEmpty=shelf.emptyCheck?.revision===detail?.revision&&shelf.emptyCheck?.registry===registry.revision;
+  const syncLabel=working?'Working…':checkedEmpty?'Matches base':drift?.state?(exactSync==='available'?'Base update available':''):SYNC[exactSync]??'';
   put(ref.sync,syncLabel);ref.sync.hidden=!syncLabel;
   ref.sync.dataset.sync=working?'busy':String(row.sync);
   paintProfileDrift(ref,drift);
@@ -944,18 +951,20 @@ function paintShelf(row){
   }
   ref.addForm.hidden=!editable;
   ref.spec.disabled=ref.add.disabled=frozen||!canAdd;
+  paintProfileTool(ref,row,detail,frozen);
   ref.deleteActions.hidden=!may('profileEscrow')||worker||row.role==='escape';ref.deleteProfile.disabled=frozen||!detail;
   put(ref.add,may('upgradeImpact')?'Review change':stopped?'Add':'Add or update');
   ref.lock.hidden=!lock;put(ref.lock,lock?(worker?`Stop ${row.profile} to change its plugins.`:'Live changes are not available while this instance is unready.'):'');
   const plan=shelf.plan;
-  ref.syncActions.hidden=!!plan||!(detail?.can?.previewSync===true&&row.sync==='available');
+  ref.syncActions.hidden=!!plan||checkedEmpty||!(detail?.can?.previewSync===true&&(exactSync==='available'||exactSync==='review'));
   ref.syncGo.disabled=frozen;
   ref.plan.hidden=!plan;
   if(plan){
     put(ref.planText,`Update ${row.profile} to the current ${row.derivedFrom??'base'}`);
-    put(ref.planWarn,plan.canApply!==true?'This update cannot be applied as it stands. Nothing was changed.':!stopped?`Stop ${row.profile} first. Nothing changes until you confirm.`:`Plugins that ${row.profile} added or removed on its own are kept.`);
+    const sentence=[plan.notice,plan.empty?'No base-supplied plugins need changing.':plan.canApply!==true?'This review cannot be applied as shown.':!stopped?`Stop ${displayProfile(row)} first.`:'', 'Plugins added or changed in this profile are kept.'].filter(Boolean).join(' ');
+    put(ref.planWarn,sentence);
     put(ref.planGo,`Update ${row.profile}`);
-    ref.planGo.disabled=frozen||!stopped||plan.canApply!==true;
+    ref.planGo.hidden=!!plan.empty;ref.planGo.disabled=frozen||!stopped||plan.canApply!==true;
     ref.planNo.disabled=working;
   }
 }
@@ -1120,11 +1129,11 @@ function wireImpact(){
   $('impactApply').onclick=async()=>{
     const review=impact;
     if(!review||!online||!may('upgradeImpact')||review.input.kind!=='bundle'||review.data.canApply!==true)return;
-    const {profile,spec,expectedRevision}=review.input;
+    const {profile,spec,sourceId,expectedRevision}=review.input;
     if(expectedRevision!==revisionOf(profile)){dialog.close();tell(profile,'The profile changed. Review the change again.');return;}
     impact=null;dialog.close();
-    if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/bundles`,{action:'add',spec,expectedRevision,planId:review.data.planId})){
-      const field=shelves.get(profile)?.ref.spec;if(field?.value.trim()===spec)field.value='';
+    if(await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/bundles`,{action:'add',...(sourceId?{sourceId}:{spec}),expectedRevision,planId:review.data.planId})){
+      const field=shelves.get(profile)?.ref.spec;if(spec&&field?.value.trim()===spec)field.value='';
     }
   };
 }
@@ -1147,27 +1156,30 @@ async function previewSync(profile){
   try{
     const sent=await call(`profiles/${encodeURIComponent(profile)}/base-sync/preview`,{expectedRevision:revisionOf(profile)});
     if(sent.ok&&typeof sent.body?.planId==='string'){
-      const plan=sent.body, list=value=>Array.isArray(value)?value:[];
-      const lines=[
-        ...list(plan.add).map(id=>['Adds',String(id)]),
-        ...list(plan.remove).map(id=>['Removes',String(id)]),
-        ...list(plan.replace).map(item=>['Updates',`${item.id} ${item.fromVersion} → ${item.toVersion}`]),
-        ...list(plan.conflicts).map(item=>['Cannot update',`${item.id} (${item.code})`]),
+      const plan=sent.body, array=value=>Array.isArray(value)?value:[];
+      const details=Array.isArray(plan.details)?plan.details:[
+        ...array(plan.add).map(id=>({action:'add',id})),...array(plan.replace).map(row=>({...row,action:'update'})),...array(plan.remove).map(id=>({action:'remove',id})),
       ];
-      shelf.ref.planRows.replaceChildren(...(lines.length?lines:[['No change','The plugins already match.']]).map(([verb,what])=>{
-        const item=$('changeTemplate').content.firstElementChild.cloneNode(true);
-        item.querySelector('[data-ref=verb]').textContent=verb;item.querySelector('[data-ref=what]').textContent=what;
-        item.dataset.verb=verb==='Cannot update'?'blocked':'change';
-        return item;
+      const changes=details.filter(row=>['add','update','remove'].includes(row.action));
+      const conflicts=array(plan.conflicts);
+      const headings={add:'Add',update:'Update',remove:'Removed from base'};
+      const groups=[...['add','update','remove'].map(action=>[headings[action],changes.filter(row=>row.action===action).map(row=>{
+        const version=action==='update'?[row.fromVersion,row.toVersion].filter(Boolean).join(' → '):action==='add'?row.toVersion:row.fromVersion;
+        return [row.id,version].filter(Boolean).join(' · ');
+      })]),['Needs review',conflicts.map(row=>`${row.id} — ${refusal(row,'This change needs review.')}`)]];
+      shelf.ref.planRows.replaceChildren(...groups.filter(([,items])=>items.length).map(([verb,items])=>{
+        const li=document.createElement('li'), label=document.createElement('strong'), list=document.createElement('ul');
+        li.className='profile-sync-group';label.textContent=verb;list.className='cutover-list';cutoverList(list,items);li.append(label,list);return li;
       }));
-      shelf.plan=plan;
+      if(!changes.length&&!conflicts.length)shelf.emptyCheck={revision:revisionOf(profile),registry:registry.revision};
+      shelf.plan={...plan,empty:!changes.length&&!conflicts.length};
     }else tell(profile,refusal(sent.body,'The Hub could not prepare that update.'));
   }catch{tell(profile,'Unable to reach the Hub. Nothing was changed.');}
   finally{busyProfiles.delete(key);paint();if(shelf.plan)shelf.ref.planNo.focus();}
 }
 async function applySync(profile){
   const shelf=shelves.get(profile), plan=shelf?.plan;
-  if(!plan)return;
+  if(!plan||plan.empty||plan.canApply!==true)return;
   await changeProfile(profile,`profiles/${encodeURIComponent(profile)}/base-sync`,{planId:plan.planId});
   // Whatever the outcome, that preview is spent: the next look asks the Hub again.
   shelf.plan=null;paint();
@@ -1210,7 +1222,7 @@ function openWorkspaceMove(){
     const name=row.name??row.path;
     return new Option(counts.get(name)>1&&row.path!==name?`${name} · ${row.path} (${row.profile})`:`${name} (${row.profile})`,row.workspaceId);
   }));
-  moveWorkspace.plan=null;
+  moveWorkspace.plan=null;$('workspaceMoveKeep').hidden=true;
   $('workspaceMoveForm').hidden=false;$('workspaceMoveReview').hidden=false;$('workspaceMoveApply').hidden=true;
   $('workspaceMoveBlockers').hidden=true;workspaceMoveNote('');
   put($('workspaceMoveTitle'),'Move a workspace');put($('workspaceMoveLine'),'Choose a workspace and the profile it should open in.');
@@ -1235,6 +1247,7 @@ async function previewWorkspaceMove(){
   try{
     const sent=await call('workspaces/move/preview',{workspaceId:row.workspaceId,from:row.profile,to,expectedRevision:revision}), plan=sent.body;
     if(epoch!==moveWorkspace.epoch||!dialog.open)return;
+    if(workspaceKeepRequired(plan)||(Array.isArray(plan?.blockers)&&plan.blockers.some(workspaceKeepRequired))){offerGlobalMoveKeep(row.workspaceId,to);return;}
     if(!sent.ok||plan?.from!==row.profile||plan?.to!==to||typeof plan.planId!=='string'||typeof plan.path!=='string'||!plan.path)throw Error(refusal(plan,'Could not review this move. Nothing was changed.'));
     if(revision!==atlas?.revision)throw Error('The workspace assignments changed. Cancel and review again.');
     moveWorkspace.plan={id:plan.planId,revision,workspaceId:row.workspaceId,name:row.name??row.path,to};
@@ -1259,11 +1272,15 @@ async function previewWorkspaceMove(){
 async function applyWorkspaceMove(){
   const plan=moveWorkspace.plan;
   if(!plan||moveWorkspace.busy||!online||!workspaceMoveAllowed()||plan.revision!==atlas?.revision)return;
-  moveWorkspace.plan=null;moveWorkspace.busy=true;$('workspaceMoveDialog').close();paintWorkspaceMove();
+  moveWorkspace.plan=null;moveWorkspace.busy=true;$('workspaceMoveApply').hidden=true;paintWorkspaceMove();
   note('atlasFlash','Moving the workspace…');
   try{
-    const done=await submit('workspaces/move',{planId:plan.id,confirm:true},message=>note('atlasFlash',message));
+    const done=await submit('workspaces/move',{planId:plan.id,confirm:true},(message,reason)=>{
+      if(workspaceKeepRequired(reason)&&$('workspaceMoveDialog').open){$('atlasFlash').hidden=true;offerGlobalMoveKeep(plan.workspaceId,plan.to);}
+      else{note('atlasFlash',message);if($('workspaceMoveDialog').open)workspaceMoveNote(message);}
+    });
     if(!done)return;
+    $('workspaceMoveDialog').close();
     const fresh=await get('workspaces'), current=fresh.ok?await fresh.json():null;
     if(Array.isArray(current?.items)&&current.items.some(item=>item.workspaceId===plan.workspaceId&&item.profile===plan.to)){
       atlas=current;paintAtlas();note('atlasFlash',`${plan.name} now opens in ${plan.to}.`);
@@ -1301,6 +1318,7 @@ function paintAtlas(){
   $('atlas').toggleAttribute('data-stale',!online);
   put($('atlasLine'),`Each workspace belongs to one profile, where its sessions and scheduled tasks run.${fallback?` A workspace with no profile of its own belongs to ${fallback}.`:''}`);
   const key=JSON.stringify([own,rest,fallback]);
+  paintCreateWorkspace();
   if(key===atlasKey)return;
   atlasKey=key;
   $('atlasRows').replaceChildren(...own.map(placeRow));
@@ -1756,19 +1774,7 @@ wireConnections();
 $('dreamPause').onclick=()=>void changeDream('pause');
 $('dreamResume').onclick=()=>void changeDream('resume');
 $('cutoverPreview').onclick=()=>void sendCutover('preview');
-$('cutoverKeep').onclick=async()=>{
-  const data=cutover.data;
-  if(!online||cutover.sending||data?.can?.keep!==true||!data.plan?.id)return;
-  if(!await reviewSensitive('Keep this setup?', 'Undo for this profile switch will no longer be available. No instance will restart.', 'Keep this setup'))return;
-  if(!online||cutover.sending||cutover.data?.can?.keep!==true||cutover.data.plan?.id!==data.plan.id)return;
-  cutover.sending=true;paintCutover();
-  try{
-    const answer=await call('cutover/keep',{planId:data.plan.id,confirm:true});
-    if(!answer.ok)cutover.note=refusal(answer.body,'The Hub did not keep this setup.');
-    await readCutover(true);
-  }catch{cutover.note=UNCONFIRMED;}
-  finally{cutover.sending=false;paintCutover();void refresh();}
-};
+$('cutoverKeep').onclick=()=>void keepCurrentSetup(message=>{cutover.note=message;paintCutover();});
 $('cutoverRecheck').onclick=()=>void readCutover(true);
 $('cutoverRepairGo').onclick=()=>void startRepairAssistant();
 setInterval(()=>{if(repairUi.tab&&!repairUi.tab.closed)void readCutover(true);},2500);
@@ -1885,7 +1891,9 @@ async function readProfileSetup(force=false){
       if(receipt.kind==='create'&&!bootstrap.error){
         $('profileName').value='';
         const drift=data.lastOperation.warning?.code==='SOURCE_COMPOSITION_DRIFT'?` ${data.lastOperation.warning.message}`:'';
-        bootText($('profileFlash'),`${receipt.name} was created with no workspaces assigned. Copies stay stopped until storage isolation is available.${drift}`);
+        const hold=data.multiProfile===false&&receipt.source?.kind==='profile'?' The copy stays stopped until you switch to multi-profile.':'';
+        bootText($('profileFlash'),`${receipt.name} was created.${hold}${drift}`);
+        if(receipt.workspaceIntent)void openCreatedWorkspace(receipt.name,receipt.workspaceIntent);
       }
       if(bootstrap.error&&receipt.kind==='create'){rememberSourceError(data.lastOperation.error,receipt.source);bootText($('profileFlash'),sourceIds(data.lastOperation.error).length?'':bootstrap.error);}
       slowAt=0;
@@ -1926,7 +1934,7 @@ async function changeSetup(path,body,kind,name){
     if(!result.ok){bootstrap.error=refusal(result.body,'The Hub refused the change. Review the current setup before trying again.');
       if(kind==='create'){rememberSourceError(result.body,body.source);bootText($('profileFlash'),sourceIds(result.body).length?'':bootstrap.error);}
       if(kind==='template')bootText($('templateStatus'),bootstrap.error);
-    }else if(result.status===202&&typeof result.body?.operationId==='string')bootstrap.receipt={id:result.body.operationId,kind,name,source:body.source};
+    }else if(result.status===202&&typeof result.body?.operationId==='string')bootstrap.receipt={id:result.body.operationId,kind,name,source:body.source,workspaceIntent:kind==='create'?createWorkspaceIntent():null};
     else{bootstrap.uncertain=true;bootstrap.error='The Hub did not confirm the change.';}
   }catch{bootstrap.uncertain=true;bootstrap.error='The Hub did not confirm the change.';}
   finally{bootstrap.busy=false;paint();void readProfileSetup(true);}
@@ -1946,6 +1954,7 @@ function paintSourceCreate(){
   if(!bootFeature())return;
   $('profileNew').hidden=data.state!=='ready'||data.can?.create!==true&&!bootstrap.receipt;
   $('templateSettings').hidden=data.state!=='ready';
+  paintCreateWorkspace();
   const sources=(data.profiles??[]).filter(row=>row.canUseAsSource||row.unavailableReason||sourceIds(row).length), marks=(data.profiles??[]).filter(row=>row.canMarkTemplate);
   const key=JSON.stringify([sources,marks,data.cleanSources,data.templateProfile]);
   if(key!==bootstrap.catalogKey){
@@ -1962,7 +1971,7 @@ function paintSourceCreate(){
     else if(marks.some(row=>row.name===mark))template.value=mark;
     bootstrap.catalogKey=key;
   }
-  put($('profileNewLine'),'Copies stay stopped until storage isolation is available. Copy an existing profile or start clean. No workspaces move.');
+  put($('profileNewLine'),data.multiProfile===false&&source.value.startsWith('profile:')?'Copies stay stopped until you switch to multi-profile.':'Choose a starting setup and, optionally, a workspace.');
   const chosen=sourceState(data,source.value), late=bootstrap.sourceError?.key===source.value?bootstrap.sourceError.error:null;
   const issues=[...new Set([...chosen.ids,...sourceIds(late)])];
   const showIssue=!!source.value&&(!chosen.allowed||issues.length);
@@ -2002,6 +2011,245 @@ function createFromSource(){
   void changeSetup('profiles',{profile,source,expectedRevision:data.revision},'create',profile);
 }
 
+const WORKSPACE_KEEP_REQUIRED='WORKSPACE_KEEP_REQUIRED';
+const workspaceKeepReason='To give workspaces to new profiles, first keep the current setup. This ends Undo of the switch to multi-profile.';
+const workspaceKeepRequired=value=>(value?.error??value)?.code===WORKSPACE_KEEP_REQUIRED;
+async function keepCurrentSetup(say){
+  if(!online||!cutoverOwn()||cutover.sending||$('sensitiveReview').open)return false;
+  try{
+    const response=await get('cutover'), data=response.ok?await response.json():null;
+    if(data?.phase==='kept')return true;
+    if(data?.can?.keep!==true||typeof data.plan?.id!=='string'){say('The Hub cannot confirm that this setup can be kept. Check Profile setup.');return false;}
+    if(!await reviewSensitive('Keep this setup?', 'Undo for this profile switch will no longer be available. No instance will restart.', 'Keep this setup'))return false;
+    if(!online||!cutoverOwn()||cutover.sending)return false;
+    cutover.sending=true;paintCutover();
+    try{
+      const answer=await call('cutover/keep',{planId:data.plan.id,confirm:true});
+      if(!answer.ok){say(refusal(answer.body,'The Hub did not keep this setup.'));return false;}
+      const verified=await get('cutover'), final=verified.ok?await verified.json():null;
+      if(!cutoverOwn()||final?.phase!=='kept')throw Error('Unknown keep outcome');
+      setCutover(final);return true;
+    }finally{cutover.sending=false;paintCutover();void refresh();}
+  }catch{say('The Hub could not confirm that the current setup was kept. Check Profile setup before trying again.');return false;}
+}
+async function refreshKeptWorkspaces(){
+  const result=await get('workspaces'), fresh=result.ok?await result.json():null;
+  if(!cutoverOwn()||!Array.isArray(fresh?.items)||typeof fresh.revision!=='string')throw Error('The current workspace list could not be read. Refresh and review again.');
+  atlas=fresh;paintAtlas();
+}
+function showWorkspaceKeep(button,dialog,say,reviewAgain){
+  button.hidden=false;say(workspaceKeepReason);
+  button.onclick=async()=>{
+    if(button.disabled||!dialog.open)return;
+    button.disabled=true;
+    try{
+      if(!await keepCurrentSetup(say)||!dialog.open)return;
+      await refreshKeptWorkspaces();if(!dialog.open)return;
+      button.hidden=true;await reviewAgain();
+    }catch(e){say(e.message);}
+    finally{button.disabled=false;}
+  };
+}
+function offerGlobalMoveKeep(workspaceId,to){
+  const dialog=$('workspaceMoveDialog');moveWorkspace.plan=null;
+  $('workspaceMoveApply').hidden=$('workspaceMoveReview').hidden=true;
+  showWorkspaceKeep($('workspaceMoveKeep'),dialog,workspaceMoveNote,async()=>{
+    moveWorkspace.choices=workspaceMoveChoices();
+    const row=moveWorkspace.choices.find(item=>item.workspaceId===workspaceId);
+    if(!row||!workspaceMoveTargets(row.profile).includes(to))throw Error('This workspace or destination has changed. Cancel and choose it again.');
+    $('workspaceMoveSource').value=workspaceId;chooseWorkspace();$('workspaceMoveTarget').value=to;
+    $('workspaceMoveForm').hidden=false;$('workspaceMoveReview').hidden=false;
+    $('workspaceMoveBlockers').hidden=true;
+    await previewWorkspaceMove();
+  });
+}
+
+const profileTools={draft:null,plan:null,busy:false,epoch:0};
+const displayProfile=row=>row?.label||row?.profile||'';
+const profileRow=id=>registry?.profiles.find(row=>row.profile===id)??rows.find(row=>row.profile===id);
+const profileDisplay=id=>displayProfile(profileRow(id))||id;
+const profileToolsAllowed=()=>online&&viewer?.local===true&&may('profiles');
+const bringChoices=target=>(atlas?.items??[]).filter(row=>typeof row.workspaceId==='string'&&row.profile!==target);
+function placeOptions(select,target){
+  const selected=select.value, choices=bringChoices(target), key=JSON.stringify(choices.map(row=>[row.name,row.path,row.profile,row.workspaceId]));
+  if(select.dataset.key===key)return;
+  select.dataset.key=key;
+  select.replaceChildren(new Option('Choose a workspace',''),...choices.map(row=>new Option(`${row.name??row.path} — currently in ${profileDisplay(row.profile)}`,row.workspaceId)));
+  if(choices.some(row=>row.workspaceId===selected))select.value=selected;
+}
+function profileToolError(text=''){const el=$('profileToolsError');el.hidden=!text;put(el,text);}
+function paintProfileTool(ref,row,detail,frozen){
+  const allowed=viewer?.local===true&&may('profiles')&&row.role==='work';
+  ref.profileWorkspaceTools.hidden=!allowed||detail?.can?.addWorkspace!==true&&!may('moveWorkspaces');
+  ref.workspaceAdd.hidden=detail?.can?.addWorkspace!==true;ref.workspaceBring.hidden=!may('moveWorkspaces');
+  ref.workspaceAdd.disabled=frozen||!atlas?.revision;ref.workspaceBring.disabled=frozen||!atlas?.revision||!bringChoices(row.profile).length;
+  ref.renameLabel.hidden=!allowed||detail?.can?.renameLabel!==true;ref.renameLabel.disabled=frozen;
+  const shelf=shelves.get(row.profile);
+  ref.localPluginPanel.hidden=!allowed||detail?.can?.reuseLocalBundle!==true||detail.can.editBundles!==true||shelf?.localUnavailable===true;
+  if(!ref.localPluginPanel.hidden&&ref.localPluginPanel.open&&shelf?.localItems)paintLocalBundles(row.profile,shelf,detail);
+}
+function paintLocalBundles(profile,shelf,detail){
+  const {ref}=shelf, own=Array.isArray(detail?.bundles)?detail.bundles:[];
+  const options=shelf.localItems.filter(item=>typeof item.sourceId==='string'&&!own.some(row=>row.id===item.id&&row.version===item.version));
+  const groups=options.map(item=>({item,here:own.find(row=>row.id===item.id)?.version,profiles:(item.profiles??[]).filter(id=>id!==profile).map(profileDisplay)}));
+  const key=JSON.stringify(groups);if(shelf.localKey===key)return;shelf.localKey=key;
+  put(ref.localPluginStatus,groups.length?'Choose a version to review before changing this profile.':'No other local versions to review. You can still enter an npm package or file.');
+  ref.localPluginRows.replaceChildren(...groups.map(({item,here,profiles})=>{
+    const row=document.createElement('li'), main=document.createElement('div'), title=document.createElement('p'), where=document.createElement('p'), button=document.createElement('button');
+    row.className='row';main.className='row-id';title.className='row-name';where.className='row-line';title.textContent=here?item.id:`${item.id} ${item.version}`;
+    where.textContent=here?`${here} here · ${item.version} ${profiles.length?`in ${profiles.join(', ')}`:'available locally'}`:
+      profiles.length?`Installed in ${profiles.join(', ')}`:'Available locally';
+    button.type='button';button.className='button button-small';button.textContent=here?'Review update':'Review';
+    button.setAttribute('aria-label',`${button.textContent} ${item.id} ${item.version}`);
+    button.onclick=()=>{
+      const live=inventories.get(profile);
+      if(profileToolsAllowed()&&may('upgradeImpact')&&live?.can?.editBundles&&!live.bundles?.some(row=>row.id===item.id&&row.version===item.version))
+        void reviewImpact({kind:'bundle',profile,sourceId:item.sourceId,expectedRevision:revisionOf(profile)});
+    };
+    main.append(title,where);row.append(main,button);return row;
+  }));
+}
+async function localBundles(profile){
+  const shelf=shelves.get(profile), {ref}=shelf??{};
+  if(!profileToolsAllowed()||!shelf||!ref.localPluginPanel.open||shelf.localLoading)return;
+  shelf.localLoading=true;shelf.localItems=null;shelf.localKey=null;
+  put(ref.localPluginStatus,'Reading locally available plugins…');ref.localPluginRows.replaceChildren();
+  try{
+    const r=await get(`profiles/${encodeURIComponent(profile)}/local-bundles`), body=await r.json();
+    if(shelves.get(profile)!==shelf||!profileToolsAllowed())return;
+    if(r.status===403||r.status===404){shelf.localUnavailable=true;ref.localPluginPanel.open=false;ref.localPluginPanel.hidden=true;return;}
+    if(!r.ok||!Array.isArray(body?.items))throw Error(refusal(body,'The Hub could not read local plugins.'));
+    shelf.localItems=body.items;paintLocalBundles(profile,shelf,inventories.get(profile));
+  }catch(e){put(ref.localPluginStatus,e.message);}finally{shelf.localLoading=false;}
+}
+function wireProfileShelf(shelf,profile){
+  const {ref}=shelf;
+  ref.workspaceAdd.onclick=()=>openProfileTools('add',profile);
+  ref.workspaceBring.onclick=()=>openProfileTools('bring',profile);
+  ref.renameLabel.onclick=()=>openProfileTools('rename',profile);
+  ref.localPluginPanel.addEventListener('toggle',()=>{if(ref.localPluginPanel.open)void localBundles(profile);});
+}
+function paintCreateWorkspace(){
+  const box=$('createWorkspace'), allowed=viewer?.local===true&&(may('addWorkspace')||may('moveWorkspaces'));
+  box.hidden=!allowed;
+  if(!allowed)return;
+  $('createWorkAddOption').disabled=!may('addWorkspace');$('createWorkBringOption').disabled=!may('moveWorkspaces')||!bringChoices(null).length;
+  const mode=$('createWorkspaceMode').value;
+  $('createWorkspaceFolderWrap').hidden=mode!=='add';$('createWorkspaceChoiceWrap').hidden=mode!=='bring';
+  $('createWorkspaceFolder').required=mode==='add';$('createWorkspaceChoice').required=mode==='bring';
+  put($('createWorkspaceNote'),mode==='bring'?'This moves a workspace from its current profile. The Hub will ask you to review the move after creating the profile.':
+    mode==='add'?'Adds a new folder without moving an existing workspace. Review it after creating the profile.':'Optional. You can assign a workspace after creating the profile.');
+  if(mode==='bring')placeOptions($('createWorkspaceChoice'),null);
+}
+function createWorkspaceIntent(){
+  if($('createWorkspace').hidden)return null;
+  const mode=$('createWorkspaceMode').value;
+  return mode==='add'&&may('addWorkspace')?{mode,path:$('createWorkspaceFolder').value.trim()}:
+    mode==='bring'&&may('moveWorkspaces')?{mode,workspaceId:$('createWorkspaceChoice').value}:null;
+}
+async function openCreatedWorkspace(profile,intent){
+  if(!intent)return;
+  try{
+    const result=await get('profiles'), data=result.ok?await result.json():null;
+    const spaces=await get('workspaces'), fresh=spaces.ok?await spaces.json():null;
+    if(!profileToolsAllowed()||!data?.profiles?.some(row=>row.profile===profile)||!Array.isArray(fresh?.items))throw Error('The new profile or workspace list could not be read back. Assign the workspace from Profiles after refreshing.');
+    registry=data;atlas=fresh;paint();openProfileTools(intent.mode,profile,intent);
+  }catch(e){bootText($('profileFlash'),`Profile created. ${e.message}`);}
+}
+function openProfileTools(mode,profile,seed={}){
+  const dialog=$('profileToolsDialog'), detail=inventories.get(profile), rename=mode==='rename', bring=mode==='bring';
+  if(!profileToolsAllowed()||dialog.open||profileTools.busy||profileRow(profile)?.role!=='work')return;
+  if(rename?detail?.can?.renameLabel!==true:!atlas?.revision||!(bring?may('moveWorkspaces'):may('addWorkspace')||detail?.can?.addWorkspace===true))return;
+  profileTools.draft={mode,profile,revision:rename?detail.revision:null};profileTools.plan=null;profileToolError();$('profileToolsKeep').hidden=true;
+  const input=$('profileToolsText'), select=$('profileToolsPlace'), title=profileDisplay(profile);
+  $('profileToolsForm').hidden=false;$('profileToolsReview').hidden=true;
+  $('profileToolsTextWrap').hidden=bring;$('profileToolsPlaceWrap').hidden=!bring;
+  input.required=!rename&&!bring;select.required=bring;input.maxLength=rename?64:2000;
+  put($('profileToolsTitle'),rename?'Change display name':bring?'Bring an existing workspace':'Add a folder');
+  put($('profileToolsIntro'),rename?`Only the name shown in Hub changes. The profile ID stays ${profile}.`:bring?`Move an existing workspace into ${title}.`:`Add a folder to ${title} without moving one from another profile.`);
+  put($('profileToolsTextLabel'),rename?'Display name':'Folder path');input.value=rename?detail.label??'':seed.path??'';
+  input.placeholder=rename?profile:'Full folder path';
+  if(bring){placeOptions(select,profile);select.value=seed.workspaceId??'';}
+  const next=$('profileToolsNext');put(next,rename?'Save name':'Review');next.disabled=false;next.hidden=false;
+  dialog.showModal();(bring?select:input).focus();
+}
+async function applyProfileToolsReview(){
+  const d=profileTools.draft,p=profileTools.plan;
+  if(!p||!d)return;
+  if(p.revision!==atlas?.revision){profileToolError('Workspace assignments changed. Close this review and try again.');return;}
+  const to=d.profile;profileTools.plan=null;$('profileToolsNext').disabled=true;
+  const say=message=>profileToolError(message);
+  const done=await submit(d.mode==='bring'?'workspaces/move':'workspaces/add',{planId:p.id,confirm:true},(message,reason)=>{
+    if(workspaceKeepRequired(reason)&&$('profileToolsDialog').open)offerProfileWorkspaceKeep(d,p.workspaceId,p.path);
+    else say(message);
+  });
+  if(!done)return;
+  try{
+    const r=await get('workspaces'), fresh=r.ok?await r.json():null;
+    if(!Array.isArray(fresh?.items)||!fresh.items.some(item=>item.profile===to&&(p.workspaceId?item.workspaceId===p.workspaceId:item.path===p.path)))throw Error();
+    atlas=fresh;paintAtlas();$('profileToolsDialog').close();tell(to,`Workspace now opens in ${profileDisplay(to)}.`);
+    $('createWorkspaceMode').value='';$('createWorkspaceFolder').value='';$('createWorkspaceChoice').value='';paintCreateWorkspace();
+  }catch{say('The Hub finished the change, but the new workspace assignment could not be verified. Refresh before trying again.');}
+}
+async function profileToolsSubmit(){
+  const d=profileTools.draft, dialog=$('profileToolsDialog'), next=$('profileToolsNext');
+  if(!d||!profileToolsAllowed()||profileTools.busy)return;
+  profileTools.busy=true;next.disabled=true;profileToolError();
+  const epoch=profileTools.epoch;
+  try{
+    if(profileTools.plan){await applyProfileToolsReview();return;}
+    const to=d.profile, text=$('profileToolsText').value.trim();
+    if(d.mode==='rename'){
+      if(!d.revision||inventories.get(to)?.can?.renameLabel!==true)return;
+      if(revisionOf(to)!==d.revision)throw Error('The profile changed. Close this form and review its display name again.');
+      const r=await call(`profiles/${encodeURIComponent(to)}/label`,{label:text||null,expectedRevision:d.revision});
+      if(!r.ok)throw Error(refusal(r.body,'The display name could not be saved.'));
+      if(r.body?.profile?.profile!==to)throw Error('The Hub did not confirm the display name.');
+      inventories.set(to,r.body.profile);slowAt=0;dialog.close();void refresh();return;
+    }
+    const bring=d.mode==='bring', prior=bring?bringChoices(to).find(item=>item.workspaceId===$('profileToolsPlace').value):null, revision=atlas?.revision;
+    if(!revision||bring&&!prior||!bring&&!text)return;
+    const response=await call(bring?'workspaces/move/preview':'workspaces/add/preview',bring?{workspaceId:prior.workspaceId,from:prior.profile,to,expectedRevision:revision}:{profile:to,path:text,expectedRevision:revision}),p=response.body;
+    if(epoch!==profileTools.epoch||!dialog.open)return;
+    if(workspaceKeepRequired(p)||(Array.isArray(p?.blockers)&&p.blockers.some(workspaceKeepRequired))){offerProfileWorkspaceKeep(d,prior?.workspaceId,text);return;}
+    if(!response.ok)throw Error(refusal(p,'The Hub could not prepare this workspace review.'));
+    if(!p?.planId||!p.path||revision!==atlas?.revision||(bring?(p.from!==prior.profile||p.to!==to):p.profile!==to))throw Error('The Hub did not return a current workspace plan. Review again.');
+    const blockers=(p.blockers??[]).map(x=>x.reason??x.message).filter(Boolean);
+    $('profileToolsForm').hidden=true;$('profileToolsReview').hidden=false;
+    put($('profileToolsTitle'),bring?'Review workspace move':'Review folder assignment');
+    put($('profileToolsIntro'),bring?`${profileDisplay(prior.profile)} → ${profileDisplay(to)}`:`Add a new workspace to ${profileDisplay(to)}.`);
+    cutoverList($('profileToolsReview'),[p.path,...(p.profilesToStop?.length?[`The Hub will briefly stop ${p.profilesToStop.map(profileDisplay).join(' and ')}.`]:[]),...(!bring&&p.requiresStop===true?[`The Hub will briefly stop ${profileDisplay(to)}.`]:[]),...blockers]);
+    next.hidden=p.canApply!==true||!!blockers.length;
+    if(!next.hidden){profileTools.plan={id:p.planId,path:p.path,workspaceId:prior?.workspaceId,revision};put(next,bring?'Move workspace':'Add folder');}
+    $('profileToolsBack').focus();
+  }catch(e){if(epoch===profileTools.epoch&&dialog.open)profileToolError(e.message);}
+  finally{profileTools.busy=false;next.disabled=$('profileToolsForm').hidden&&!profileTools.plan;}
+}
+function offerProfileWorkspaceKeep(draft,workspaceId,path){
+  const dialog=$('profileToolsDialog');profileTools.plan=null;
+  $('profileToolsForm').hidden=$('profileToolsReview').hidden=$('profileToolsNext').hidden=true;
+  showWorkspaceKeep($('profileToolsKeep'),dialog,profileToolError,async()=>{
+    if(profileTools.draft!==draft)return;
+    if(workspaceId){
+      placeOptions($('profileToolsPlace'),draft.profile);
+      $('profileToolsPlace').value=workspaceId;
+      if(!$('profileToolsPlace').value)throw Error('This workspace is no longer available to move. Refresh and choose another workspace.');
+    }else $('profileToolsText').value=path;
+    $('profileToolsForm').hidden=$('profileToolsNext').hidden=false;
+    put($('profileToolsNext'),'Review');
+    await profileToolsSubmit();
+  });
+}
+function wireProfileTools(){
+  const dialog=$('profileToolsDialog');
+  $('profileToolsForm').onsubmit=e=>{e.preventDefault();void profileToolsSubmit();};
+  $('profileToolsNext').onclick=e=>{if(profileTools.plan){e.preventDefault();void profileToolsSubmit();}};
+  $('profileToolsBack').onclick=()=>dialog.close();
+  dialog.addEventListener('close',()=>{profileTools.epoch++;profileTools.draft=null;profileTools.plan=null;});
+  $('createWorkspaceMode').onchange=paintCreateWorkspace;
+}
+
+wireProfileTools();
 wireProfileSetup();
 wireImpact();
 wireWorkspaceMove();

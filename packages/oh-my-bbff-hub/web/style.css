@@ -2196,3 +2196,18 @@ a.button {
   .connection-rows .link-row { grid-template-columns: minmax(0,1fr); gap: 3px; }
   .connection-rows .link-url { text-align: left; }
 }
+
+/* Scoped profile-management controls, inside the existing profile disclosures. */
+.profile-workspace-step, .profile-local-plugins, .profile-rename { margin-top: 12px; }
+.profile-workspace-step { grid-column: 1 / -1; min-width: 0; }
+.profile-workspace-step .bootstrap-field { margin-top: 8px; }
+.profile-workspace-step .field { width: 100%; min-width: 0; }
+.profile-aux-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.profile-aux-actions .button, .profile-tools-form .field { min-height:44px; }
+.profile-tools-form { display:grid; gap:8px; margin-top:12px; }
+.profile-tools-form :is(input,select) { min-width:0; width:100%; }
+.profile-sync-group { padding:8px 0; border-top:1px solid var(--dsw-alias-border-l2); }
+.profile-sync-group .cutover-list { overflow-wrap:anywhere; }
+.profile-local-plugins .rows { margin-top:6px; }
+.profile-local-plugins .row { display:flex; justify-content:space-between; gap:8px; }
+.profile-local-plugins .row-id { min-width:0; overflow-wrap:anywhere; }

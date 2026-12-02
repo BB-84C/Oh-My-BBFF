@@ -297,6 +297,15 @@
                 <form id="profileForm" class="bootstrap-source-form">
                   <label class="bootstrap-field" for="profileName">Name<input id="profileName" class="field" name="profile" placeholder="For example, research" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
                   <label id="profileSourceWrap" class="bootstrap-field" for="profileSource" hidden>Start from<select id="profileSource" class="field field-select"></select></label>
+                  <details id="createWorkspace" class="native profile-workspace-step" hidden>
+                    <summary>Workspaces (optional)</summary>
+                    <label class="bootstrap-field">Workspace setup<select id="createWorkspaceMode" class="field field-select">
+                      <option value="">Assign later</option><option id="createWorkAddOption" value="add">Add a folder</option><option id="createWorkBringOption" value="bring">Bring an existing workspace</option>
+                    </select></label>
+                    <label id="createWorkspaceFolderWrap" class="bootstrap-field" hidden>Folder path<input id="createWorkspaceFolder" class="field" placeholder="Full folder path"></label>
+                    <label id="createWorkspaceChoiceWrap" class="bootstrap-field" hidden>Existing workspace<select id="createWorkspaceChoice" class="field field-select"></select></label>
+                    <p id="createWorkspaceNote" class="shelf-note"></p>
+                  </details>
                   <button id="profileCreate" class="button button-primary" type="submit">Create profile</button>
                 </form>
                 <div id="profileSourceIssue" class="unit-error unit-caution bootstrap-source-issue" role="status" hidden>
@@ -468,7 +477,7 @@
           <div class="cutover-actions">
             <button id="workspaceMoveBack" class="button" type="button">Cancel</button>
             <button id="workspaceMoveReview" class="button button-primary" type="submit" form="workspaceMoveForm">Review move</button>
-            <button id="workspaceMoveApply" class="button button-primary" type="button" hidden>Move workspace</button>
+            <button id="workspaceMoveKeep" class="button button-primary" type="button" hidden>Keep this setup</button><button id="workspaceMoveApply" class="button button-primary" type="button" hidden>Move workspace</button>
           </div>
         </div>
       </dialog>
@@ -480,6 +489,19 @@
           <div class="cutover-actions"><button id="sensitiveBack" class="button" type="button" autofocus>Cancel</button><button id="sensitiveConfirm" class="button button-primary" type="button" hidden></button></div>
         </div>
       </dialog>
+      <dialog id="profileToolsDialog" class="cutover-dialog" aria-labelledby="profileToolsTitle" aria-describedby="profileToolsIntro">
+        <div class="cutover-dialog-body">
+          <h4 id="profileToolsTitle"></h4><p id="profileToolsIntro"></p>
+          <form id="profileToolsForm" class="profile-tools-form">
+            <label id="profileToolsTextWrap" class="bootstrap-field"><span id="profileToolsTextLabel"></span><input id="profileToolsText" class="field" autocomplete="off"></label>
+            <label id="profileToolsPlaceWrap" class="bootstrap-field" hidden>Workspace<select id="profileToolsPlace" class="field field-select"></select></label>
+          </form>
+          <ul id="profileToolsReview" class="cutover-list" hidden></ul>
+          <p id="profileToolsError" class="unit-flash" role="alert" hidden></p>
+          <div class="cutover-actions"><button id="profileToolsBack" class="button" type="button" autofocus>Cancel</button><button id="profileToolsKeep" class="button button-primary" type="button" hidden>Keep this setup</button><button id="profileToolsNext" class="button button-primary" type="submit" form="profileToolsForm">Review</button></div>
+        </div>
+      </dialog>
+
     </main>
 
     <footer class="colophon">
@@ -529,10 +551,20 @@
           <ul class="bundles" data-ref="nativeRows"></ul>
         </details>
         <p class="shelf-note" data-ref="lock" hidden></p>
+        <details class="native profile-local-plugins" data-ref="localPluginPanel" hidden>
+          <summary>Locally available plugins</summary>
+          <p class="shelf-note" data-ref="localPluginStatus" role="status"></p>
+          <ul class="rows" data-ref="localPluginRows"></ul>
+        </details>
         <form class="inline-form" data-ref="addForm" hidden>
-          <input class="field" name="spec" data-ref="spec" placeholder="Plugin package name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200" required>
+          <input class="field" name="spec" data-ref="spec" placeholder="npm package or file: URL" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="200" required>
           <button class="button" type="submit" data-ref="add">Add</button>
         </form>
+        <details class="native profile-workspace-step" data-ref="profileWorkspaceTools" hidden>
+          <summary>Workspaces</summary>
+          <div class="profile-aux-actions"><button class="button" type="button" data-ref="workspaceAdd">Add a folder</button><button class="button" type="button" data-ref="workspaceBring">Bring an existing workspace</button></div>
+        </details>
+        <button class="button profile-rename" type="button" data-ref="renameLabel" hidden>Change display name</button>
         <div class="actions phase-profile-delete" data-ref="deleteActions" hidden><button class="button action-stop" type="button" data-ref="deleteProfile">Review removal</button></div>
         <p class="unit-flash" data-ref="flash" role="alert" hidden></p>
         <div class="actions" data-ref="syncActions" hidden>
