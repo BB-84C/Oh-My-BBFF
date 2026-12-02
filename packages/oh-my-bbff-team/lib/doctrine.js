@@ -63,14 +63,19 @@ export function orchestratorDoctrine(catalog,{nativeSubagent=true,teamAvailable=
   values.nativeEscapeText=nativeSubagent?render('nativeEscape',values,settings):''
   return render('orchestrator',values,settings)
 }
-export function leaderDoctrine(catalog,{roster=[],settings={},activeFormation=null,formation=null}={}) {
-  // Only configuration belongs in the stable prefix. Status, pressure and reports
-  // remain live tool data; changing them must not invalidate the prompt cache.
+export function leaderAssignments(catalog,{roster=[],activeFormation=null,formation=null}={}) {
+  // Change-only runtime facts: don't render busy/idle, context pressure or reports.
   const rosterText=roster.length?[...roster].sort((a,b)=>String(a.name).localeCompare(String(b.name),'en')).map(member=>{
     const model=memberModelText(member,catalog),standingFunction=String(member.function||'').replace(/\s+/g,' ').trim()
     return '- '+member.name+(member.role?' ['+member.role+']':' [no role]')+(model?' · '+model:'')+(standingFunction?' · function: '+standingFunction:'')+(member.assist?' · helper for '+member.assist:'')+(member.address&&member.address!==member.name?' · native address '+member.address+' (Team alias; use it with send_message)':'')
   }).join('\n'):'- (no teammates yet)'
-  const values=context(catalog,settings,{roster:rosterText,activeFormation:(activeFormation||'(none)')+(formation?' · '+formation.seats.map(seat=>seat.seat+' → '+String(seat.function).replace(/\s+/g,' ')+' ['+seat.role+'/'+(seat.model||'preferred')+']').join('; '):'')})
+  const formationText=(activeFormation||'(none)')+(formation?' · '+formation.seats.map(seat=>seat.seat+' → '+String(seat.function).replace(/\s+/g,' ')+' ['+seat.role+'/'+(seat.model||'preferred')+']').join('; '):'')
+  return `Active formation: ${formationText}\n\nTeam assignments (name · role · selected model tier · standing function):\n${rosterText}`
+}
+export function leaderDoctrine(catalog,{settings={}}={}) {
+  // Saved custom templates still get meaningful expansions, without changing
+  // their surrounding text or persisting a settings migration.
+  const values=context(catalog,settings,{roster:'See Team assignments in the current runtime context.',activeFormation:'See Active formation in the current runtime context.'})
   values.namingRule=render(settings.memberNaming==='seat'?'namingSeat':'namingFunction',values,settings)
   values.leaderMode=render(settings.nestingMode==='helpers'?'leaderHelpers':'leaderNested',values,settings)
   return render('leader',values,settings)

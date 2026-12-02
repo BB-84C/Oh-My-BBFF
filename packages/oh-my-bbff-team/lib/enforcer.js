@@ -17,7 +17,7 @@ import { classify, teamEnabled } from './classify.js'
 // Native list_agents (dsh-tool-subagent-control; SDK NATIVE_TOOL_EFFECTS row) is replaced by bbff_team_roster in Team trees.
 export const LIST_AGENTS_TOOL = 'list_agents'
 export const LIST_AGENTS_DENIAL = 'Native list_agents is disabled in Oh-My-BBFF Team trees: it reads the whole session log of every agent on each call. Use bbff_team_roster for every agent name or path, status, description, role, model and dispatcher (it answers from the Team ledger). send_message and wait_agent work as usual.'
-import { childDoctrine, leaderDoctrine, memberDoctrine, orchestratorDoctrine } from './doctrine.js'
+import { childDoctrine, leaderAssignments, leaderDoctrine, memberDoctrine, orchestratorDoctrine } from './doctrine.js'
 import { effectiveRootMode } from './session-modes.js'
 import { routeForBinding, resolveBindingModel, routeOptions } from './models.js'
 import { routeText } from './catalog.js'
@@ -150,8 +150,7 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
       const effective = effectiveRootMode(stored, cls.position === 'lead')
       if (effective === 'off') return ''
       if (effective === 'orchestrator') return orchestratorDoctrine(catalog, { teamAvailable: cls.position === 'lead', settings: renderSettings })
-      const formationState = getFormationState(agent)
-      return leaderDoctrine(catalog, { roster: rosterFor(agent), settings: renderSettings, activeFormation: formationState.activeFormation, formation: formationState.formations?.find(item => item.id === formationState.activeFormation && Array.isArray(item.seats) && !item.diagnostics?.length) })
+      return leaderDoctrine(catalog, { settings: renderSettings })
     }
     switch (cls.position) {
       case 'foreign': return ''
@@ -163,6 +162,28 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
       case 'child': return role ? childDoctrine(role, catalog, { settings: renderSettings }) : ''
       default: return ''
     }
+  }
+
+  /** The same visibility rule as the Leader doctrine, rechecked for each request. */
+  function installLeaderAssignments(agent, record) {
+    const prompt = agentService(agent, 'systemPrompt', 'context')
+    if (!prompt) return
+    const { orderKey } = promptSectionConvention('subagent-delegation')
+    record.disposers.push(prompt.context({
+      name: 'bbff-team.leader-assignments', order: prompt.getContextOrder(orderKey) + 1, interpolate: false, required: true,
+      text: assembly => {
+        if (assembly.scope !== agent) return ''
+        try {
+          return withTeamRead(() => {
+            if (apps.get(agent) !== record || record.suspended || classifyBound(agent).position !== 'lead' || sessionModes?.diagnostics?.().failedLoad || !toolVisible(agent, 'bbff_team_dispatch')) return ''
+            if (effectiveRootMode(sessionModes?.get(agent.id) ?? 'auto', true) !== 'leader') return ''
+            const { activeFormation, formations } = getFormationState(agent)
+            const formation = formations?.find(item => item.id === activeFormation && Array.isArray(item.seats) && !item.diagnostics?.length)
+            return leaderAssignments(getCatalog(agent), { roster: rosterFor(agent), activeFormation, formation })
+          })
+        } catch (error) { warn('leader assignments context failed', error); return '' }
+      },
+    }))
   }
 
   function toolVisible(agent, name) {
@@ -515,6 +536,9 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
         record.doctrineInstalled = false
         warn('systemPrompt.section failed', error)
       }
+    }
+    if (cls.position === 'lead' && record.doctrineInstalled) {
+      try { installLeaderAssignments(agent, record) } catch (error) { warn('leader assignments registration failed', error) }
     }
     try { installListAgentsGuard(agent, record) } catch (error) { warn('list_agents guard failed', error) }
     if (cls.position !== 'member' && cls.position !== 'child') return record

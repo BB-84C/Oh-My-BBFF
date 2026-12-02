@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.13 — stable Lead prompt during assignment changes
+
+- Hiring, rebinding and applying a formation update a Lead-only runtime-context snapshot rather than rewriting the system prompt. Role guidance stays in the prompt. `bbff_team_roster` remains the source for live status.
+- Custom Lead templates still accept `{{roster}}` and `{{activeFormation}}`. They render pointers to the corresponding runtime facts instead of embedding those facts in the system prompt. Saved template text and settings are not rewritten.
+
 ## 1.0.12 — member-view change notifications
 
 - The public Team service now exposes an optional monotonic revision and change subscription so consumers can refresh after binding, formation and role configuration commits without timer-driven roster rebuilds.
