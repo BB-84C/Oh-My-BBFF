@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {execFileSync,spawn} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {randomInt,randomUUID} from 'node:crypto';
 import {zstdCompressSync} from 'node:zlib';
 import {waitProcessExit} from '../lib/native-handle.mjs';
 import {ensureAdminGrant,provisionAdminEscape} from '../lib/admin-provision.mjs';
@@ -41,6 +41,20 @@ const gated={skip:!entry?'Set DSH_HUB_NATIVE_TEST_ENTRY to installed DSH native 
 const json=(path,v)=>writeFile(path,JSON.stringify(v,null,2)+'\n');
 const load=async p=>JSON.parse(await readFile(p,'utf8'));
 async function ephemeral(){const s=createServer().listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise((yes,no)=>s.close(e=>e?no(e):yes()));return p;}
+async function reviewedEntryPair(excluded){
+  // Keep the deterministic adjacent B destination out of the fixture host's
+  // dynamic-port allocation (on this host it can be in the low thousands).
+  for(let attempt=0;attempt<24;attempt++){
+    const port=randomInt(42000,48999), held=[];
+    if(port===excluded||port+1===excluded)continue;
+    try{
+      for(const p of [port,port+1]){const s=createServer();s.listen({host:'127.0.0.1',port:p,exclusive:true});await once(s,'listening');held.push(s);}
+      return port;
+    }catch(e){if(!['EACCES','EADDRINUSE'].includes(e.code))throw e;}
+    finally{await Promise.all(held.map(s=>new Promise((yes,no)=>s.close(e=>e?no(e):yes()))));}
+  }
+  throw Error('No fixture pair for the reviewed B browser origins');
+}
 async function sample(){
   const nativeFile=await realpath(entry), req=createRequire(nativeFile), mod=name=>import(pathToFileURL(req.resolve(name)).href);
   const [boot,bundles]=await Promise.all([mod('@deepseek-ai/dsh-app-boot'),mod('@deepseek-ai/dsh-official-bundles')]);
@@ -240,7 +254,7 @@ async function stageOptionB({admin=false,plugins=false}={}){
     await json(join(f.paths.legacy,'workspace.json'),{unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}});
     await json(join(f.paths.legacy,'schedule.json'),{unit:{name:'schedule',version:2},global:null,tables:{tasks:{}}});
   }
-  const entryPort=await ephemeral();f.restore.instances.web.publicPort=entryPort;
+  const entryPort=await reviewedEntryPair(f.port);f.restore.instances.web.publicPort=entryPort;
   await json(join(f.home,'hub','state.json'),f.restore);
   await mkdir(join(f.home,'hub','run'));await mkdir(join(f.home,'profiles','bbff-hub'));
   await writeFile(join(web,'cordis.patch.yml'),'- id: client-hmr\n  disabled: true\n');
