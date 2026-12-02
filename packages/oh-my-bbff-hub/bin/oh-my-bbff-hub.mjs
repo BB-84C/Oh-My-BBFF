@@ -7,7 +7,8 @@ import {resolveDshHome} from '../lib/hub-paths.js';
 import {controlService,recordServiceError} from '../lib/service.mjs';
 import {readFile} from 'node:fs/promises';
 
-import {managedCommand,readManagement,managementPath} from '../lib/managed.mjs';
+import {managedCommand,readManagement,managementPath,nativeService} from '../lib/managed.mjs';
+import {approvedRecycleExit,cutoverJournal,pendingRecycleApproval,successorEnvironment} from '../lib/cutover.mjs';
 import {realpath} from 'node:fs/promises';
 import {sameIdentity} from '../lib/windows.mjs';
 const commands=['setup','uninstall','status','pair'];
@@ -46,10 +47,23 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
     registration=await readManagement(home);
     if(!registration||registration.config.hubPort!==opt('port')||registration.entry!==values['dsh-entry']||!values['service-id'])throw Error('Hub task configuration changed');
   }
-  const cfg=registration?.config;
+  const cfg=registration?.config, serviceId=values['service-id'];
+  const successor=process.env[successorEnvironment];
+  delete process.env[successorEnvironment]; // do not pass the wrapper hint to DSH or probes
+  const pendingApproval=async expected=>pendingRecycleApproval(await cutoverJournal(home).read(),expected);
+  if(successor){
+    // No last-exit hint can revive an unregistered, disabled or already
+    // consumed operation. This reads the exact Scheduler task; it never enables it.
+    if(!registration||successor!==serviceId||!await pendingApproval())return;
+    const task=await nativeService(registration)('status');
+    if(!task.installed||task.enabled!==true||task.serviceId!==serviceId||task.runtime?.running!==false||task.runtime.listenerMissing||!await pendingApproval())return;
+  }
+  const approvedRecycle=registration?async expected=>{
+    if(!process.exitCode&&await pendingApproval(expected))process.exitCode=approvedRecycleExit;
+  }:undefined;
   const startup=registration?await (await import('../lib/cutover-native.mjs')).runCutoverWorker({home,port:cfg.hubPort,registration,serviceId:values['service-id']}):null;
   const overlays=startup?.phase==='applied'?startup.exact.input.overlayFiles:cfg?.overlayFiles;
-  const hub=await serveHub({home,registration,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
+  const hub=await serveHub({home,registration,approvedRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
   process.once('SIGINT',()=>void hub.close());process.once('SIGTERM',()=>void hub.close());
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }

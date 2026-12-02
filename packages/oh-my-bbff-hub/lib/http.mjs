@@ -74,7 +74,12 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
           res.writeHead(200,{...baseHeaders,'Content-Type':'text/plain; charset=utf-8'});res.end(text);return;
         }
         if(!migration)return path==='/api/v1/cutover'&&method==='GET'?send(res,200,{available:false}):send(res,404,{code:'NOT_FOUND'});
-        const answer=await migration.call({method,path,session,browserOwner:localValue?.startsWith('v2.')===true,body:async()=>{
+        const answer=await migration.call({method,path,session,browserOwner:localValue?.startsWith('v2.')===true,afterReply:fn=>{
+          // Once approval is durable, a disconnected browser cannot cancel it.
+          // Let the 202 flush (or its socket close) before shutting down HTTP.
+          const done=()=>{res.off('finish',done);res.off('close',done);setImmediate(fn);};
+          if(res.destroyed||res.writableFinished)done();else{res.once('finish',done);res.once('close',done);}
+        },body:async()=>{
           if(method!=='POST'||!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return null;
           try{return await readBody(req);}catch{return null;}
         }});

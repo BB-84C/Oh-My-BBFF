@@ -66,9 +66,9 @@ test('slow Undo draft queues immediately and polling returns that operation fing
 test('blocker prevents all stops; exact confirmed digest survives fresh service and enters only approved journal phase',async()=>{
   const home=await makeHome(), pid=31;
   const blockers=[{profile:'stock',pid:42,label:'Stock Web'}];
-  let stopped=false, restarted=0, native=0, epoch=0, resumes=0;
+  let stopped=false, restarted=0, native=0, epoch=0, resumes=0, recycleApproval;
   const deps={home,config:{},topology:()=> 'legacy',inspect:async()=>({stamp:String(stopped),prior:{state:'original'},blockers,stop:stopped?[]:[{profile:'web',pid}]}),draft:async()=>({policy:'plan'}),
-    exact:async()=>({binding:{value:epoch},public:{policy:'exact'}}),async quiesce(){stopped=true;},async recycle(){restarted++;},async resume(){stopped=false;resumes++;}};
+    exact:async()=>({binding:{value:epoch},public:{policy:'exact'}}),async quiesce(){stopped=true;},async recycle(approved){recycleApproval=approved;restarted++;},async resume(){stopped=false;resumes++;}};
   let c=await createCutover(deps);
   let [,view]=await api(c,'preview',{direction:'apply'});
   assert.deepEqual(view.blockers,[{profile:'stock',pid:42,label:'Stock Web',manual:true}]);assert.equal(view.can.prepare,false);
@@ -95,6 +95,7 @@ test('blocker prevents all stops; exact confirmed digest survives fresh service 
   assert.equal((await api(c,'apply',{planId:view.plan.id,confirm:true}))[0],202);
   await eventually(()=>restarted===2);
   const durable=await cutoverJournal(home).read();assert.equal(durable.phase,'applying');assert.equal(durable.plan.id,view.plan.id);
+  assert.deepEqual(recycleApproval,{operationId:durable.operation.id,planId:durable.plan.id,direction:'apply'});
   await executeCutover({home,async apply(record,step){native++;assert.equal(record.plan.id,durable.plan.id);await step('profile-state');},rollback:()=>assert.fail()});
   await executeCutover({home,apply:()=>assert.fail('Routine restart cannot re-run migration')});
   const latest=JSON.parse(await readFile(join(home,'hub','cutover.json'),'utf8'));

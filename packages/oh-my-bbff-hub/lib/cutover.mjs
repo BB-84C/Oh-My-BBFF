@@ -59,6 +59,14 @@ export function terminalPartitionMatches(partition,switchReceipt){
     (partition.phase==='armed'&&switchReceipt.phase==='applied'&&exact.direction==='apply'||partition.phase==='rolled-back'&&switchReceipt.phase==='rolled-back'&&exact.direction==='rollback');
 }
 const offWork=r=>['applying','rolling-back'].includes(r?.phase)||r?.phase==='held'&&!!r.accepted;
+// Contract with the existing Scheduler action wrapper; ordinary exits do not use this.
+export const approvedRecycleExit=75;
+export const successorEnvironment='BBFF_HUB_SWITCH_SUCCESSOR';
+export function pendingRecycleApproval(r,expected){
+  if(!r?.accepted||r.mutated||r.worker||r.plan?.exact!==true||r.exact?.direction!==r.direction||r.operation?.state!=='pending'||r.operation.direction!==r.direction)return false;
+  if(!['apply','rollback'].includes(r.direction)||r.phase!==(r.direction==='apply'?'applying':'rolling-back')||!HEX.test(r.plan.id??'')||!/^[a-f0-9-]{36}$/.test(r.operation.id??''))return false;
+  return !expected||expected.operationId===r.operation.id&&expected.planId===r.plan.id&&expected.direction===r.direction;
+}
 
 export function validateCutoverInput(raw,home,hubPort){
   if(!keys(raw,['workProfiles','defaultProfile','workspaceRules','memory','overlayFiles','instances'],['escapePort','hubHttpsPort'])||
@@ -164,7 +172,7 @@ export async function createCutover({home,topology,config,bootstrap=false,switch
     await save({...next,phase:'failed',progress:progress('preview','failed',next.direction,!!next.plan.recovery),operation:{...next.operation,state:'failed',error:{code:e.code??'CUTOVER_PREPARE_FAILED',message:e.message}}});
   };
   let checkingTarget;
-  async function call({method,path,session,body,browserOwner=false}){
+  async function call({method,path,session,body,browserOwner=false,afterReply=setImmediate}){
     if(method==='GET'&&path==='/api/v1/cutover')return [200,await view()];
     if(method==='GET'&&path==='/api/v1/cutover/checks'&&checks){
       checkingTarget??=Promise.resolve().then(checks).finally(()=>{checkingTarget=null;});
@@ -279,7 +287,9 @@ export async function createCutover({home,topology,config,bootstrap=false,switch
       // every exact check before its mutation marker or any authoritative write.
       const {worker,session:legacySession,recoveryError,...prior}=current;
       const next={...prior,accepted:new Date().toISOString(),phase:route==='apply'?'applying':'rolling-back',progress:progress('verify','running',route,!!current.plan.recovery),operation:{id:randomUUID(),direction:route,state:'pending',error:null}};
-      queued=null;await save(next);setImmediate(()=>void recycle().catch(onError));return [202,{operationId:next.operation.id}];
+      queued=null;await save(next);
+      const approved={operationId:next.operation.id,planId:next.plan.id,direction:next.direction};
+      afterReply(()=>void recycle(approved).catch(onError));return [202,{operationId:next.operation.id}];
     });}catch(e){if(e.status)return [e.status,{code:e.code,...e.details}];throw e;}
   }
   return {call,frozen};

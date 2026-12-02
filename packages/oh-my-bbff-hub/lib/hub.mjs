@@ -44,7 +44,7 @@ import {openWorkspaceMoves} from './workspace-move-controller.mjs';
 import {readStorages} from './storage-domains.mjs';
 import {navigationForHub,resolveOpenIntent} from './hub-open-intent.mjs';
 import {normalizeDreamingManage,writesDreaming} from './dreaming-manage.mjs';
-import {createCutover,cutoverTopology,cutoverFrozen,cutoverJournal,terminalPartitionMatches,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput} from './cutover.mjs';
+import {createCutover,cutoverTopology,cutoverFrozen,cutoverJournal,terminalPartitionMatches,consumeRepairRequest,finishRepairedCutover,ownedDescendants,readCutoverInput,timeCutover} from './cutover.mjs';
 
 const failure=(code,status=409)=>Object.assign(Error(code),{code,status});
 const keys=(x,...wanted)=>x&&Object.keys(x).length===wanted.length&&wanted.every(k=>Object.hasOwn(x,k));
@@ -1031,7 +1031,20 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   }
   let timer,startLegacy,legacyRoutes,legacyRouteTimer,legacyHandleTimer;
   let closing;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearInterval(legacyRouteTimer);clearInterval(legacyHandleTimer);tunnels?.stop();const drain=fleet?.close()??supervisor?.close();void legacyProof?.close();await gate?.close();api.closeIdleConnections();await new Promise(resolve=>api.close(resolve));await drain;if(browserServer){browserServer.closeAllConnections();await new Promise(done=>browserServer.close(done));}await legacyRefresh;await rescue?.close();})();
+  const close=({switching=false}={})=>closing??=(async()=>{
+    clearInterval(timer);clearInterval(legacyRouteTimer);clearInterval(legacyHandleTimer);tunnels?.stop();
+    const drain=fleet?.close()??supervisor?.close();void legacyProof?.close();
+    await timeCutover('close.gate',()=>gate?.close());
+    const httpClosed=new Promise(resolve=>api.close(resolve));
+    api.closeIdleConnections();
+    // The accepted reply already flushed, and cutover fences mutations.
+    // A persistent or half-open HTTP read cannot hold the old action open.
+    if(switching)api.closeAllConnections();
+    await timeCutover('close.http',()=>httpClosed);
+    await timeCutover('close.fleet',()=>drain);
+    if(browserServer){browserServer.closeAllConnections();await new Promise(done=>browserServer.close(done));}
+    await legacyRefresh;await rescue?.close();
+  })();
   try{
     const requested=hubPaths(home,profile);
     let actualHome;
@@ -1160,7 +1173,10 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         }
         const inspectWith=a=>inspectCutover({home:actualHome,port,snapshot:store.snapshot,adapter:a,hubIdentity:id});
         const inspect=()=>inspectWith(adapter), observeInspect=fleet?()=>fleet.observe(inspectWith):inspect;
-        const recycle=async()=>{await close();}; // the registered task supplies the next verified boot
+        const recycle=async approved=>{
+          await timeCutover('recycle.close',()=>close({switching:!!approved}));
+          if(approved)await options.approvedRecycle?.(approved);
+        }; // un-signalled drains still use the registered minute trigger
         cutover=await createCutover({home:actualHome,config:input,bootstrap:options.registration.config.profile==='web',topology:()=>cutoverTopology(store.snapshot()),switchBlocker:()=>{
            const s=store.snapshot();
            if(!keptWebLayout(s)||!Object.keys(s.instances).some(key=>keptWebCopy(s,key)))return null;
