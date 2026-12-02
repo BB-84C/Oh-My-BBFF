@@ -38,6 +38,7 @@
     "scripts/run-door-hidden.vbs",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "docs/RECOVERY.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
