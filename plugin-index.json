@@ -54,6 +54,17 @@
       },
       "versions": [
         {
+          "version": "1.1.0",
+          "publishTimestamp": 1796274908,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2"
+          }
+        },
+        {
           "version": "1.0.4",
           "publishTimestamp": 1796003289,
           "source": {
@@ -139,6 +150,17 @@
       },
       "versions": [
         {
+          "version": "1.0.18",
+          "publishTimestamp": 1796274926,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2"
+          }
+        },
+        {
           "version": "1.0.5",
           "publishTimestamp": 1796003299,
           "source": {
@@ -212,6 +234,17 @@
         ]
       },
       "versions": [
+        {
+          "version": "1.0.14",
+          "publishTimestamp": 1796274923,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2"
+          }
+        },
         {
           "version": "1.0.5",
           "publishTimestamp": 1796003302,
@@ -287,6 +320,17 @@
       },
       "versions": [
         {
+          "version": "1.0.16",
+          "publishTimestamp": 1796275014,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2"
+          }
+        },
+        {
           "version": "1.0.5",
           "publishTimestamp": 1796003337,
           "source": {
@@ -349,6 +393,17 @@
         ]
       },
       "versions": [
+        {
+          "version": "1.0.1",
+          "publishTimestamp": 1796274897,
+          "source": {
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.2"
+          }
+        },
         {
           "version": "1.0.0",
           "publishTimestamp": 1794705030,
