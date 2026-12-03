@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {realpath,writeFile} from 'node:fs/promises';
 import {makeHandleAdapter} from '../lib/native-handle.mjs';
 const [root,evidence]=process.argv.slice(2), scope=(await realpath(root)).toLowerCase();
-assert.match(scope,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]pack-[0-9a-f]{12}(?:-[a-z0-9-]+)?$/);
+assert.match(scope,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]pack-[0-9a-f]{12}(?:-[a-z0-9-]+)?|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+)$/);
 const adapter=makeHandleAdapter(), hits=[];
 for(const row of adapter.scan('fixture-residue')){
   if(row.pid===process.pid||!/^(?:node|dsh|wscript|cscript)\.exe$/i.test(row.image))continue;

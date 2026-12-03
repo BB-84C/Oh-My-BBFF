@@ -6,7 +6,7 @@ import {inlineArchiveOverlay,assertArchiveOverlay,archivePolicyFor} from '../lib
 import {overlayFor} from '../lib/partition-launch.mjs';
 
 const scratch=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/archive-policy'));
-assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]/i);
+assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 
 test('legacy Memory and a failed optional capability probe keep the worker overlay unchanged',async()=>{
   const {probeDreamingArchiveCapability}=await import('../lib/dreaming-archive-policy.mjs');
