@@ -43,8 +43,16 @@ export function linuxGenerations({paths,adapter,matches}){
       await manager.run(['--unit='+unit,'--collect','--service-type=exec','--expand-environment=no','--property=Restart=no','--property=KillMode=mixed','--property=TimeoutStopSec=5s','--property=UMask=0077',
         '--property=StandardOutput=append:'+path,'--property=StandardError=inherit','--working-directory='+paths.cwd,
         ...Object.entries(safe).map(([k,v])=>`--setenv=${k}=${v}`),'--',spec.exe,...spec.args]);
-      const observed=await observe(await manager.info(unit,props),spec,unit);if(!observed)throw Error('Linux generation exited during launch');
-      return persist(spec,observed);
+      try{
+        const observed=await observe(await manager.info(unit,props),spec,unit);if(!observed)throw Error('Linux generation exited during launch');
+        return await persist(spec,observed);
+      }catch(error){
+        // A successful StartTransientUnit owns this never-reused generation
+        // name, even if the subsequent read or receipt write failed.
+        try{await manager.ctl(['stop','--',unit],{timeout:12000});}
+        catch(cleanup){throw new AggregateError([error,cleanup],'Linux generation verification and exact-unit cleanup failed');}
+        throw error;
+      }
     },
     async adopt(row,spec){
       if(closed)return unknown;
