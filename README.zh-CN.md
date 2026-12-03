@@ -148,6 +148,8 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
 
 需要 **Windows** 和 DeepSeek Harness `0.2.2-rc.2` 或更新版本。请按所用 DSH 版本的要求安装 Node.js。Hub 已在 `0.2.2-rc.2` 和 `0.2.2-rc.5` 上测试。
 
+Hub 0.8.13 在启动或重启 profile 前会检查合并后的模型配置，拒绝会让默认模型或 Dreaming 模型缺少提供方的变更。
+
 下面这些步骤有一段两分钟的演示视频（无声）：[中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4) · [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4)
 
 1. 将 Hub 命令包安装到专用的 `bbff-hub` 命令 profile 中（`bbff-hub` 仅用于分发命令行指令，请勿往里面安装业务插件）：

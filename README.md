@@ -148,6 +148,8 @@ Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BB
 
 Requires **Windows** and DeepSeek Harness `0.2.2-rc.2` or newer. Follow the Node.js requirements for your DSH release. The Hub was tested on `0.2.2-rc.2` and `0.2.2-rc.5`.
 
+Hub 0.8.13 checks the composed model configuration before restarting or starting a profile and refuses changes that would leave the default or Dreaming model without its provider.
+
 A two-minute walkthrough of these steps (no audio): [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4) · [中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4)
 
 1. Install the Hub command bundle into its dedicated `bbff-hub` profile (do not install application plugins into `bbff-hub`):
