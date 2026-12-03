@@ -7,10 +7,12 @@ import {bootstrapTopology,keptWebLayout,keptWebCopy,workspaceAuthority} from './
 import {vetPartitionPath} from './migrate-storages.mjs';
 import {createServer as reserveSocket} from 'node:net';
 import {readDoorRegistration} from './door-control.mjs';
+import {readLinuxDoor} from './linux-door-control.mjs';
 import {doorLink} from './door-link.mjs';
 import {doorManagement} from './door-managed.mjs';
 import {optionalLaunchRouting,routingOverlay,assertForeignRouting} from './foreign-routing.mjs';
 import {containsPath} from './workspace-routing.js';
+import {lexicalPathKey,physicalWriteRoot,sameWriteRoot} from './path-identity.mjs';
 import {lstat,open as openFile,readFile,realpath,mkdir,rename,unlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -87,7 +89,7 @@ function fleetWriters(sample,rows,hasHandle){
   const owned=new Map();
   for(const [key,row] of rows){
     const p=row.process;
-    if(p?.ownerId===sample.ownerId&&p?.sessionId===sample.sessionId&&hasHandle(key,row))owned.set(p.pid,p);
+    if(p?.ownerId===sample.ownerId&&(sample.platform==='linux'||p?.sessionId===sample.sessionId)&&hasHandle(key,row))owned.set(p.pid,p);
   }
   const descendant=ownedDescendants(sample,owned);
   return {rows:sample.processes.filter(x=>(!x.ownerId||x.ownerId===sample.ownerId)&&!sameIdentity(x,owned.get(x.pid))&&!descendant(x)),pids:sample.uninspectablePids??[]};
@@ -158,17 +160,15 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     return {storageRoot:dir,activationDigest:createHash('sha256').update(JSON.stringify([workspaceAuthority(snapshot()),key,dir,String(birth.dev),String(birth.ino)])).digest('hex')};
   }
   async function physicalRoot(dir){
-    if(!dir)return null;
-    try{const st=await lstat(dir);if(!st.isDirectory()||st.isSymbolicLink()||resolve(await realpath(dir)).toLowerCase()!==resolve(dir).toLowerCase())throw failure('PARTITION_UNVERIFIED');}
-    catch(e){if(e.code!=='ENOENT')throw e;}
-    return resolve(dir).toLowerCase();
+    try{return await physicalWriteRoot(dir,adapter.platform==='linux'?'linux':'win32');}
+    catch(e){throw Object.assign(failure('PARTITION_UNVERIFIED'),{cause:e});}
   }
   async function assertBootstrapWriter(key){
     const target=await physicalRoot(bootstrapRoot(key));
     for(const [other,r] of launched()){
       if(other===key)continue;
       const candidate=await physicalRoot(r.launch.storageRoot??bootstrapRoot(other));
-      if(!candidate||candidate===target)throw failure('SHARED_STORAGE_BUSY');
+      if(!candidate||sameWriteRoot(candidate,target))throw failure('SHARED_STORAGE_BUSY');
     }
   }
   let closed=false,timer,routeTimer,handleTimer,unmanaged=null,tail=Promise.resolve(),workerSupervisor,workerControl,profileEscrow,workspaceMoves,recoveryCatalogHold=false;
@@ -347,7 +347,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       const binding=copy(other)?await copyBinding(other).catch(()=>null):bindingFor(other);
       if(copy(other)&&!binding)continue;
       const peerRoot=binding?.storageRoot??bootstrapRoot(other);
-      const distinct=targetRoot&&peerRoot&&resolve(targetRoot).toLowerCase()!==resolve(peerRoot).toLowerCase();
+      const distinct=targetRoot&&peerRoot&&(adapter.platform==='linux'?!sameWriteRoot(await physicalRoot(targetRoot),await physicalRoot(peerRoot)):lexicalPathKey(targetRoot,'win32')!==lexicalPathKey(peerRoot,'win32'));
       if((distinct||authorizeTopology)&&await ops.attestPeer?.(row(other),id,binding,{requireListener:false}))return true;
     }
     return false;
@@ -1198,11 +1198,13 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=plat
     await (await stageBrowser(browserBinding(network,port))).activate();
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
-    const installedDoor=options.registration&&serviceId?await readDoorRegistration(paths):null;
+    const linux=adapter.platform==='linux', readDoor=linux?readLinuxDoor:readDoorRegistration;
+    const installedDoor=options.registration&&serviceId?await readDoor(paths):null;
     if(installedDoor){if(relay)throw Error('The independent door does not support relay mode');door=doorLink(paths,{registration:installedDoor,connectionConfig,devices,onError});}
     const activateOptInDoor=async(state,rollbackState)=>{
       if(!door||!options.registration)throw failure('CONNECTION_UNAVAILABLE');
-      const staged=await doorManagement(actualHome,adapter).configure(options.registration,state,{rollbackState});await staged.activate();door.use(await readDoorRegistration(paths));
+      const manager=linux?(await import('./linux-door-managed.mjs')).linuxDoorManagement(actualHome,adapter):doorManagement(actualHome,adapter);
+      const staged=await manager.configure(options.registration,state,{rollbackState});await staged.activate();door.use(await readDoor(paths));
     };
     if(maintenance){
       const view=()=>({profile,desired:'stopped',status:'STOPPED',pid:null,publicPort:null,lastError:'A local cutover is holding DSH offline.'});

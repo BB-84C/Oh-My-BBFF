@@ -13,6 +13,7 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {fingerprint,loadPartitionRecord,partitionPaths,vetPartitionPath,partitionArchivePending} from './migrate-storages.mjs';
 import {isPort,isV2} from './state.mjs';
 import {pathKey,ownershipSpec} from './storage-domains.mjs';
+import {linuxBirthOrder} from './linux-birth.mjs';
 
 const HEX=/^[a-f0-9]{64}$/;
 const validObject=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
@@ -29,16 +30,17 @@ const statusError=e=>({code:e.code??'CUTOVER_RECOVERY_REQUIRED',message:e.messag
 // Never include a previous operation's previous link, a browser credential,
 // or an in-flight worker receipt in the one predecessor needed for Cancel.
 const previousOf=r=>r?(({previous,session,worker,...rest})=>rest)(r):null;
-export function ownedDescendants({parents=[],ownerId,sessionId},owned){
+export function ownedDescendants({parents=[],ownerId,sessionId,platform},owned){
+  const linux=platform==='linux', precedes=linux?linuxBirthOrder:(a,b)=>a<=b;
   const ancestry=new Map(parents.map(x=>[x.pid,x]));
   return p=>{
-    if(!p.creationKey||p.ownerId!==ownerId||p.sessionId!==sessionId)return false;
+    if(!p.creationKey||p.ownerId!==ownerId||!linux&&p.sessionId!==sessionId)return false;
     let row=ancestry.get(p.pid);if(row?.creationKey!==p.creationKey)return false;
     const seen=new Set();
     while(row&&!seen.has(row.pid)){
       seen.add(row.pid);
       const parent=ancestry.get(row.parentPid);
-      if(!parent?.creationKey||parent.creationKey>row.creationKey)return false;
+      if(!parent?.creationKey||!precedes(parent.creationKey,row.creationKey))return false;
       const root=owned.get(parent.pid);
       if(root)return root.creationKey===parent.creationKey;
       row=parent;

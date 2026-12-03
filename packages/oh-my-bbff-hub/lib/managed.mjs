@@ -12,8 +12,11 @@ import {nativeProfileRunner} from './profiles.mjs';
 import {armPartition,openPartitionV2,partitionFence} from './partition-launch.mjs';
 import {applyMigration,prepareMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
 import {platformAdapter,sameIdentity} from './platform.mjs';
-import {readServiceReceipt,lastServiceError,portIsFree} from './service.mjs';
+import {readServiceReceipt,serviceReceipt,lastServiceError,portIsFree} from './service.mjs';
+import {isLinuxSetupCarrier} from './linux-process.mjs';
+import {linuxPath,systemdWord} from './linux-platform.mjs';
 function actorLive(adapter,id){
+  if(adapter.platform==='linux')return adapter.active(id.pid,id.creationKey);
   const h=adapter.handles.open(id.pid,{creationKey:id.creationKey});try{return !!h?.active();}finally{h?.close();}
 }
 const ownActor=adapter=>adapter.inspect(process.pid);
@@ -75,14 +78,16 @@ export async function dshInvocation(scriptPath=process.argv[1],exe=process.execP
   }
   throw Error('Run this command through the installed DSH launcher: dsh bbff-hub');
 }
-export const isSetupCarrier=(identity,native)=>hubCommand(identity,native)==='setup';
+export const isSetupCarrier=(identity,native)=>identity?.platform==='linux'?isLinuxSetupCarrier(identity,native):hubCommand(identity,native)==='setup';
 export async function readManagement(home,path=managementPath(home)){
   const s=await json(path);if(!s)return null;
   if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s)||s.factoryFresh!==undefined&&typeof s.factoryFresh!=='boolean')throw Error('Invalid Hub registration receipt');
   return {...s,config:validateHubConfig(s.config,home)};
 }
 export function nativeService(s){
-  return platformAdapter().hubService(s);
+  const adapter=platformAdapter();
+  if(adapter.platform==='linux')return async action=>(await import('./linux-service.mjs')).linuxHubService(s,adapter)(action);
+  return adapter.hubService(s);
 }
 function client(reg,request=fetch){
  const p=reg.config, paths=hubPaths(reg.home,p.profile), authority=`127.0.0.1:${p.hubPort}`, origin='http://'+authority;
@@ -152,7 +157,7 @@ export async function refuseForeignDsh(adapter,known){
  const foreign=rows.processes.filter(r=>isCandidate(r,rows)&&!known.some(p=>sameIdentity(r,p)));
  const unseen=rows.uninspectablePids?.filter(Number.isInteger)??[];
  if(unseen.length)console.warn('Could not inspect these Node/DSH command lines: '+unseen.join(', ')+'.');
- if(foreign.length||adapter.handles&&unseen.length)throw Object.assign(Error(`Stop DSH first. Other possible DSH processes: ${[...foreign.map(p=>p.pid),...unseen].filter(Number.isInteger).join(', ')||'unknown'}. Nothing was stopped.`),{code:'DSH_ALREADY_RUNNING'});
+ if(foreign.length||(adapter.handles||adapter.platform==='linux')&&unseen.length)throw Object.assign(Error(`Stop DSH first. Other possible DSH processes: ${[...foreign.map(p=>p.pid),...unseen].filter(Number.isInteger).join(', ')||'unknown'}. Nothing was stopped.`),{code:'DSH_ALREADY_RUNNING'});
 }
 // Keep the exact Windows inventory, not the subset saved in Hub state.
 // An uninspectable process is uncertainty, not permission to move a writer's files.
@@ -222,12 +227,14 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,act
 }
 
 export async function managedCommand(command,options={},deps={}){
-  const adapter=deps.adapter??platformAdapter();if(!adapter.supported||!adapter.handles)throw Error('Hub lifecycle installation is currently supported on Windows only');
+  const adapter=deps.adapter??platformAdapter(), linux=adapter.platform==='linux';
+  if(!adapter.supported||!adapter.handles&&!linux)throw Error('Hub lifecycle installation requires Windows or a Linux systemd user manager');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
+  if(linux&&command==='setup'){systemdWord(home);await adapter.manager.preflight(home);}
   const useClient=s=>client(s,deps.request??fetch);
   // An injected scheduler service is a deterministic unit fixture, unless it
   // supplies its own door lifecycle too. The real carrier always uses both.
-  const door=deps.door??(deps.service?null:doorManagement(home,adapter));
+  const door=deps.door??(deps.service?null:linux?(await import('./linux-door-managed.mjs')).linuxDoorManagement(home,adapter):doorManagement(home,adapter));
   if(!['setup','uninstall','status','pair'].includes(command))throw Error('Unknown Hub command');
   if(command==='pair')return withFileLock(path,async()=>{
     const saved=await readManagement(home);if(!saved)throw Error('Run dsh bbff-hub setup first.');
@@ -361,8 +368,11 @@ export async function managedCommand(command,options={},deps={}){
     for(const port of [config.hubPort,...(config.instancePort==='auto'?[]:[config.instancePort])])if(!await portIsFree(port))throw Error(`Stop DSH or free port ${port} first. Nothing was stopped.`);
     const native=await (deps.dshInvocation??dshInvocation)();
     // Verify the DSH loader accepts this profile and declared overlays before starting any service.
-    try{await (deps.compose??compose)(native,home,config);}
+    if(linux)for(const v of [native.entry,native.exe,...config.overlayFiles])systemdWord(v);
+    let dump;
+    try{dump=await (deps.compose??compose)(native,home,config);}
     catch(e){throw Error('DSH profile or overlay could not be composed. No service was installed.',{cause:e});}
+    if(linux){const advisory=await adapter.manager.checkEnvironment(dump);if(advisory)process.emitWarning(advisory.message,{code:advisory.code});}
     await refuseForeignDsh(adapter,[caller]);
     const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
     const fence=await partitionFence({home});
@@ -377,7 +387,7 @@ export async function managedCommand(command,options={},deps={}){
       factoryFresh=false;bootstrapFirstRun=true;
     }
     const adminWarning=await optionalAdmin(native,()=>prior,factoryFresh);
-    saved={...native,home,taskName:namedTask(home),carrier:caller,config,factoryFresh};
+    saved={...native,home,taskName:namedTask(home),carrier:caller,config,factoryFresh,...(linux?{path:linuxPath(native.exe)}:{})};
     await writeFileAtomic(path,JSON.stringify(saved)+'\n');
     const service=serviceFor(saved), web=useClient(saved);
     let interrupted=false;const signal=()=>{
@@ -385,7 +395,7 @@ export async function managedCommand(command,options={},deps={}){
       const paths=hubPaths(home,config.profile), pids=[];
       // DSH's own SIGINT handler may exit the process as soon as its app tree
       // is disposed, so emit the warning synchronously before that handler.
-      for(const [label,file,read] of [['Hub',join(paths.run,'windows-service.json'),x=>x.id?.pid],['DSH',paths.state,x=>x.instances?.[config.profile]?.process?.pid]]){
+      for(const [label,file,read] of [['Hub',serviceReceipt(paths),x=>x.id?.pid],['DSH',paths.state,x=>x.instances?.[config.profile]?.process?.pid]]){
         try{const pid=read(JSON.parse(readFileSync(file,'utf8')));if(Number.isInteger(pid))pids.push(`${label} ${pid}`);}catch{}
       }
       console.error(`Setup interrupted. ${pids.length?'Last recorded PIDs, which may still be running: '+pids.join(', ')+'. ':'A scheduled install may still be active. '}${waitWarning}`);
@@ -432,7 +442,7 @@ async function openDoorRoot(home,adapter,port,profile,prior){
   // The product already has a private-root initializer, but do not create its
   // state.json here; the boot owns the v1/v2 policy decision.
   const paths=hubPaths(home,profile);
-  for(const dir of [paths.root,paths.run]){
+  for(const dir of [paths.root,paths.run,...(adapter.platform==='linux'?[paths.logs]:[])]){
     await mkdir(dir,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const item=await lstat(dir);if(!item.isDirectory()||item.isSymbolicLink())throw Error('Unsafe Door root');
     if(dir===paths.root)await adapter.privateDirectory(dir);
@@ -546,6 +556,7 @@ async function restartHub(saved,service,adapter,web,task,door){
 async function compose(native,home,config){
   const {stdout}=await exec(native.exe,[native.entry,'--profile',config.profile,...config.overlayFiles.flatMap(p=>['--patch',p]),'--dump-config'],{env:{...process.env,DSH_HOME:home},windowsHide:true,timeout:25000,maxBuffer:4**20});
   if(!/^\- id: webserver\s*$/m.test(stdout)||!/^\- id: web-runtime\s*$/m.test(stdout))throw Error('The selected DSH profile is not a Web application');
+  return stdout;
 }
 async function removeManaged(saved,service,adapter,web,door){
   const disabled=await service('disable');

@@ -9,9 +9,12 @@ import { realpath, lstat, open, readFile, writeFile, stat, unlink } from 'node:f
 import {randomUUID} from 'node:crypto';
 import {checkModelStartup,verifyUserProviderOverlays} from './model-startup.mjs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { platformAdapter, sameIdentity } from './platform.mjs';
+import {linuxGenerations} from './linux-generation.mjs';
+import {linuxBirthOrder} from './linux-process.mjs';
 import {generationHandles} from './generation-handle.mjs';
 import {portIsFree} from './service.mjs';
 import {nativeHandshake,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
@@ -33,6 +36,7 @@ export function buildArgv({shim,entry,overlay,overlayFiles=[],port,heapMiB,autho
 function argvOf(line){return [...(line??'').matchAll(/"([^"]*)"|([^\s"]+)/g)].map(x=>x[1]??x[2]);}
 export function matchesSpec(record,spec){
   if(!record?.executable||!record.commandLine)return false;
+  if(record.platform==='linux')return record.executable===spec.exe&&Array.isArray(record.argv)&&record.argv.length===spec.args.length+1&&record.argv[0]===spec.exe&&spec.args.every((arg,i)=>record.argv[i+1]===arg);
   const got=argvOf(record.commandLine), expected=[spec.exe,...spec.args];
   return resolve(record.executable).toLowerCase()===resolve(spec.exe).toLowerCase()&&got.length===expected.length&&got.every((v,i)=>i===0?resolve(v).toLowerCase()===resolve(expected[i]).toLowerCase():v===expected[i]);
 }
@@ -54,11 +58,13 @@ async function freePort(exclude){
 export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay,modelContext=async()=>({}),onModelWarnings=()=>{}}){
   let resolved, lastLog=null, cachedToken=null, nativeHealth;
   const conflict=(reason)=>({state:'conflict',reason});
-  const profile=paths.profile??'web';
+  const profile=paths.profile??'web', linux=adapter.platform==='linux';
+  const preload=linux?fileURLToPath(new URL('./linux-dsh-shutdown.cjs',import.meta.url)):adapter.launchShim??shim;
   const childEnv={...env,DSH_HOME:paths.home};
+  const linuxActors=linux?linuxGenerations({paths,adapter,matches:matchesSpec}):null;
   async function resolveNative(){
     if(resolved)return resolved;
-    const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));
+    const bin=await (adapter.entryPath??entryPath)(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));
     const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});
     if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Object.assign(Error('Unsupported DSH version for launcher overlay'),{code:'START_RUNTIME_UNSUPPORTED'});
     return resolved={entry:bin,exe};
@@ -67,13 +73,17 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     const context=await modelContext();
     const user=stock?[]:overlayFiles;
     await verifyUserProviderOverlays(user);
-    const bin=await resolveNative(), args=['--require',shim,bin.entry,'--profile',profile,...files.flatMap(p=>['--patch',p]),'--dump-config'];
+    const bin=await resolveNative(), args=['--require',preload,bin.entry,'--profile',profile,...files.flatMap(p=>['--patch',p]),'--dump-config'];
     let dump;
     try{
       const env=await profilePackageEnv(paths.profileDir,childEnv);
       dump=(await exec(bin.exe,args,{cwd:paths.cwd,env,windowsHide:true,timeout:25000,maxBuffer:4**20})).stdout;
     }catch{throw Object.assign(Error('Hub could not verify the next DSH configuration. Check the profile and its overlays.'),{code:'MODEL_COMPOSITION_UNVERIFIED',status:409});}
     partition?.assertComposition?.(dump);
+    if(linux){
+      const advisory=await adapter.manager.checkEnvironment(dump);
+      if(advisory)process.emitWarning(advisory.message,{code:advisory.code});
+    }
     return checkModelStartup(dump,{paths,overlayFiles:user,...context,previous});
   }
   async function verifyNextLaunch(row){
@@ -88,6 +98,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   }
   async function unverified(list,owned){
     const parents=new Map((list.parents??[]).map(x=>[x.pid,x]));
+    const precedes=linux?linuxBirthOrder:(a,b)=>a<=b;
     function descendant(candidate){
       if(!owned||!candidate.creationKey)return false;
       let id=candidate.pid,born=candidate.creationKey;
@@ -95,9 +106,9 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       while(!visited.has(id)){
         visited.add(id);const p=parents.get(id);
         if(!p?.creationKey||p.creationKey!==born)return false;
-        if(p.parentPid===owned.pid)return born>=owned.creationKey;
+        if(p.parentPid===owned.pid)return precedes(owned.creationKey,born);
         id=p.parentPid;const parent=parents.get(id);
-        if(!parent?.creationKey||parent.creationKey>born)return false;
+        if(!parent?.creationKey||!precedes(parent.creationKey,born))return false;
         born=parent.creationKey;
       }
       return false;
@@ -110,7 +121,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return unknown;
   }
   const occupied=async reason=>{
-    let list;try{list=await adapter.inventory(reason);}catch(e){throw Object.assign(Error('Windows could not verify the current DSH writers.'),{code:'START_CENSUS_UNAVAILABLE',cause:e});}
+    let list;try{list=await adapter.inventory(reason);}catch(e){throw Object.assign(Error(`${linux?'Linux':'Windows'} could not verify the current DSH writers.`),{code:'START_CENSUS_UNAVAILABLE',cause:e});}
     const competing=await unverified(list);
     if(list.uninspectablePids?.length||competing.length)throw Object.assign(Error(competingWritersMessage(competing,list.uninspectablePids)),{code:'CONFLICT',startDetail:competingWritersMessage(competing.slice(0,1),list.uninspectablePids?.slice(0,1)??[])});
     return list;
@@ -145,9 +156,11 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return diagnose&&result.state!=='verified'?{...result,reason:result.reason??reason}:result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
+  const lifecycle=linuxActors??actors;
   return {
-    handshake,handle:row=>actors?.held(row),close:()=>actors?.close(),
-    async retire(row){await actors?.retire(row);if(actors)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
+    handshake,handle:row=>lifecycle?.held(row),close:()=>lifecycle?.close(),
+    allowRecovery:()=>linuxActors?.allowRecovery(),
+    async retire(row){await lifecycle?.retire(row);if(lifecycle)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
       // Raw startup logs remain in the ACL-protected Hub directory. Only this
@@ -161,7 +174,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       }catch{return null;}
     },
     async preflight(row){
-      if(!adapter.supported||!actors)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows process handles'),{code:'UNSUPPORTED'});
+      if(!adapter.supported||!lifecycle)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows process handles or a Linux user manager'),{code:'UNSUPPORTED'});
       const own=await occupied(row?.retry?.consecutiveFailures?'launch-retry':'launch');
       if(!(await stat(paths.profileDir)).isDirectory())throw Object.assign(Error('An existing DSH web profile is required'),{code:'START_PROFILE_UNAVAILABLE'});
       await resolveNative();
@@ -175,7 +188,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!row?.launch||!sameIdentity(row.process,candidate))return false;
       try{
         if(!matchesSpec(candidate,await receipt(row)))return false;
-        const proof=await actors.adopt(row);if(proof.state!=='owned')return false;
+        const proof=linux?await linuxActors.adopt(row,{...await receipt(row),digest:row.launch.specDigest}):await actors.adopt(row);if(proof.state!=='owned')return false;
         return !requireListener||paths.profile==='bbff-dreaming'||(await handshake(row)).state==='verified';
       }catch{return false;}
     },
@@ -186,7 +199,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const partition=await partitionSpec?.();
       const admin=stock?await stockOverlay?.():null;
       const common=stock?(admin?[files.overlay]:[]):overlayFiles;
-      const argv=buildArgv({shim,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
+      if(linux)await adapter.filesystem(partition?.storageRoot??paths.home);
+      const argv=buildArgv({shim:preload,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
       if(!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
       const compositionFiles=stock?common:partition?[...common,files.overlay]:[files.overlay,...common];
@@ -200,6 +214,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const fd=await open(paths.generation(spec.generation).log,'wx',0o600);
       try{
         const env={...await profilePackageEnv(paths.profileDir,childEnv,{onUnverified:code=>process.emitWarning('Recorded pnpm store could not be verified. Starting DSH without a store override.',{code})}),...(spawnEnv?await spawnEnv(spec):{}),...await initShutdown(paths,spec.generation)};
+        if(linux)return await linuxActors.spawn(spec,env);
         const child=spawn(spec.exe,spec.args,{cwd:paths.cwd,env,windowsHide:true,detached:true,stdio:['ignore',fd.fd,fd.fd]});
         await once(child,'spawn');
         try{return await actors.recordSpawn(spec,child.pid,identity=>matchesSpec(identity,spec));}
@@ -213,6 +228,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     async reconcile(row){
       if(!row.launch)return {state:'gone'};
       const spec=await receipt(row);lastLog=spec.generation;
+      if(linux)return await linuxActors.adopt(row,{...spec,digest:row.launch.specDigest});
       if(!actors)return {state:'unknown',reason:'Windows process handles are unavailable'};
       if(row.process)return await actors.adopt(row);
       // A crash after spawn may leave an intent without a PID. This recovery
@@ -230,7 +246,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       return {state:'gone',code:'LAUNCH_NOT_OBSERVED'};
     },
     async terminate(expected,row){
-      if(!actors||!sameIdentity(expected,row?.process))throw Error('DSH stop no longer matches the saved generation');
+      if(!lifecycle||!sameIdentity(expected,row?.process))throw Error('DSH stop no longer matches the saved generation');
+      if(linux)return linuxActors.stop(row,{...await receipt(row),digest:row.launch.specDigest});
       return stopDshHandle({handles:adapter.handles,row,filetime:await actors.birth(row),requestGrace:()=>requestDshShutdown(paths,row)});
     },
     async probe(row,identity){

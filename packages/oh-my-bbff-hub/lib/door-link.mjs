@@ -1,4 +1,5 @@
 import {readDoorStatus} from './door-control.mjs';
+import {readLinuxDoorStatus} from './linux-door-control.mjs';
 import {publishDoorRoutes} from './door-routes.mjs';
 
 /** Host-side view: the door is supervised independently; status is advisory. */
@@ -7,9 +8,9 @@ export function doorLink(paths,{registration,connectionConfig,devices,onError=()
   function sync(state){
     const work=queue.then(async()=>{
       const key=JSON.stringify([state.homeId,state.revision]);
-      if(publishedState!==key){try{const result=await publishDoorRoutes(paths,state,{...connectionConfig,doorVersion:registration.runtime??1});publishedState=result.pendingBirth?null:key;expected={key,revision:result.revision,ports:new Set(result.routes.map(r=>r.publicBind))};}catch(e){expected=null;onError(e);}}
+      if(publishedState!==key){try{const result=await publishDoorRoutes(paths,state,{...connectionConfig,doorVersion:registration.runtime??1,platform:registration.platform});publishedState=result.pendingBirth?null:key;expected={key,revision:result.revision,ports:new Set(result.routes.map(r=>r.publicBind))};}catch(e){expected=null;onError(e);}}
       try{
-        const s=await readDoorStatus(paths);
+        const s=await (registration.platform==='linux'?readLinuxDoorStatus(paths):readDoorStatus(paths));
         if(s?.digest===registration.digest&&s.port===registration.port&&Math.abs(Date.now()-s.at)<15_000){
           if(s.at!==last?.at){previous=last;last=s;}
           if(s.at!==mergingAt){await devices.mergeLastSeen(s.lastSeenAt);mergingAt=s.at;}

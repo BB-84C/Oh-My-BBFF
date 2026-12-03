@@ -1,9 +1,8 @@
-import {windowsAdapter} from './windows.mjs';
+import {windowsAdapter,sameIdentity as sameWindowsIdentity} from './windows.mjs';
+import {linuxAdapter} from './linux-platform.mjs';
+import {sameLinuxIdentity} from './linux-process.mjs';
 
-export {sameIdentity} from './windows.mjs';
-
-// The Windows backend preserves its legacy unsupported behavior on other OSes
-// until they have their own implementation. No platform selection in the Door.
+export const sameIdentity=(a,b)=>a?.platform==='linux'||b?.platform==='linux'?a?.platform===b?.platform&&sameLinuxIdentity(a,b):sameWindowsIdentity(a,b);
 export function platformAdapter(platform=process.platform){
-  return windowsAdapter(platform);
+  return platform==='linux'?linuxAdapter():windowsAdapter(platform);
 }
