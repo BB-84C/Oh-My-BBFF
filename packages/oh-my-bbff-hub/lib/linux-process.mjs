@@ -2,29 +2,11 @@ import {readFileSync,readdirSync,readlinkSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 
+import {bootIdentity,liveProcess,parseProcStat} from './linux-birth.mjs';
+export {bootIdentity,liveProcess,parseProcStat,linuxBirthOrder} from './linux-birth.mjs';
 const dead=new Set(['Z','X','x']), missing=e=>['ENOENT','ESRCH'].includes(e?.code);
-const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const birthRx=/^linux:([0-9a-f-]{36}):(\d{1,20})$/;
-export function parseProcStat(text){
-  const at=text.lastIndexOf(')'), prefix=/^(\d+) \(/.exec(text), fields=text.slice(at+1).trim().split(/\s+/);
-  if(!prefix||at<3||fields.length<20||!/^\d+$/.test(fields[1])||!/^\d+$/.test(fields[3])||!/^\d{1,20}$/.test(fields[19]))throw Error('Invalid Linux process stat');
-  return {pid:+prefix[1],state:fields[0],parentPid:+fields[1],sessionId:+fields[3],start:fields[19]};
-}
-export function bootIdentity(){
-  const boot=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
-  if(!uuid.test(boot))throw Error('Invalid Linux boot identity');return boot;
-}
-export function liveProcess(pid,key,boot=bootIdentity()){
-  if(!Number.isSafeInteger(pid)||pid<1)return false;
-  const wanted=birthRx.exec(key??'');if(!wanted||wanted[1]!==boot)return false;
-  try{const stat=parseProcStat(readFileSync(`/proc/${pid}/stat`,'utf8'));return !dead.has(stat.state)&&stat.pid===pid&&stat.start===wanted[2];}
-  catch{return false;}
-}
 export function sameLinuxIdentity(a,b){
   return !!a&&!!b&&a.pid===b.pid&&a.creationKey===b.creationKey&&a.ownerId===b.ownerId&&a.executable===b.executable&&a.commandLine===b.commandLine;
-}
-export function linuxBirthOrder(a,b){
-  const x=birthRx.exec(a??''),y=birthRx.exec(b??'');return x&&y&&x[1]===y[1]?BigInt(x[2])<=BigInt(y[2]):false;
 }
 function statusFor(pid){
   const text=readFileSync(`/proc/${pid}/status`,'utf8');
@@ -105,7 +87,7 @@ export function linuxInventory(self=process.pid,boot=bootIdentity()){
     processes.push(row);
     for(let p=row;p&&!parents.has(p.pid);){parents.set(p.pid,{pid:p.pid,parentPid:p.parentPid,creationKey:p.creationKey});try{p=p.parentPid&&inspectLinux(p.parentPid,boot);}catch{break;}}
   }
-  return {ownerId:own.ownerId,sessionId:own.sessionId,processes,parents:[...parents.values()],uninspectablePids,self:own};
+  return {platform:'linux',ownerId:own.ownerId,sessionId:own.sessionId,processes,parents:[...parents.values()],uninspectablePids,self:own};
 }
 export async function linuxEntryPath(input){
   const candidates=input?[input]:(process.env.PATH??'').split(':').filter(isAbsolute).map(dir=>join(dir,'dsh'));

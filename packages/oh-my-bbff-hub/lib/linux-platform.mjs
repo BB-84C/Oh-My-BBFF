@@ -23,11 +23,11 @@ export function linuxUnitName(role,home,generation){
 }
 export function renderService({exe,args,home,cwd,path,log}){
   if(![exe,home,cwd,log].every(isAbsolute)||!Array.isArray(args))throw Error('Invalid absolute Linux service descriptor');
-  const word=systemdWord, safeLog=log.replaceAll('%','%%').replaceAll('\\','\\\\').replaceAll('"','\\"');word(log);
+  const word=systemdWord, property=value=>{word(value);return value.replaceAll('%','%%');};
   return ['[Unit]','Description=Oh-My-BBFF service','StartLimitIntervalSec=0','','[Service]',
     'Type=exec','Restart=always','RestartSec=1s','RestartSteps=5','RestartMaxDelaySec=30s','TimeoutStopSec=15s','UMask=0077',
-    `WorkingDirectory=${word(cwd)}`,`Environment=${word('DSH_HOME='+home)} ${word('PATH='+path)}`,
-    `ExecStart=:${[exe,...args].map(word).join(' ')}`,`StandardOutput="append:${safeLog}"`,'StandardError=inherit','','[Install]','WantedBy=default.target',''].join('\n');
+    `WorkingDirectory=${property(cwd)}`,`Environment=${word('DSH_HOME='+home)} ${word('PATH='+path)}`,
+    `ExecStart=:${[exe,...args].map(word).join(' ')}`,`StandardOutput=append:${property(log)}`,'StandardError=inherit','','[Install]','WantedBy=default.target',''].join('\n');
 }
 const fsTypes=new Map([['ext4',0xef53n],['xfs',0x58465342n],['btrfs',0x9123683en],['zfs',0x2fc12fc1n],['f2fs',0xf2f52010n]]);
 export function linuxStorageType(magic,type){return fsTypes.has(type)&&BigInt.asUintN(32,BigInt(magic))===fsTypes.get(type);}
