@@ -5,7 +5,9 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
 import { createHash } from 'node:crypto';
-import { realpath, lstat, open, readFile, writeFile, stat } from 'node:fs/promises';
+import { realpath, lstat, open, readFile, writeFile, stat, unlink } from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {checkModelStartup,verifyUserProviderOverlays} from './model-startup.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -54,11 +56,39 @@ export async function entryPath(input){
   for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
   throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay,modelContext=async()=>({}),onModelWarnings=()=>{}}){
   let resolved, lastLog=null, cachedToken=null, nativeHealth;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web';
   const childEnv={...env,DSH_HOME:paths.home};
+  async function resolveNative(){
+    if(resolved)return resolved;
+    const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));
+    const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});
+    if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Object.assign(Error('Unsupported DSH version for launcher overlay'),{code:'START_RUNTIME_UNSUPPORTED'});
+    return resolved={entry:bin,exe};
+  }
+  async function checkComposition(files,partition){
+    const user=stock?[]:overlayFiles;
+    await verifyUserProviderOverlays(user);
+    const bin=await resolveNative(), args=['--require',shim,bin.entry,'--profile',profile,...files.flatMap(p=>['--patch',p]),'--dump-config'];
+    let dump;
+    try{
+      const env=await profilePackageEnv(paths.profileDir,childEnv);
+      dump=(await exec(bin.exe,args,{cwd:paths.cwd,env,windowsHide:true,timeout:25000,maxBuffer:4**20})).stdout;
+    }catch{throw Object.assign(Error('Hub could not verify the next DSH configuration. Check the profile and its overlays.'),{code:'MODEL_COMPOSITION_UNVERIFIED',status:409});}
+    partition?.assertComposition?.(dump);
+    return checkModelStartup(dump,{paths,overlayFiles:user,...await modelContext()});
+  }
+  async function verifyNextLaunch(){
+    const partition=await partitionSpec?.({preview:true}), admin=stock?await stockOverlay?.():null;
+    const common=stock?[]:overlayFiles;
+    if(stock&&!admin)return checkComposition(common,partition);
+    const preview=paths.generation(randomUUID()).overlay;
+    await writeFile(preview,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
+    try{return await checkComposition(partition?[...common,preview]:[preview,...common],partition);}
+    finally{await unlink(preview).catch(()=>{});}
+  }
   async function unverified(list,owned){
     const parents=new Map((list.parents??[]).map(x=>[x.pid,x]));
     function descendant(candidate){
@@ -137,9 +167,10 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!adapter.supported||!actors)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows process handles'),{code:'UNSUPPORTED'});
       const own=await occupied(row?.retry?.consecutiveFailures?'launch-retry':'launch');
       if(!(await stat(paths.profileDir)).isDirectory())throw Object.assign(Error('An existing DSH web profile is required'),{code:'START_PROFILE_UNAVAILABLE'});
-      if(!resolved){const bin=await entryPath(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Error('Unsupported DSH version for launcher overlay');resolved={entry:bin,exe};}
+      await resolveNative();
       return own;
     },
+    verifyNextLaunch,
     async attestPeer(row,candidate,expected,{requireListener=true}={}){
       if(expected&&(row?.launch?.activationDigest!==expected.activationDigest||row?.launch?.storageRoot!==expected.storageRoot))return false;
       // A matching PID is not enough: verify the saved birth, owner/session,
@@ -161,11 +192,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const argv=buildArgv({shim,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
       if(!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
-      if(partition?.assertComposition){
-        const args=['--require',shim,resolved.entry,'--profile',profile,...[...common,files.overlay].flatMap(p=>['--patch',p]),'--dump-config'];
-        const {stdout}=await exec(resolved.exe,args,{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:25000,maxBuffer:4**20});
-        partition.assertComposition(stdout);
-      }
+      const compositionFiles=stock?common:partition?[...common,files.overlay]:[files.overlay,...common];
+      onModelWarnings(await checkComposition(compositionFiles,partition));
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;nativeHealth=null;
       return {...spec,digest:digest(spec)};

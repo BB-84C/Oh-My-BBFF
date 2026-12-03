@@ -78,7 +78,7 @@ const actionReasons={
   WORKSPACE_KEEP_REQUIRED:'Keep the current setup before assigning folders to a profile created after the switch, so an older Undo cannot miss the new profile.',CONFIRMATION_REQUIRED:'Review and explicitly confirm this change.',PROFILE_PINNED:'Keep the current setup before deleting this profile.',PROFILE_ESCROW_UNVERIFIED:'Hub could not verify the profile’s directory or recovery storage.',WORKSPACE_MOVE_UNVERIFIED:'Hub could not verify the native storage for this folder.',NATIVE_PROFILE_CHANGED:'The running profile changed; open a new review.',PARTITION_UNVERIFIED:'Hub could not verify a separate storage root for this profile.',
   NATIVE_PLUGIN_REFUSED:'DSH refused this plugin change; check the bundle and review again.',NATIVE_PLUGIN_UNAVAILABLE:'Hub could not verify the running profile’s plugin manager.',NATIVE_PLUGIN_RESTART_PENDING:'Restart this profile to finish its pending plugin change.',NATIVE_PLUGIN_OUTCOME_UNKNOWN:'DSH did not confirm the result; reload the installed plugins before retrying.',NATIVE_BBFF_ARCHIVE_REQUIRED:'Use a verified local BBFF archive for this live change.',NATIVE_ARCHIVE_UNVERIFIED:'Hub could not verify the selected local archive.',BASE_UNAVAILABLE:'The recorded base profile is unavailable.'
 };
-const trustedReasonCodes=new Set(['WORKSPACE_WIDGETS_UPDATE_REQUIRED','WORKSPACE_MOVE_COLLISION','PROFILE_WRITER_UNVERIFIED','PROFILE_MAPPED','PROFILE_TEMPLATE','PROFILE_RUNNING','PROFILE_PENDING','PROFILE_STORAGE_UNVERIFIED','PROFILE_ESCROW_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','WORKSPACE_DIRECTORY_UNVERIFIED','WORKSPACE_ALREADY_ASSIGNED','WORKSPACE_MOVE_UNVERIFIED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED']);
+const trustedReasonCodes=new Set(['MODEL_PROVIDER_UNAVAILABLE','MODEL_OVERLAY_DUPLICATE','MODEL_COMPOSITION_UNVERIFIED','WORKSPACE_WIDGETS_UPDATE_REQUIRED','WORKSPACE_MOVE_COLLISION','PROFILE_WRITER_UNVERIFIED','PROFILE_MAPPED','PROFILE_TEMPLATE','PROFILE_RUNNING','PROFILE_PENDING','PROFILE_STORAGE_UNVERIFIED','PROFILE_ESCROW_UNVERIFIED','PROFILE_ESCROW_REPAIR_REQUIRED','REPAIR_NOT_VERIFIED','WORKSPACE_DIRECTORY_UNVERIFIED','WORKSPACE_ALREADY_ASSIGNED','WORKSPACE_MOVE_UNVERIFIED','WORKSPACE_MOVE_REPAIR_REQUIRED','WORKSPACE_MOVED_START_FAILED','WORKSPACE_WRITER_UNVERIFIED','SHARED_HOME_UNSAFE','SHARED_HOME_UNVERIFIED','MEMORY_ROLE_INCOMPATIBLE','NATIVE_PLUGIN_FIBER_FAILED','CONNECTION_UNVERIFIED','CONNECTION_RECOVERY_REQUIRED']);
 const actionReason=(e,kind,local)=>local&&e.startIssue?.message||local&&trustedReasonCodes.has(e.code)&&e.message!==e.code&&e.message||actionReasons[e.code]||({['profile-delete']:'Hub could not move this profile to recovery storage; check its current status and recovery details.', ['profile-restore']:'Hub could not restore this profile; check its name and recovery receipt.', ['workspace-add']:'Hub could not register this folder; check the target profile and reopen the review.', ['base-sync']:'Hub could not finish the base update; review what is now installed in the target profile.', bundles:'Hub could not verify the plugin change; reload its installed plugin list before retrying.'})[kind]||'Hub could not verify the result; reload the affected item before retrying.';
 const viewerCaps=local=>({open:true,lifecycle:true,devices:local,remote:local,instanceSettings:local,profiles:local,workspaces:local,dreamingControl:local,upgradeImpact:local,dshUpgradeImpact:local,profileEscrow:local,moveWorkspaces:local,openIntent:true});
 
@@ -273,8 +273,8 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     if(!policy)return '';
     return inlineArchiveOverlay(await profileRunner(['profiles','dreaming-archive-base',key,...options.overlayFiles??[]]),policy);
   }
-  async function launchBinding(key){
-    const binding=await authorized(key,{start:true});
+  async function launchBinding(key,{preview=false}={}){
+    const binding=await authorized(key,{start:!preview});
     if(keptWeb(key)){
       const {foreignSessionRouting:policy,hubNavigation}=await aRouting(key), archives=await dreamingArchiveFor(key), archive=await inlineArchive(key,archives);
       return {overlay:((policy?routingOverlay(policy,hubNavigation):'')+archive)||'[]\n',assertComposition:dump=>{
@@ -366,13 +366,43 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(closed)await gate.close();else gates.set(key,gate);
     }catch(e){await gate.close();if(e.code!=='EADDRINUSE'&&e.code!=='EACCES')throw e;}
   }
+  const modelWarnings=new Map();
+  function modelNotice(key){return modelWarnings.get(key)??[];}
+  async function modelContext(key){
+    let residentProvider, workspacesForProfile=[];
+    if(key===DREAMING_PROFILE&&row(key)?.launch&&workerControl?.manage)try{
+      const [status,body]=await workerControl.manage({version:1,command:'view'});
+      if(status===200)residentProvider=body.result?.effective?.modelRoute?.provider;
+    }catch{/* Fixed launch settings remain independently checked. */}
+    try{workspacesForProfile=(await workspaces()).items.filter(x=>x.profile===key).map(x=>x.path);}catch{/* Advisory Team workspaces only. */}
+    return {residentProvider,workspaces:workspacesForProfile};
+  }
+  async function checkNextModel(key,{advisory=false}={}){
+    const ops=opsByName.get(key);if(!ops?.verifyNextLaunch)return;
+    const generation=row(key)?.launch?.generation;
+    try{
+      const warnings=await ops.verifyNextLaunch();
+      if(!advisory||row(key)?.launch?.generation===generation)modelWarnings.set(key,warnings);
+    }catch(error){
+      if(error?.code?.startsWith('MODEL_')&&error.status===409&&(!advisory||row(key)?.launch?.generation===generation))modelWarnings.set(key,[error.message]);
+      if(!advisory)throw error;
+    }
+  }
+  async function checkAdoptedModels(){
+    // A single bounded pass is independent of regular process health polling.
+    // Existing generations continue running while we examine their next launch.
+    for(const key of [...supervisors.keys(),DREAMING_PROFILE]){
+      if(closed)return;
+      if(row(key)?.launch&&!pending.has(key))await checkNextModel(key,{advisory:true});
+    }
+  }
   async function attach(key){
     if(supervisors.has(key))return;
     if(copy(key))try{await ensureCopyPatch(key);}catch(e){copyPatchIssues.set(key,actionReasons[e.code]??actionReasons.COPY_STORAGE_UNVERIFIED);onError(e);}
     const p=hubPaths(paths.home,key), isEscape=key===snapshot().escapeProfile;
     await mkdir(p.cwd,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
     const st=await lstat(p.cwd);if(!st.isDirectory()||st.isSymbolicLink())throw Error('Unsafe Hub runtime directory');
-    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:()=>launchBinding(key),peer:id=>peer(key,id),authorities:()=>declared().routes.authorities(key),...(isEscape?{overlayFiles:[],heapMiB:undefined,stockOverlay:()=>adminPortOverride({paths,profile:key,kind:recovery(key)?'bootstrap-recovery':'stock',run:profileRunner,port})}:{})});
+    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,stock:isEscape,excludePorts:()=>ports(key),partitionSpec:o=>launchBinding(key,o),modelContext:()=>modelContext(key),onModelWarnings:w=>modelWarnings.set(key,w),peer:id=>peer(key,id),authorities:()=>declared().routes.authorities(key),...(isEscape?{overlayFiles:[],heapMiB:undefined,stockOverlay:()=>adminPortOverride({paths,profile:key,kind:recovery(key)?'bootstrap-recovery':'stock',run:profileRunner,port})}:{})});
     const verify=nativeRoute({candidate:()=>row(key),active:r=>base.handle(r)?.active(),handshake:base.handshake,onRetire:()=>gates.get(key)?.dropOld(null)});
     routes.set(key,verify);
     await bindInstanceGate(key,base,verify);
@@ -388,7 +418,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       return base.probe(r,identity);
     }};
     opsByName.set(key,ops);
-    supervisors.set(key,makeSupervisor({store,ops,profile:key,exclusive,memoryLimit:options.memoryLimit}));
+    supervisors.set(key,makeSupervisor({store,ops:{...ops,verifyNextLaunch:()=>checkNextModel(key)},profile:key,exclusive,memoryLimit:options.memoryLimit}));
   }
   async function attachWorker(){
     if(options.dreamingControl){workerControl=options.dreamingControl;return;}
@@ -406,7 +436,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const workerReady=()=>{const v=workerSupervisor?.view();return v?.status==='READY'&&!v.verificationPending&&!v.operation?row(DREAMING_PROFILE):null;};
     const verify=nativeRoute({candidate:()=>row(DREAMING_PROFILE),active:r=>base.handle(r)?.active(),handshake:async()=>({state:workerReady()?'verified':'retry'})});
     routes.set(DREAMING_PROFILE,verify);
-    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,excludePorts:()=>ports(),peer:id=>peer(DREAMING_PROFILE,id),partitionSpec:()=>launchBinding(DREAMING_PROFILE),
+    const base=launchOps({...options,paths:p,hubPort:port,adapter,retainHandles:true,stablePort:true,excludePorts:()=>ports(),peer:id=>peer(DREAMING_PROFILE,id),partitionSpec:o=>launchBinding(DREAMING_PROFILE,o),modelContext:()=>modelContext(DREAMING_PROFILE),onModelWarnings:w=>modelWarnings.set(DREAMING_PROFILE,w),
       spawnEnv:async spec=>({[partition.CONTROL_ENV]:await partition.workerGenerationSecret(p,spec.generation,{initialize:true})}),
       retireGeneration:gen=>partition.retireWorkerSecret(p,gen),authorities:[],privateProbe:async(origin,r,identity)=>{
         try{const binding=bindingFor(DREAMING_PROFILE);if(!binding||!base.handle(r)?.active())return false;
@@ -428,15 +458,16 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(!active())throw failure(writesDreaming(input.command)?'DREAMING_OUTCOME_UNKNOWN':'DREAMING_UNAVAILABLE',503);
       return result;
     }};
-    const ops={...base,preflight:async r=>{await authorized(DREAMING_PROFILE,{start:true});await assertConcurrency(DREAMING_PROFILE);return base.preflight(r);}};
+    const ops={...base,verifyNextLaunch:()=>checkNextModel(DREAMING_PROFILE),preflight:async r=>{await authorized(DREAMING_PROFILE,{start:true});await assertConcurrency(DREAMING_PROFILE);return base.preflight(r);}};
     workerSupervisor=makeSupervisor({store:workerStore,ops,profile:DREAMING_PROFILE,exclusive,memoryLimit:options.memoryLimit});
   }
   async function dreaming(viewer){
     const runtime=workerSupervisor?.view(), status=runtime?.status??(workerControl?'READY':'STOPPED');
     const processStatus=['STOPPING','BACKOFF'].includes(status)?status==='STOPPING'?'STOPPED':'FAILED':status;
-    const off=health=>({revision:`${snapshot().topology.phase}:${processStatus}`,processStatus,schedule:{state:'unavailable',nextDueAt:null},commissioning:proof?{armed:false}:null,health,can:{pause:false,resume:false}});
+    const modelNoticeFields=viewer.local&&modelNotice(DREAMING_PROFILE).length?{modelWarnings:modelNotice(DREAMING_PROFILE)}:{};
+    const off=health=>({...modelNoticeFields,revision:`${snapshot().topology.phase}:${processStatus}`,processStatus,schedule:{state:'unavailable',nextDueAt:null},commissioning:proof?{armed:false}:null,health,can:{pause:false,resume:false}});
     if(!workerControl||runtime?.verificationPending||processStatus!=='READY')return off(runtime?.lastError?{code:'worker-unavailable',...(viewer.local?{message:runtime.lastError}:{})}:null);
-    try{const {manageVersion,...v}=await workerControl.status();return {...v,processStatus,can:{pause:viewer.local&&!pending.has('dreaming')&&v.can.pause,resume:viewer.local&&!pending.has('dreaming')&&v.can.resume,manage:viewer.browserOwner===true&&manageVersion===1}};}
+    try{const {manageVersion,...v}=await workerControl.status();return {...v,...modelNoticeFields,processStatus,can:{pause:viewer.local&&!pending.has('dreaming')&&v.can.pause,resume:viewer.local&&!pending.has('dreaming')&&v.can.resume,manage:viewer.browserOwner===true&&manageVersion===1}};}
     catch(e){return off({code:e.code==='DREAMING_WRITER_HELD'?'writer-held':e.code==='PARTITION_RECOVERY_REQUIRED'?'commissioning-recovery-required':'worker-unavailable'});}
   }
   const localEntry=`http://127.0.0.1:${port}/`;
@@ -494,13 +525,13 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const catalogHeld=recoveryCatalogHold&&!isEscape, portConflict=!gate&&gateConflict(key);
     const status=catalogHeld?'BLOCKED':needsIsolation?'STOPPED':portConflict&&v.status==='STOPPED'?'CONFLICT':v.status;
     const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
-    const {backendPort,competingPids,...safe}=v;
+    const {backendPort,competingPids,startIssue,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:local&&copyPatchIssues.has(key)?copyPatchIssues.get(key):portConflict?'Assigned public port is unavailable':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+    return {...safe,...(startIssue&&(local||!startIssue.code.startsWith('MODEL_'))?{startIssue}:{}),label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:local&&copyPatchIssues.has(key)?copyPatchIssues.get(key):portConflict?'Assigned public port is unavailable':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
       role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,...(copy(key)?{dreamingOwner:PROFILE}:{}),...(isolation?{isolationRequired:true}:{}),
-      ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
+      ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),...(local&&modelNotice(key).length?{modelWarnings:modelNotice(key)}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&!catalogHeld&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&!catalogHeld&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
   }
   function queue(kind,target,viewer,fn,{resource=target,className=kind,also=[]}={}){
@@ -819,7 +850,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
         if(method==='GET'&&!command){
           if(!key)return [200,await profiles.list()];
           const detail=await profiles.inspect(key);
-          return [200,{...detail,can:{...detail.can,addWorkspace:!!viewer.browserOwner&&canRegisterFolder(key)}}];
+          return [200,{...detail,...(privateWorker&&modelNotice(key).length?{modelWarnings:modelNotice(key)}:{}),can:{...detail.can,addWorkspace:!!viewer.browserOwner&&canRegisterFolder(key)}}];
         }
         if(method==='GET'&&command==='local-bundles'&&!preview){if(!viewer.browserOwner||viewer.managementGrant)throw failure('LOCAL_ONLY',403);return [200,await profiles.localBundles(key)];}
         if(method!=='POST')return null;
@@ -846,7 +877,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
           return queue('profile-delete',key,viewer,()=>exclusive(()=>profileEscrow.remove(key,input,viewer.session)),{className:'profile-escrow'});
         }
         if(privateWorker&&command==='actions'&&!preview){
-          if(!keys(input,'action')||!['start','stop'].includes(input.action))throw failure('BAD_REQUEST',400);
+          if(!keys(input,'action')||!['start','stop','restart'].includes(input.action))throw failure('BAD_REQUEST',400);
           if(pending.has('dreaming')||workerSupervisor.isActionPending())throw failure('ACTION_PENDING');
           const requested=input.action;
           return queue(requested,key,viewer,async()=>{
@@ -958,7 +989,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     await workerSupervisor?.tick();await routes.get(DREAMING_PROFILE)?.verify();
     unmanaged=(await scans.read())?.writers??null;
   };
-  let refreshing;
+  let refreshing,modelAudit;
   const kick=()=>{
     if(closed||refreshing)return;
     refreshing=refresh().catch(onError).finally(()=>{refreshing=null;});
@@ -1000,11 +1031,12 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       return verdict?.ok===true&&JSON.stringify(verdict.target)===JSON.stringify(destination.intent)&&liveGeneration(key)===gen?{...destination,generation:gen}:null;
     },
     start(){
+      modelAudit=checkAdoptedModels().catch(onError);
       timer=setInterval(kick,5000);timer.unref();kick();
       routeTimer=setInterval(()=>{for(const [k,proof] of routes)if(k!==DREAMING_PROFILE)void proof.verify({poll:true});},15000);routeTimer.unref();
       handleTimer=setInterval(()=>{for(const proof of routes.values())proof.pulse();},2000);handleTimer.unref();
     },
-    async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
+    async close(){closed=true;clearInterval(timer);clearInterval(routeTimer);clearInterval(handleTimer);await Promise.allSettled([...gates.values()].map(g=>g.close()));await Promise.allSettled([refreshing,modelAudit,...[...receipts.values()].map(v=>v.work),workerSupervisor?.close(),...[...supervisors.values()].map(s=>s.close())]);},
     instances:viewer=>{const writers=writerStatus(), detected=writersDetected(writers);return {schemaVersion:2,revision:String(snapshot().revision),defaultWorkProfile:snapshot().defaultWorkProfile,census:scans.status(),unmanaged:{detected,...(viewer.local&&detected?{message:competingWritersMessage(writers.rows,writers.pids)}:{})},...(options.door?{door:options.door.status()}:{}),viewer:{local:viewer.local,can:{...viewerCaps(viewer.local),...(keptWebLayout(snapshot())?{moveWorkspaces:false}:{}),addWorkspace:!!viewer.browserOwner&&!viewer.managementGrant&&viewer.local&&(keptWebLayout(snapshot())||topology().phase==='partitioned'&&!!proof)&&!recoveryCatalogHold}},...(viewer.browserOwner&&recoveryRows().length?{offlineRecovery:recoveryRows()}:{}),instances:[...supervisors.keys()].map(k=>view(k,viewer.local,writers))};},
     openDirect:key=>supervisors.has(key)?launchDirect(()=>!pending.has(key)&&exactReady(key),opsByName.get(key)):null,
     async open(viewer,key,generation,localCredential){
@@ -1059,7 +1091,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
         return authenticateAdminGrant(JSON.parse(await readFile(file,'utf8')),token);
       }catch{return null;}
     }});
-  let browserServer=null,browser={host:'127.0.0.1',port,separate:false}, httpReady=false;
+  let browserServer=null,browser={host:'127.0.0.1',port,separate:false}, httpReady=false,legacyModelAudit,legacyModelWarnings=[];
   const api=makeHttpServer({mcp,ready:()=>httpReady,port:()=>port,browserPort:()=>browser.port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
     devices:()=>devices,remote:()=>fleet?.remote()??({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),connections:store?{...effectiveConnections(connectionConfig,store.snapshot()),revision:String(store.snapshot().revision),ports:{hub:port,instances:[{profile,port:gatePort??null}]}}:null}),
     multi:()=>fleet,cutover:()=>cutover,profileSetup:()=>profileSetup,
@@ -1075,7 +1107,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       const result=gatePort?(localCredential?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(localCredential)}:null):await ops.openNative(r,()=>legacyProof.current()?.launch.generation===generation);
       return legacyProof.current()?.launch.generation===generation?result:null;
     },
-    ctl:{view:()=>supervisor.view(),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,action:n=>supervisor.action(n)}});
+    ctl:{view:()=>({...supervisor.view(),...(legacyModelWarnings.length?{modelWarnings:legacyModelWarnings}:{})}),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,verifyNextLaunch:()=>verifyLegacyModels(),action:n=>supervisor.action(n)}});
   api.listen({port,host:'127.0.0.1',exclusive:true});
   await once(api,'listening'); // singleton acquired before any directory write
   async function stageBrowser(bind){
@@ -1086,6 +1118,11 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       async activate(){browser=bind;browserServer=candidate;if(prior){prior.closeAllConnections();await new Promise(resolve=>prior.close(resolve));}},
       async discard(){if(candidate){candidate.closeAllConnections();await new Promise(resolve=>candidate.close(resolve));}}
     };
+  }
+  async function verifyLegacyModels(){
+    if(!ops?.verifyNextLaunch)return;
+    try{legacyModelWarnings=await ops.verifyNextLaunch();}
+    catch(e){if(e.code?.startsWith('MODEL_')&&e.status===409)legacyModelWarnings=[e.message];throw e;}
   }
   let timer,startLegacy,legacyRoutes,legacyRouteTimer,legacyHandleTimer;
   let closing;
@@ -1099,7 +1136,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     // A persistent or half-open HTTP read cannot hold the old action open.
     if(switching)api.closeAllConnections();
     await timeCutover('close.http',()=>httpClosed);
-    await timeCutover('close.fleet',()=>drain);
+    await timeCutover('close.fleet',()=>Promise.allSettled([drain,legacyModelAudit]));
     if(browserServer){browserServer.closeAllConnections();await new Promise(done=>browserServer.close(done));}
     await legacyRefresh;await rescue?.close();
   })();
@@ -1201,7 +1238,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
       if(instance)addRoutes(r,{...instance,entryUrl:undefined});else controlRoutes.set(r.authority,r);
     }
     const excludes=()=>Object.values(store.snapshot().instances).flatMap(r=>[r.backendPort,r.publicPort]);
-    ops=(options.launchOps??createLaunchOps)({paths,hubPort:port,adapter,retainHandles:true,...options,excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
+    ops=(options.launchOps??createLaunchOps)({paths,hubPort:port,adapter,retainHandles:true,...options,onModelWarnings:w=>{legacyModelWarnings=w;},excludePorts:excludes,authorities:[...new Set([...(options.authorities??[]),...webRoutes.keys()])]});
     supervisor=makeSupervisor({store,ops,profile,memoryLimit:options.memoryLimit});
     startLegacy=()=>{
       if(registered)tunnels=startRelayRoutes(relay,registered,{hub:port,web:gatePort},(p,on)=>relayState.set(p,on));
@@ -1286,6 +1323,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
     if(adoptionStamp)try{await unlink(handoff);}catch(e){if(e.code!=='ENOENT')await discardHandoff('unconsumable');}
     if(!maintenance){if(fleet)fleet.start();else startLegacy();}
     httpReady=true;
+    if(!fleet&&store.snapshot().instances[profile]?.launch)legacyModelAudit=verifyLegacyModels().catch(()=>{});
     return {port,paths,supervisor,close,...legacyRoutes,launchUrl:async()=>`http://127.0.0.1:${port}/?token=${await auth.mint()}`};
   }catch(e){await close();throw e;}
 }

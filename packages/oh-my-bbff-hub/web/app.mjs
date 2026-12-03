@@ -117,11 +117,13 @@ function paintUnit(row){
   put(ref.line,row.dreamingOwner?`${lineFor(row)} · Dreaming stays with ${profileDisplay(row.dreamingOwner)}`:lineFor(row));
   // The plain escape instance reads the same session list as the working profiles, so it is called out while it runs.
   ref.caution.hidden=!(v2&&row.sessionRisk&&RUNNING.includes(status));
-  const issue=status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError;
-  ref.error.hidden=!issue;
-  put(ref.errorLabel,status==='BLOCKED'||row.isolationRequired?'Why this instance can’t start':status==='READY'?'Earlier error':'Status details');
-  ref.error.classList.toggle('unit-caution',status==='BLOCKED');
-  put(ref.errorText,issue??'');
+  const issue=status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError, modelWarnings=row.modelWarnings??[];
+  const warning=modelWarnings.length?modelWarnings.join(' '):'';
+  ref.error.hidden=!issue&&!warning;
+  put(ref.errorLabel,status==='BLOCKED'||row.isolationRequired?'Why this instance can’t start':warning?'Before the next launch':status==='READY'?'Earlier error':'Status details');
+  ref.error.classList.toggle('unit-caution',status==='BLOCKED'||!!warning);
+  put(ref.errorText,[issue,warning].filter(Boolean).join(' '));
+  if(warning)ref.error.open=true;
   ref.open.hidden=!can('open');
   for(const name of ['start','restart','stop'])ref[name].hidden=!can('lifecycle');
   if(v2){
@@ -1589,7 +1591,8 @@ function paintDream(){
   put($('dreamTitle'),title);put($('dreamLine'),dreamBusy?'Applying your request…':line);put($('dreamState'),word);
   paintLastRun(dream.lastRun);
   const trouble=health?DREAM_HEALTH[health.code]??'The Hub could not verify Dreaming’s health.':'';
-  $('dreamHealth').hidden=!trouble;put($('dreamHealthText'),trouble);
+  const notices=[trouble,...dream.modelWarnings??[]].filter(Boolean).join(' ');
+  $('dreamHealth').hidden=!notices;put($('dreamHealthText'),notices);
   const owner=may('dreamingControl'), pause=owner&&dream.can?.pause===true, resume=owner&&dream.can?.resume===true;
   $('dreamDetails').hidden=!(owner&&health?.code);put($('dreamHealthCode'),owner?health?.code??'':'');
   // Until the owner has switched it on once, resuming is the last step of setting it up, and is named that way.

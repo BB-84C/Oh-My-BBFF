@@ -66,6 +66,15 @@ test('replacement only follows durable exact-generation exit evidence',async()=>
   assert.deepEqual(f.store.snapshot().instances.web.lastExit,gone);
 });
 
+test('model composition refusal keeps the active generation while plain Stop remains available',async()=>{
+  const f=await fixture();await f.ctl.action('start');await f.ctl.tick();
+  const before=f.store.snapshot().instances.web;
+  f.ops.verifyNextLaunch=async()=>{throw Object.assign(Error('Fix the configured model provider.'),{code:'MODEL_PROVIDER_UNAVAILABLE',status:409});};
+  await assert.rejects(f.ctl.action('restart'),{code:'MODEL_PROVIDER_UNAVAILABLE'});
+  assert.equal(f.ctl.view().status,'READY');assert.deepEqual(f.store.snapshot().instances.web,before);assert.deepEqual(f.counts(),[1,0]);
+  await f.ctl.action('stop');assert.deepEqual(f.counts(),[1,1]);
+});
+
 test('restart waits for verified stop and hung/high-memory child is never auto-killed',async()=>{
   const f=await fixture({memoryLimit:100});await f.ctl.action('start');await f.ctl.tick();let old=f.live().pid;
   f.health(false);f.memory(200);for(let i=0;i<3;i++){f.advance(5000);await f.ctl.tick();}

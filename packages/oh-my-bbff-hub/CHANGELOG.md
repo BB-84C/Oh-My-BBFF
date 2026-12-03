@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.13
+
+- Check the next model configuration before replacing a running instance. If a provider required by the default model or Dreaming is missing, keep the current instance running and explain what to fix.
+- Warn about unavailable providers in Team role tiers without blocking startup. Stop and uninstall are not blocked by model configuration.
+
 ## 0.8.12
 
 - Carry the previous owning profile’s archive choices when adding or moving a workspace. Replace any automatic archive bits at the destination for sessions whose owner changes.

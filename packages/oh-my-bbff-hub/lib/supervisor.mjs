@@ -19,7 +19,10 @@ const startCauses={
   ACTION_PENDING:'Another profile action has not finished.',START_PROFILE_UNAVAILABLE:'The profile directory could not be verified.',
   START_RUNTIME_UNSUPPORTED:'The installed DSH version could not be verified.',START_LAUNCH_UNVERIFIED:'The new generation is awaiting exact identity verification.',
   START_ENDPOINT_UNVERIFIED:'The process is present but its endpoint did not become ready.',
-  START_UNVERIFIED:'Hub could not verify this instance start.'
+  START_UNVERIFIED:'Hub could not verify this instance start.',
+  MODEL_PROVIDER_UNAVAILABLE:'A required model provider is missing from this profile.',
+  MODEL_OVERLAY_DUPLICATE:'A user overlay replaces a provider configuration in the same file.',
+  MODEL_COMPOSITION_UNVERIFIED:'The next model configuration could not be verified.'
 };
 const transient=new Set(['CONFLICT','PORT_CONFLICT','START_CENSUS_UNAVAILABLE','GENERATION_UNVERIFIED','ACTION_PENDING']);
 const waits=[2000,5000,10000];
@@ -39,7 +42,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row(), generation=r.launch?.generation??null;
     const attempts=blocked?.generation===generation?blocked.attempts+1:1;
     const wait=recheck&&transient.has(code)?waits[attempts-1]:undefined, at=now();
-    const explanation=code==='CONFLICT'&&typeof detail==='string'&&detail.length<270?detail.replace('. Stop the competing process','; stop the competing process'):startCauses[code];
+    const explanation=(code==='CONFLICT'||code.startsWith('MODEL_'))&&typeof detail==='string'&&detail.length<270?detail.replace('. Stop the competing process','; stop the competing process'):startCauses[code];
     const record={code,phase,atUtc:iso(at),generation,message:`${wait!==undefined?'Start deferred':'Start not verified'}: ${explanation}`,...(wait!==undefined?{retryAtUtc:iso(at+wait)}:{})};
     if(recheck)blocked={generation,attempts,next:wait===undefined?Infinity:at+wait};
     await update(x=>{x.startIssue=record;});lastError=record.message;return record;
@@ -66,6 +69,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       // Preserve the intent until an exact later check identifies this actor
       // or proves it exited. A timeout alone does not permit a replacement.
       if(row().launch){await issue('START_LAUNCH_UNVERIFIED','reconcile');status='STARTING';}
+      else if(e.code?.startsWith('MODEL_')){await issue(e.code,'prepare',{recheck:true,detail:e.startDetail});status='BLOCKED';}
       else{const r=await issue(e.code,'prepare');await fail(r.message);}
       return false;
     }
@@ -131,7 +135,10 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       if(name==='stop')return await stopGeneration('stop');
       if(!['start','restart'].includes(name))throw Error('Unknown action');
       if(name==='start'&&row().launch){await tickInner();return !['BLOCKED','CONFLICT','FAILED','BACKOFF'].includes(status);}
-      if(name==='restart'&&!(await stopGeneration('restart')))return false;
+      if(name==='restart'){
+        await ops.verifyNextLaunch?.();
+        if(!(await stopGeneration('restart')))return false;
+      }
       await update(r=>{r.desired='running';r.retry=zeroRetry();r.lastFailure=null;delete r.startIssue;});return await startGeneration();
     })().finally(()=>{pending=null;actionWork=null;});
     return actionWork;

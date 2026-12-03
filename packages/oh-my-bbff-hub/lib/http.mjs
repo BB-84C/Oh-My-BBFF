@@ -155,7 +155,7 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
       }
       if(extended)return send(res,404,{code:'NOT_FOUND'});
       if(method==='GET'&&path==='/api/v1/instances'){
-        const detail=ctl.view(), row=local?detail:{...detail,lastError:detail.lastError?'Instance needs local attention':null,competingPids:[]}, direct=local&&directAvailability?.();
+        const detail=ctl.view(), {modelWarnings,startIssue,...shared}=detail, row=local?detail:{...shared,lastError:detail.lastError?'Instance needs local attention':null,competingPids:[]}, direct=local&&directAvailability?.();
         return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[direct?{...row,can:{...row.can,openDirect:direct.openDirect},directOpenUnavailableReason:direct.reason}:row]});
       }
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
@@ -170,6 +170,8 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
         if(ctl.isBusy())return send(res,409,{code:'ACTION_PENDING'});
         const snapshot=ctl.view();
         if((input.action==='start'&&['STARTING','READY','UNHEALTHY'].includes(snapshot.status))||(input.action==='stop'&&snapshot.status==='STOPPED'))return send(res,200,{status:snapshot.status});
+        if(input.action==='restart')try{await ctl.verifyNextLaunch?.();}
+        catch(e){if(e.status===409&&e.code?.startsWith('MODEL_'))return send(res,409,{code:e.code,message:local?e.message:'The model configuration needs local attention.'});throw e;}
         const id=randomUUID();void (async()=>ctl.action(input.action))().catch(onError);
         return send(res,202,{operationId:id});
       }
