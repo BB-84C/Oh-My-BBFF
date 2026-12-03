@@ -16,6 +16,8 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const plain = value => value && typeof value === 'object' && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
 const diagnostic = reason => ({ inference: 'instruction-loader', reason })
 function active(fiber) { try { fiber.assertActive();return true } catch { return false } }
+// Loader holds the thenable registry handle; its context owns the actual runtime Fiber.
+const ownsFiber = (entry, fiber) => entry?.fiber?.ctx?.fiber === fiber
 function packageInfo(ctx, entry) {
   const packages = get(ctx, 'pluginPackages')
   for (const base of [entry.parent?.tree?.ctx?.baseUrl, entry.ctx?.baseUrl, ctx.baseUrl, ctx.root?.baseUrl].filter(Boolean)) {
@@ -56,7 +58,7 @@ export function createNativeInstructionReader(ctx, { tokenCounter } = {}) {
       for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) {
         if (seen.has(fiber)) continue;seen.add(fiber)
         const entry = fiber.entry
-        if (!entry || entry.fiber !== fiber || !active(fiber)) continue
+        if (!entry || !ownsFiber(entry,fiber) || !active(fiber)) continue
         const scope = scopeOf(fiber.ctx)
         if (scope !== undefined && !ancestors.has(scope)) continue
         const module = entry.moduleNamespace?.default || entry.moduleNamespace
@@ -106,11 +108,11 @@ export function createNativeInstructionReader(ctx, { tokenCounter } = {}) {
         }
       } catch (error) { diagnostics.push(diagnostic(error?.reference || msg('native.diag.discoveryUnavailable'))) }
       // Verify identity/lifecycle again after the asynchronous public metadata walk.
-      if (!active(row.fiber) || row.entry.fiber !== row.fiber || row.fiber.config !== row.config || scopeOf(agent.ctx) !== collected.key || row.entry.moduleNamespace !== row.namespace) { diagnostics.push(diagnostic(msg('native.diag.lifecycleChanged')));continue }
+      if (!active(row.fiber) || !ownsFiber(row.entry,row.fiber) || row.fiber.config !== row.config || scopeOf(agent.ctx) !== collected.key || row.entry.moduleNamespace !== row.namespace) { diagnostics.push(diagnostic(msg('native.diag.lifecycleChanged')));continue }
       const projected = instructionLoaderFacts({ resolvedConfig: row.config, fileEvidence: files }), target = address(row)
       const fs = get(agent.ctx, 'fs') || get(ctx, 'fs'), measured = []
       for (const file of projected.value.files) measured.push({ ...file, textMeasurement: await measureFile(fs, file.path, { signal, nativeMaxSourceBytes: row.config.maxSourceBytes }) })
-      if (!active(row.fiber) || row.entry.fiber !== row.fiber || row.fiber.config !== row.config) { diagnostics.push(diagnostic(msg('native.diag.lifecycleChangedCounting')));continue }
+      if (!active(row.fiber) || !ownsFiber(row.entry,row.fiber) || row.fiber.config !== row.config) { diagnostics.push(diagnostic(msg('native.diag.lifecycleChangedCounting')));continue }
       sources.push({ id: row.entry.id, package: row.package, messageKind: typeof namespace.name === 'string' ? namespace.name : null, maxBytes: projected.value.maxBytes ?? null, maxSourceBytes: row.config.maxSourceBytes ?? null, budgetScope: 'per-chain', chains: ['global', 'project'], combinedChainCeilingBytes: projected.value.maxBytes * 2, budgetTokenEstimate: estimateByteCap(projected.value.maxBytes, measured.map(file => file.textMeasurement)), tokenizer: tokenCounter?.basis(null) || null, projectRootMarkers: [...(row.config.projectRootMarkers || [])], candidates: projected.value.candidates, files: measured, discoveryBasis: msg('native.basis.discovery'), configurationBasis: msg('native.basis.configuration'), admissionKnown: false, fileAdmissionReason: msg('native.fileAdmission.unknown'), writable: !!target, target: target ? { entryId: target.entry.id, kind: target.kind, path: target.path, copyingInherited: target.copyingInherited } : null, diagnostics: [...facts.diagnostics, ...projected.diagnostics] })
     }
     if (sources.length > 1) diagnostics.push(diagnostic(msg('native.diag.multipleProducers')))

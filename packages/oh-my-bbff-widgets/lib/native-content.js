@@ -17,17 +17,24 @@ function fileDigest(path){
   cache.set(path,{id,digest})
   return digest
 }
+function ownedFile(base,file){
+  const path=realpathSync(join(base,file)), rel=relative(base,path)
+  if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('Native evidence leaves the package')
+  return path
+}
+/** Shared recipe for the reviewed manifest generator and the Host reader. */
+export function fingerprintNativePackage(dir,name,files){
+  const base=realpathSync(dir), manifest=JSON.parse(readFileSync(ownedFile(base,'package.json'),'utf8'))
+  if(manifest.name!==name)throw Error('Native package identity mismatch')
+  // Key order inside conditional exports/imports is significant to Node; preserve it.
+  const entryMap=['name','type','main','exports','imports'].map(field=>[field,Object.hasOwn(manifest,field),manifest[field]])
+  const hash=createHash('sha256').update(JSON.stringify(entryMap)+'\n')
+  for(const file of files)hash.update(file+'\0'+fileDigest(ownedFile(base,file))+'\n')
+  return hash.digest('hex')
+}
 /** Package identity comes from the loader, not from a version or a caller-selected search root. */
 export function readNativeContent(info){
   const files=nativePackageFiles(info?.name)
   if(!files?.length||typeof info.dir!=='string'||!isAbsolute(info.dir))return undefined
-  try{
-    const base=realpathSync(info.dir), hash=createHash('sha256')
-    for(const file of files){
-      const path=realpathSync(join(base,file)), rel=relative(base,path)
-      if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))return undefined
-      hash.update(file+'\0'+fileDigest(path)+'\n')
-    }
-    return {name:info.name,version:info.version,sha256:hash.digest('hex')}
-  }catch{return undefined}
+  try{return {name:info.name,version:info.version,sha256:fingerprintNativePackage(info.dir,info.name,files)}}catch{return undefined}
 }
