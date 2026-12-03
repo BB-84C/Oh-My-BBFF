@@ -4,7 +4,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {createServer} from 'node:net';
 import {waitProcessExit} from './native-handle.mjs';
 import {hubPaths,resolveDshHome} from './hub-paths.js';
-import {sameIdentity,windowsAdapter} from './windows.mjs';
+import {sameIdentity,platformAdapter} from './platform.mjs';
 import {openAuth} from './auth.mjs';
 import {isPort} from './state.mjs';
 export const validServiceId=s=>typeof s==='string'&&/^[a-f0-9]{32}$/.test(s);
@@ -74,7 +74,7 @@ async function handleService(action,serviceId,port,{home,handles,readReceipt,req
     return {...done,completedBySignal:true};
   }finally{old?.close();}
 }
-export async function controlService(action,serviceId,port,{home=resolveDshHome(),adapter=windowsAdapter(),readReceipt=()=>readServiceReceipt(home),request=fetch,now=Date.now,sleep:delay=sleep,sessionCookie,free=portIsFree}={}){
+export async function controlService(action,serviceId,port,{home=resolveDshHome(),adapter=platformAdapter(),readReceipt=()=>readServiceReceipt(home),request=fetch,now=Date.now,sleep:delay=sleep,sessionCookie,free=portIsFree}={}){
   if(!validServiceId(serviceId)||!isPort(port)||!['status','drain'].includes(action))throw Error('Invalid service registration parameters');
   if(!adapter.handles)throw Error('Windows process handles are unavailable');
   return handleService(action,serviceId,port,{home,handles:adapter.handles,readReceipt,request,now,delay,sessionCookie,free});

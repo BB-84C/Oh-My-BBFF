@@ -11,7 +11,7 @@ import {readFile} from 'node:fs/promises';
 import {managedCommand,readManagement,managementPath,nativeService} from '../lib/managed.mjs';
 import {approvedRecycleExit,cutoverJournal,pendingRecycleApproval,successorEnvironment} from '../lib/cutover.mjs';
 import {realpath} from 'node:fs/promises';
-import {sameIdentity} from '../lib/windows.mjs';
+import {sameIdentity} from '../lib/platform.mjs';
 const commands=['setup','uninstall','status','pair'];
 const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};

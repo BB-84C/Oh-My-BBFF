@@ -1,10 +1,9 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {readFile,realpath,lstat,mkdir,unlink} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import manifest from '../package.json' with {type:'json'};
 import {PROFILE,HUB_PORT,hubPaths,isHubProfile,resolveDshHome} from './hub-paths.js';
@@ -12,8 +11,7 @@ import {DREAMING_PROFILE,isPort,isV2,managedRows,newInstance,runtimeStamp,valida
 import {nativeProfileRunner} from './profiles.mjs';
 import {armPartition,openPartitionV2,partitionFence} from './partition-launch.mjs';
 import {applyMigration,prepareMigration,checkedApproval,loadPartitionRecord,partitionPaths,requireOffline,vetPartitionPath} from './migrate-storages.mjs';
-import {windowsAdapter,sameIdentity} from './windows.mjs';
-import {windowsPowerShell} from './windows-powershell.mjs';
+import {platformAdapter,sameIdentity} from './platform.mjs';
 import {readServiceReceipt,lastServiceError,portIsFree} from './service.mjs';
 function actorLive(adapter,id){
   const h=adapter.handles.open(id.pid,{creationKey:id.creationKey});try{return !!h?.active();}finally{h?.close();}
@@ -41,13 +39,12 @@ function hubCommand(id,{entry,exe}={}){
   return commandInvocation(argv.slice(at+1));
 }
 
-const exec=promisify(execFile), script=fileURLToPath(new URL('../scripts/service.ps1',import.meta.url));
-const helper=fileURLToPath(new URL('../bin/oh-my-bbff-hub.mjs',import.meta.url));
-const namedTask=home=>'Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);
+const exec=promisify(execFile);
+const {hubTaskName:namedTask,hubRegistrationPath}=platformAdapter();
 const allowed=new Set(['profile','hubPort','instancePort','gatePort','heapMiB','overlayFiles','connections','legacyExposure','tailscale','setupTimeoutSeconds']);
 // Cutover is validated and loaded by the local Hub, never by routine setup.
 const installSettings=raw=>{if(!raw||typeof raw!=='object'||Array.isArray(raw))return raw;const {multiProfile,...config}=raw;return config;};
-export const managementPath=home=>join(home,'profiles','bbff-hub','hub-registration.json');
+export const managementPath=hubRegistrationPath;
 export function validateHubConfig(raw={},home,override){
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!allowed.has(key)))throw Error('Invalid Hub configuration: unknown field');
   if(raw.instancePort!==undefined&&raw.gatePort!==undefined&&raw.instancePort!==raw.gatePort)throw Error('Conflicting instance port settings');
@@ -85,12 +82,7 @@ export async function readManagement(home,path=managementPath(home)){
   return {...s,config:validateHubConfig(s.config,home)};
 }
 export function nativeService(s){
-  return async action=>{
-    try{
-      const {stdout}=await windowsPowerShell(['-File',script,action,'-TaskName',s.taskName,'-DshHome',s.home,'-Port',String(s.config.hubPort),'-Node',s.exe,'-Cli',helper,'-DshEntry',s.entry,'-ManagedConfig',managementPath(s.home)],{timeout:75000,maxBuffer:65536});
-      return JSON.parse(stdout.trim());
-    }catch(e){const phase=e.stderr?.match(/\bBBFF_SERVICE_CHECK (TASK_[A-Z_]+) (0x[\dA-F]{8})\b/);throw Error(`Hub service ${action} failed${phase?` (${phase[1]} ${phase[2]})`:''}.`,{cause:e});}
-  };
+  return platformAdapter().hubService(s);
 }
 function client(reg,request=fetch){
  const p=reg.config, paths=hubPaths(reg.home,p.profile), authority=`127.0.0.1:${p.hubPort}`, origin='http://'+authority;
@@ -179,7 +171,7 @@ export function cutoverInspector(adapter,{hubPort=HUB_PORT,carrier,native}={}){
 
 /** Consumes two explicitly approved offline digests. There is no automatic
  * upgrade or destructive public CLI path to this function. */
-export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,connections,adminReinstall=false,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=windowsAdapter()){
+export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,activation,profileState,instancePolicy={},profiles={},remote,connections,adminReinstall=false,native,inspectComposition,onStep=async()=>{},beforeMutation=async()=>{}},adapter=platformAdapter()){
   home=await realpath(home);
   const inspectOffline=cutoverInspector(adapter,{hubPort});
   await requireOffline(inspectOffline,home);
@@ -230,7 +222,7 @@ export async function applyHubCutover({home,hubPort=HUB_PORT,escapePort=3080,act
 }
 
 export async function managedCommand(command,options={},deps={}){
-  const adapter=deps.adapter??windowsAdapter();if(!adapter.supported||!adapter.handles)throw Error('Hub lifecycle installation is currently supported on Windows only');
+  const adapter=deps.adapter??platformAdapter();if(!adapter.supported||!adapter.handles)throw Error('Hub lifecycle installation is currently supported on Windows only');
   const home=await realpath(deps.home??resolveDshHome()), path=managementPath(home), serviceFor=deps.service??nativeService;
   const useClient=s=>client(s,deps.request??fetch);
   // An injected scheduler service is a deterministic unit fixture, unless it

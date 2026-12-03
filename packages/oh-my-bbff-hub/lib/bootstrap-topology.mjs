@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {lstat,mkdir,readdir,realpath,rename} from 'node:fs/promises';
 import {join,relative} from 'node:path';
 import {DREAMING_PROFILE,isPort,isV2,managedRows,newInstance} from './state.mjs';
-import {sameIdentity} from './windows.mjs';
+import {sameIdentity} from './platform.mjs';
 import {recordProfileLineage} from './profiles.mjs';
 import {verifyMemoryRole} from './partition-launch.mjs';
 

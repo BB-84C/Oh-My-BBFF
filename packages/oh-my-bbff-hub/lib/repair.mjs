@@ -10,7 +10,7 @@ import {serviceReceipt,validServiceId} from './service.mjs';
 import {makeSupervisor} from './supervisor.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {nativeProfileRunner} from './profiles.mjs';
-import {sameIdentity,windowsAdapter} from './windows.mjs';
+import {sameIdentity,platformAdapter} from './platform.mjs';
 import {portIsFree} from './service.mjs';
 const exec=promisify(execFile);
 const conflict=(message)=>Object.assign(Error(message),{status:409,code:'REPAIR_UNAVAILABLE'});
@@ -31,7 +31,7 @@ async function verifyRepairGeneration(home,port,adapter,ownerId,sessionId){
 
 /** Internal manual-repair witness. No PID, exemption list, or path to a
  * purported receipt can be supplied by a browser, argv or environment flag. */
-export function repairOfflineInspector({home,port,adapter=windowsAdapter()}){
+export function repairOfflineInspector({home,port,adapter=platformAdapter()}){
   return async()=>{
     const run=await cutoverJournal(home).read();
     if(run?.phase!=='held'||!run.accepted||!run.mutated)throw Error('Manual repair requires the original post-write hold.');

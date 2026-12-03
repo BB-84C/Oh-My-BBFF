@@ -19,7 +19,7 @@ import {DREAMING_PROFILE,emptyInstance,isPort,isV2,isInstanceProfile,managedRows
 import {join,isAbsolute,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import * as partition from './partition-launch.mjs';
-import {windowsAdapter,sameIdentity} from './windows.mjs';
+import {platformAdapter,sameIdentity} from './platform.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {makeSupervisor} from './supervisor.mjs';
 import {openAuth,directLoopback} from './auth.mjs';
@@ -1063,7 +1063,7 @@ export async function createOpenUrl(home=resolveDshHome()){
   const auth=await openAuth(hubPaths(home),authority,{initialize:false});
   return `http://${authority}/?token=${await auth.mint()}`;
 }
-export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=windowsAdapter(),onError=()=>{},serviceId,publicPort,relay,connections,legacyExposure,tailscale,profile=PROFILE,...options}={}){
+export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=platformAdapter(),onError=()=>{},serviceId,publicPort,relay,connections,legacyExposure,tailscale,profile=PROFILE,...options}={}){
   if(!isPort(port)||port===3080||!isHubProfile(profile))throw Error('Invalid Hub port or profile');
   if(serviceId!==undefined&&(!adapter.supported||!validServiceId(serviceId)))throw Error('Invalid Windows service identity');
   let paths,store,auth,supervisor,ops,devices,gate,gatePort,tunnels,bindGate,fleet,cutover,rescue,legacyProof,legacyRefresh,door,profileSetup,registeredIdentity;

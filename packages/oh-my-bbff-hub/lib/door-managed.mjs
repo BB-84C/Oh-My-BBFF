@@ -5,7 +5,7 @@ import {lstat,unlink} from 'node:fs/promises';
 import {privateSnapshot} from './private-snapshot.mjs';
 import {parseDoorLedger} from './remote/door-devices.mjs';
 import {hubPaths,BACKEND_RESERVED_PORTS} from './hub-paths.js';
-import {windowsPowerShell} from './windows-powershell.mjs';
+import {platformAdapter} from './platform.mjs';
 import {writeFileAtomic} from './atomic.mjs';
 import {doorRegistrationPath,doorReleasePaths,doorTaskName,readDoorRegistration} from './door-control.mjs';
 import {stageDoorFiles,verifyDoorFiles} from './door-files.mjs';
@@ -15,13 +15,7 @@ import {effectiveConnections,requiresDoorV2} from './remote/connections.mjs';
 import {stageDoorV2} from './door-files-v2.mjs';
 
 export function nativeDoorService(paths,reg){
-  const {script,entry}=doorReleasePaths(paths,reg.digest,reg.directoryLayout??'full',reg.schedulerScript??'service.ps1');
-  return async action=>{
-    try{
-      const r=await windowsPowerShell(['-File',script,action,'-TaskName',reg.taskName,'-DshHome',reg.home,'-Port',String(reg.port),'-Node',reg.exe,'-Cli',entry,'-DshEntry',reg.dshEntry,'-ManagedConfig',doorRegistrationPath(paths)],{timeout:75000,maxBuffer:65536});
-      return JSON.parse(r.stdout.trim());
-    }catch(e){const detail=e.stderr?.match(/\bBBFF_SERVICE_CHECK (TASK_[A-Z_]+) (0x[\dA-F]{8})\b/);throw Error(`Door task ${action} failed${detail?` (${detail[1]} ${detail[2]})`:''}.`,{cause:e});}
-  };
+  return platformAdapter().doorService(paths,reg);
 }
 async function freeControl(excluded){
   const deny=new Set([...BACKEND_RESERVED_PORTS,...excluded]);

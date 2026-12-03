@@ -8,16 +8,17 @@ import { createHash } from 'node:crypto';
 import { realpath, lstat, open, readFile, writeFile, stat, unlink } from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {checkModelStartup,verifyUserProviderOverlays} from './model-startup.mjs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
-import { sameIdentity } from './windows.mjs';
+import { platformAdapter, sameIdentity } from './platform.mjs';
 import {generationHandles} from './generation-handle.mjs';
 import {portIsFree} from './service.mjs';
 import {nativeHandshake,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from './native-stop.mjs';
-const exec=promisify(execFile), shim=fileURLToPath(new URL('./no-console-window.cjs',import.meta.url));
+const exec=promisify(execFile);
+const {entryPath,launchShim:shim}=platformAdapter();
+export {entryPath};
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
 export const redactLog=text=>text.replace(/([?&]token=)[^&\s"']+/gi,'$1[redacted]').replace(/(\b(?:authorization\s*:\s*bearer|api[_ -]?key|auth[_ -]?token)\s*[:=]?\s+)[^\s"']+/gi,'$1[redacted]');
@@ -49,12 +50,6 @@ async function freePort(exclude){
     const s=createServer();s.listen({host:'127.0.0.1',port:0,exclusive:true});await once(s,'listening');const n=s.address().port;
     await new Promise((res,rej)=>s.close(e=>e?rej(e):res()));if(!exclude.includes(n))return n;
   }throw Error('No backend port available');
-}
-export async function entryPath(input){
-  if(input){const p=resolve(input);return realpath(/\.m?js$/i.test(p)?p:join(dirname(p),'node_modules','@deepseek-ai','dsh','lib','bin.js'));}
-  const {stdout}=await exec('where.exe',['dsh'],{windowsHide:true,timeout:4000});
-  for(const p of stdout.trim().split(/\r?\n/)){try{return await entryPath(p);}catch{}}
-  throw Error('No npm-installed DSH entry found; specify --dsh-entry');
 }
 export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay,modelContext=async()=>({}),onModelWarnings=()=>{}}){
   let resolved, lastLog=null, cachedToken=null, nativeHealth;

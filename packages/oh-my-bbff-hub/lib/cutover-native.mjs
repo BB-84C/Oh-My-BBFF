@@ -13,7 +13,7 @@ import {Worker,isMainThread,workerData,parentPort} from 'node:worker_threads';
 import {parseDocument,isSeq} from 'yaml';
 import {hubPaths} from './hub-paths.js';
 import {isV2,managedRows,runtimeStamp,validateState,zeroRetry,DREAMING_PROFILE} from './state.mjs';
-import {windowsAdapter,sameIdentity} from './windows.mjs';
+import {platformAdapter,sameIdentity} from './platform.mjs';
 import {createLaunchOps,redactLog} from './launch.mjs';
 import {nativeProfileRunner,recordProfileLineage} from './profiles.mjs';
 import {readStorages,pathKey,ownershipSpec,splitStorages,usesPrivateWorker,partitionOwners,WORKSPACE_FILE,SCHEDULE_FILE} from './storage-domains.mjs';
@@ -151,7 +151,7 @@ async function readSettingsConnections(home,config){
   return effectiveConnections({legacy:config.legacyExposure,connections:config.connections,profile:config.profile},await readSettings(home));
 }
 
-export function cutoverNative({home,port,registration,adapter=windowsAdapter(),env=process.env}){
+export function cutoverNative({home,port,registration,adapter=platformAdapter(),env=process.env}){
   const {config,entry,exe}=registration, paths=partitionPaths(home), runner=nativeProfileRunner({home,entry,dshNode:exe,env});
   async function profileFacts(input){
     const rows=JSON.parse(await runner(['profiles','list']));
@@ -549,7 +549,7 @@ export function cutoverNative({home,port,registration,adapter=windowsAdapter(),e
 /** Spawned only by the scheduler-owned Hub bootstrap; no request payload or
  * command-line can bypass the immutable on-disk cutover approval. */
 export async function runCutoverWorker({home,port,registration,serviceId}){
-  const j=cutoverJournal(home), adapter=windowsAdapter();
+  const j=cutoverJournal(home), adapter=platformAdapter();
   const record=await j.exclusive(async()=>{
     const r=await j.read();if(!['applying','rolling-back'].includes(r?.phase))return r;
     if(r.worker){
@@ -578,7 +578,7 @@ if(!isMainThread&&workerData){
   try{
     const {home,port,registration,serviceId,approval,operation}=workerData, record=await cutoverJournal(home).read();
     const {readManagement,nativeService}=await import('./managed.mjs');
-    const saved=await readManagement(home), adapter=windowsAdapter(), own=await adapter.inspect(process.pid);
+    const saved=await readManagement(home), adapter=platformAdapter(), own=await adapter.inspect(process.pid);
     const parent=own?.parentPid?await adapter.inspect(own.parentPid):null;
     const parentArg=parent?.commandLine?.toLowerCase()??'';
     if(!cutoverParentPredatesWorker(parent,own)||!saved||saved.home!==registration.home||saved.config.hubPort!==port||saved.taskName!==registration.taskName||!own?.commandLine?.includes(`--service-id ${serviceId}`)||!own.commandLine.includes('--managed-config')||!own.commandLine.includes(home)||!own.sessionId||!own.ownerId||!sameIdentity(own,record?.worker)||record?.plan.id!==approval||record?.operation.id!==operation||!record.accepted||
