@@ -13,6 +13,7 @@ const startCauses={
   START_CENSUS_UNAVAILABLE:'Windows could not verify the current DSH writers.',
   GENERATION_UNVERIFIED:'The saved DSH identity could not be verified.',
   PARTITION_UNVERIFIED:'The profile storage root could not be verified.',PARTITION_RECOVERY_REQUIRED:'Finish storage recovery before starting the profile.',
+  SHARED_STORAGE_BUSY:'Another managed instance may be writing this storage root. Stop that instance or use an isolated root.',
   RECOVERY_CATALOG_UNVERIFIED:'A recovery receipt could not be verified.',PROFILE_ESCROW_REPAIR_REQUIRED:'Finish profile recovery before starting it.',WORKSPACE_MOVE_REPAIR_REQUIRED:'Finish workspace recovery before starting it.',
   SHARED_HOME_UNVERIFIED:'The installed bundles could not be checked for shared-home compatibility.',SHARED_HOME_UNSAFE:'An installed bundle does not support safe shared-home use.',
   MEMORY_ROLE_INCOMPATIBLE:'The installed Memory role could not be verified.',UNSUPPORTED:'This machine cannot verify the native DSH process.',
