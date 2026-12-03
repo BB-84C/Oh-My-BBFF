@@ -35,7 +35,7 @@ async function nativeFor(entry){
   const [boot,official]=await Promise.all([load('@deepseek-ai/dsh-app-boot'),load('@deepseek-ai/dsh-official-bundles')]);
   return {boot,templates:official.PROFILE_TEMPLATES};
 }
-async function setup(config,{readOnly=false}={}){
+async function setup(config,{readOnly=false,verifyTarget=true}={}){
   const paths=partitionPaths(config.home), {sourceProfile,targetProfile}=config;
   if(sourceProfile!=='web')throw Error('Only the shipped web profile can be reset');
   if(!isInstanceProfile(targetProfile)||targetProfile.toLowerCase()===sourceProfile)throw Error('Expected a distinct target profile name');
@@ -49,7 +49,7 @@ async function setup(config,{readOnly=false}={}){
     stateFile:join(paths.meta,'profile-state.json'),stateLock:join(paths.meta,'profile-state-transaction'),beforeMutation:config.beforeMutation};
   await vetPartitionPath(c.home,profiles,{required:true});
   await vetPartitionPath(c.home,c.meta);
-  await vetPartitionPath(c.home,target,{required:true});
+  if(verifyTarget)await vetPartitionPath(c.home,target,{required:true});
   return c;
 }
 async function file(c,path,limit=2**20){
@@ -562,7 +562,9 @@ export async function planProfileStateRollback(config,activationId){
 }
 /** Read only. Reuse the custody rules, but never take a write lock or resume a move. */
 export async function inspectProfileCustody(config,{id,rollbackId,exact,journalPath}){
-  const c=await setup(config,{readOnly:true}), saved=await loadPartitionRecord(c,journalPath??c.stateFile,{required:true});
+  // Terminal Undo verifies restored Web and committed custody, not the
+  // parked work template. Exact checks and all mutations still require it.
+  const c=await setup(config,{readOnly:true,verifyTarget:!rollbackId||exact!==false}), saved=await loadPartitionRecord(c,journalPath??c.stateFile,{required:true});
   const a=approval(c,saved,id), p=locations(c,saved);
   if(rollbackId){
     if(saved.phase!=='rolled-back'||checkRollback(saved.rollbackProof,id).id!==rollbackId||await missing(p.backup)||!await missing(p.stockStash))throw Error('Profile Undo custody is not committed');

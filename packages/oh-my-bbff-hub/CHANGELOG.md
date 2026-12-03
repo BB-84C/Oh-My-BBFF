@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix repeated **Copy my Web, then reset it** on Windows and Linux: after Undo, park the previous work template at an unused sibling path and Apply again. Hub still verifies the restored Web profile and the completed Undo receipts before a new transfer.
 - Verify the profile storage root before starting Hub-managed DSH. On Windows, the existing refusal now says that Hub could not verify a separate storage root for the profile. The refusal condition is unchanged.
 
 ## 0.8.13

@@ -297,6 +297,34 @@ test('native Option B creates and seals an inline work template in the normal sw
   assert.equal((await load(join(f.home,'hub','state.json'))).schemaVersion,1);
 });
 
+test('native Option B repeats after Undo and archives the original receipt with the parked template untouched',gated,async()=>{
+  const {f,native,record,approved,preview}=await stageOptionB();
+  const prior=record.prior, noop=async()=>{};
+  const apply1={...record,exact:approved.binding};
+  await native.boot(apply1,noop,noop);
+  const forward={...apply1,phase:'applied',plan:{id:fingerprint(apply1.exact),exact:true,direction:'apply'},accepted:'fixture',mutated:true};
+  const live=await load(join(f.home,'hub','state.json'));
+  const reverse={direction:'rollback',prior:live,previous:forward,plan:await native.planDraft('rollback',{prior:live},forward)};
+  const undo=await native.planExact('rollback',reverse,f.cfg.inspectOffline);
+  await native.boot({...reverse,exact:undo.binding},noop,noop);
+  const terminal={phase:'rolled-back',accepted:'fixture',mutated:true,direction:'rollback',plan:{id:fingerprint(undo.binding),exact:true,direction:'rollback'},exact:undo.binding};
+  const restored=await load(join(f.home,'hub','state.json'));
+  assert.equal(restored.schemaVersion,prior.schemaVersion);
+  await assert.rejects(native.planDraft('apply',{prior:restored},terminal,'copy-reset-web'),{code:'PROFILE_EXISTS'});
+  const template=join(f.home,'profiles',preview.input.defaultProfile), parked=template+'-previous';
+  const before=await readFile(join(template,'package.json'));
+  await rename(template,parked);
+  const visible=await native.planDraft('apply',{prior:restored},terminal,'copy-reset-web');
+  const next={direction:'apply',prior:restored,previous:terminal,plan:visible};
+  const second=await native.planExact('apply',next,f.cfg.inspectOffline);
+  await native.boot({...next,exact:second.binding},noop,noop);
+  assert.equal((await load(join(f.home,'hub','state.json'))).defaultWorkProfile,preview.input.defaultProfile);
+  assert.deepEqual(await readFile(join(parked,'package.json')),before);
+  const archive=await load(f.paths.archiveProgress);
+  assert.equal(archive.activationId,terminal.exact.activationId);
+  assert.deepEqual(await load(join(archive.archiveRoot,'hub-cutover.json')),terminal);
+});
+
 async function usedNativeWeb(f,env,profile,patch,use){
   const port=await ephemeral(), argv=[f.nativeFile,'--profile',profile,...(patch?['--patch',patch]:[]),'--host','127.0.0.1','--port',String(port),'--no-open'];
   const child=spawn(process.execPath,argv,{env,cwd:f.home,windowsHide:true,stdio:['ignore','pipe','pipe']});
