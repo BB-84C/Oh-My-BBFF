@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Verify the profile storage root before starting Hub-managed DSH. On Windows, the existing refusal now says that Hub could not verify a separate storage root for the profile. The refusal condition is unchanged.
+
 ## 0.8.13
 
 - Check the next model configuration before replacing a running instance. If a provider required by the default model or Dreaming is missing, keep the current instance running and explain what to fix.
