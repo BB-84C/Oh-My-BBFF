@@ -84,6 +84,12 @@ export function referencedEnvironment(yaml){
   };
   walk(doc.contents);return {required:[...required].sort(),advisory:[...advisory].filter(n=>!required.has(n)).sort()};
 }
+export function verifySystemdVersion(output){
+  const match=/^(\d+)(?=[.\s~+-]|$)/.exec(output.trim());
+  const version=match?Number(match[1]):null;
+  if(!Number.isSafeInteger(version)||version<254)throw fault('SYSTEMD_VERSION_UNSUPPORTED','Hub requires a Linux systemd user manager version 254 or newer. Use DSH without Hub on older systems.');
+  return version;
+}
 export function makeSystemd({exec=execute,env=process.env}={}){
   const uid=process.getuid?.(), runDir=typeof uid==='number'?`/run/user/${uid}`:null;
   async function call(name,args,{timeout=10000,maxBuffer=256*1024}={}){
@@ -98,8 +104,10 @@ export function makeSystemd({exec=execute,env=process.env}={}){
   }
   async function preflight(home){
     if(!Number.isSafeInteger(uid)||uid===0)throw fault('SYSTEMD_USER_REQUIRED','Run Hub setup as a non-root Linux user.');
-    try{if(!(await lstat(runDir+'/bus')).isSocket())throw Error();await ctl(['show','-p','Version','--value']);}
+    let managerVersion;
+    try{if(!(await lstat(runDir+'/bus')).isSocket())throw Error();managerVersion=(await ctl(['show','-p','Version','--value'])).stdout;}
     catch{throw fault('SYSTEMD_USER_UNAVAILABLE','Hub requires a reachable systemd user manager. Run in a login session or enable user lingering.');}
+    verifySystemdVersion(managerVersion);
     const {stdout}=await call('loginctl',['show-user',String(uid),'-p','Linger','--value']);
     if(stdout.trim()!=='yes')throw fault('SYSTEMD_LINGER_REQUIRED','Enable lingering for this Linux user before setup (loginctl enable-linger).');
     await assertLinuxFilesystem(home);

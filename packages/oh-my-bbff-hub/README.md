@@ -1,6 +1,8 @@
 # Oh-My-BBFF Hub
 
-The Hub supervises DeepSeek Harness Web instances under one per-user Windows scheduled task. A fresh default setup starts only the stock `web` escape hatch on port `3080`. An existing single-instance installation remains unchanged until an explicitly approved offline partition cutover. The Hub requires Node 22+ and DSH 0.2.2-rc.2 or newer. Lifecycle installation is supported on **Windows only**.
+The Hub supervises DeepSeek Harness Web instances under a per-user scheduled task on Windows or a systemd user service on Linux. A fresh default setup starts only the stock `web` escape hatch on port `3080`. An existing single-instance installation remains unchanged until an explicitly approved offline partition cutover. The Hub requires Node 22+ and DSH 0.2.2-rc.2 or newer.
+
+On **Linux**, use an npm-installed DSH, a reachable **systemd 254+ user manager** with lingering enabled, and local ext4, XFS, Btrfs, ZFS, or F2FS storage. Setup checks these requirements before installing anything. For an older systemd, such as the default on Ubuntu 22.04 or Debian 12, use [DSH without Hub](<../../README.md>) or upgrade the operating system.
 
 ## Install and start
 

@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseProcStat,systemdWord,linuxUnitName,referencedEnvironment,linuxStorageType} from '../lib/linux-platform.mjs';
+import {parseProcStat,systemdWord,linuxUnitName,referencedEnvironment,linuxStorageType,verifySystemdVersion} from '../lib/linux-platform.mjs';
+
+test('Linux Hub refuses user managers below 254 and unverified version strings',()=>{
+  assert.equal(verifySystemdVersion('254\n'),254);
+  assert.equal(verifySystemdVersion('255.4-1ubuntu8.12\n'),255);
+  assert.throws(()=>verifySystemdVersion('252.39-1~deb12u1'),{code:'SYSTEMD_VERSION_UNSUPPORTED'});
+  assert.throws(()=>verifySystemdVersion('systemd unknown'),{code:'SYSTEMD_VERSION_UNSUPPORTED'});
+});
 
 test('Linux identity parses comm containing spaces, parentheses and newlines without changing the kernel birth',()=>{
   assert.deepEqual(parseProcStat('724 (job (x)\\n tail) S 71 724 71 0 724 0 0 0 0 0 0 0 0 0 0 0 0 0 987654321 0'),{pid:724,state:'S',parentPid:71,sessionId:71,start:'987654321'});
