@@ -21,11 +21,13 @@ export function linuxUnitName(role,home,generation){
   if(role==='dsh'?!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(generation??''):generation!==undefined)throw Error('Invalid Linux generation unit');
   return `bbff-${role}-${hash(home).slice(0,16)}${generation?'-'+generation:''}.service`;
 }
-export function renderService({exe,args,home,cwd,path,log}){
+export const linuxManagedRefusalExit=77;
+export const linuxManagedRefusal=message=>fault('LINUX_MANAGED_INSTANCE_UNVERIFIED',message??'Unverified systemd Hub handoff');
+export function renderService({exe,args,home,cwd,path,log,role}){
   if(![exe,home,cwd,log].every(isAbsolute)||!Array.isArray(args))throw Error('Invalid absolute Linux service descriptor');
   const word=systemdWord, property=value=>{word(value);return value.replaceAll('%','%%');};
   return ['[Unit]','Description=Oh-My-BBFF service','StartLimitIntervalSec=0','','[Service]',
-    'Type=exec','Restart=always','RestartSec=1s','RestartSteps=5','RestartMaxDelaySec=30s','TimeoutStopSec=15s','UMask=0077',
+    'Type=exec','Restart=always','RestartSec=1s','RestartSteps=5','RestartMaxDelaySec=30s',...(role==='hub'?[`RestartPreventExitStatus=${linuxManagedRefusalExit}`]:[]),'TimeoutStopSec=15s','UMask=0077',
     `WorkingDirectory=${property(cwd)}`,`Environment=${word('DSH_HOME='+home)} ${word('PATH='+path)}`,
     `ExecStart=:${[exe,...args].map(word).join(' ')}`,`StandardOutput=append:${property(log)}`,'StandardError=inherit','','[Install]','WantedBy=default.target',''].join('\n');
 }

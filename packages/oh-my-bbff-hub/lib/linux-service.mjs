@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {setTimeout as delay} from 'node:timers/promises';
-import {linuxPath,linuxPrivateDirectory,linuxUnitName,renderService} from './linux-platform.mjs';
+import {linuxManagedRefusal,linuxPath,linuxPrivateDirectory,linuxUnitName,renderService} from './linux-platform.mjs';
 import {processCgroup,sameLinuxIdentity} from './linux-process.mjs';
 import {hubPaths} from './hub-paths.js';
 import {portIsFree,readServiceReceipt} from './service.mjs';
@@ -72,11 +72,11 @@ export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,r
     const proofText=await readPrivate(seal), text=await readPrivate(file), now=await manager.info(unit,scope);
     if(!text&&!proofText&&now.LoadState==='not-found')return {installed:false,enabled:false,runtime:{running:false,port}};
     const proof=JSON.parse(proofText??'null');
-    if(!proof||proof.unit!==unit||proof.role!==role||proof.home!==home||proof.port!==port||!text||sha(text)!==proof.textSha||now.LoadState!=='loaded'||now.FragmentPath!==file||now.DropInPaths||!proof.execSha||sha(stableExec(now.ExecStart))!==proof.execSha)throw Error('Linux user service ownership cannot be verified');
+    if(!proof||proof.unit!==unit||proof.role!==role||proof.home!==home||proof.port!==port||!text||sha(text)!==proof.textSha||now.LoadState!=='loaded'||now.FragmentPath!==file||now.DropInPaths||!proof.execSha||sha(stableExec(now.ExecStart))!==proof.execSha)throw linuxManagedRefusal('Linux user service ownership cannot be verified');
     let identity=null;
     if(Number(now.MainPID)){
       identity=await adapter.inspect(Number(now.MainPID));
-      if(!identity||identity.ownerId!==`uid:${manager.uid}`||identity.executable!==proof.exe||identity.argv.length!==proof.argv.length+1||!proof.argv.every((x,i)=>x===identity.argv[i+1])||processCgroup(identity.pid)!==now.ControlGroup||!now.ControlGroup?.endsWith('/'+unit)||!/^[a-f\d]{32}$/.test(now.InvocationID??''))throw Error('Linux user service main process is not verified');
+      if(!identity||identity.ownerId!==`uid:${manager.uid}`||identity.executable!==proof.exe||identity.argv.length!==proof.argv.length+1||!proof.argv.every((x,i)=>x===identity.argv[i+1])||processCgroup(identity.pid)!==now.ControlGroup||!now.ControlGroup?.endsWith('/'+unit)||!/^[a-f\d]{32}$/.test(now.InvocationID??''))throw linuxManagedRefusal('Linux user service main process is not verified');
     }
     let runtime={running:false,port,state:now.SubState,result:now.Result};
     if(identity){
@@ -86,7 +86,7 @@ export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,r
     return {installed:true,enabled:now.UnitFileState==='enabled',serviceId:id,runtime,identity,proof,info:now};
   }
   async function install(newRelease){
-    const argv=args(newRelease,id), bytes=renderService({exe,args:argv,home,cwd:paths.run,path:path??linuxPath(exe),log:join(paths.logs,`linux-${role}.log`)});
+    const argv=args(newRelease,id), bytes=renderService({exe,args:argv,home,cwd:paths.run,path:path??linuxPath(exe),log:join(paths.logs,`linux-${role}.log`),role});
     await mkdir(dirname(file),{recursive:true,mode:0o700});
     if(await realpath(dirname(file))!==dirname(file))throw Error('Linked user unit directory refused');
     await writeFileAtomic(file,bytes);await manager.ctl(['daemon-reload']);
@@ -136,7 +136,7 @@ export function linuxHubService(reg,adapter){
 }
 export async function verifyLinuxHubInstance(reg,adapter,{port,serviceId,pid=process.pid,env=process.env}={}){
   const snapshot=await linuxHubService(reg,adapter)('status');
-  if(!snapshot.installed||!snapshot.enabled||snapshot.serviceId!==serviceId||port!==reg.config.hubPort||snapshot.identity?.pid!==pid||snapshot.info.InvocationID!==env.INVOCATION_ID)throw Error('Unverified systemd Hub handoff');
+  if(!snapshot.installed||!snapshot.enabled||snapshot.serviceId!==serviceId||port!==reg.config.hubPort||snapshot.identity?.pid!==pid||snapshot.info.InvocationID!==env.INVOCATION_ID)throw linuxManagedRefusal();
   if(!await portIsFree(port))throw Object.assign(Error('The registered Hub port is busy'),{code:'EADDRINUSE',port});
   return snapshot.identity;
 }

@@ -12,6 +12,7 @@ import {managedCommand,readManagement,managementPath,nativeService} from '../lib
 import {approvedRecycleExit,cutoverJournal,pendingRecycleApproval,successorEnvironment} from '../lib/cutover.mjs';
 import {realpath} from 'node:fs/promises';
 import {platformAdapter,sameIdentity} from '../lib/platform.mjs';
+import {linuxManagedRefusal,linuxManagedRefusalExit} from '../lib/linux-platform.mjs';
 const commands=['setup','uninstall','status','pair'];
 const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
@@ -43,11 +44,12 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   const remote=values['remote-config']?JSON.parse(await readFile(values['remote-config'],'utf8')):{};
   const home=await realpath(resolveDshHome());
   let registration;
-  if(values['managed-config']){
+  if(values['managed-config'])try{
     if(await realpath(values['managed-config'])!==await realpath(managementPath(home)))throw Error('Unexpected Hub registration path');
     registration=await readManagement(home);
     if(!registration||registration.config.hubPort!==opt('port')||registration.entry!==values['dsh-entry']||!values['service-id'])throw Error('Hub task configuration changed');
-  }
+  }catch(error){if(process.platform==='linux')throw linuxManagedRefusal();throw error;}
+  if(process.platform==='linux'&&values['service-id']&&!registration)throw linuxManagedRefusal();
   const cfg=registration?.config, serviceId=values['service-id'], adapter=platformAdapter();
   const managedIdentity=registration&&adapter.platform==='linux'?await (await import('../lib/linux-service.mjs')).verifyLinuxHubInstance(registration,adapter,{port:cfg.hubPort,serviceId}):null;
   const successor=adapter.platform==='linux'?undefined:process.env[successorEnvironment];
@@ -75,8 +77,9 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main().catch(async e=>{
-  if(process.argv[2]==='serve'&&process.argv.includes('--service-id')){
+  const managedRefusal=e.code==='LINUX_MANAGED_INSTANCE_UNVERIFIED';
+  if(!managedRefusal&&process.argv[2]==='serve'&&process.argv.includes('--service-id')){
     try{await recordServiceError(resolveDshHome(),e);}catch{}
   }
-  console.error(redactLog(e.message));process.exitCode=1;
+  console.error(redactLog(e.message));process.exitCode=managedRefusal?linuxManagedRefusalExit:1;
 });
