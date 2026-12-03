@@ -2,6 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {lstat,unlink} from 'node:fs/promises';
 import {BACKEND_RESERVED_PORTS,hubPaths} from './hub-paths.js';
 import {writeFileAtomic} from './atomic.mjs';
@@ -13,7 +14,7 @@ import {portIsFree} from './service.mjs';
 import {publishDoorRoutes} from './door-routes.mjs';
 const entry='bin/bbff-linux-door.mjs';
 // Deliberately no DSH, Hub management modules, Windows code or native add-ons.
-const closure=[entry,'package.json','lib/linux-birth.mjs','lib/linux-door-control.mjs','lib/linux-door-runtime.mjs','lib/linux-door-routes.mjs',
+const closure=[entry,'lib/linux-birth.mjs','lib/linux-door-control.mjs','lib/linux-door-runtime.mjs','lib/linux-door-routes.mjs',
   'lib/door-route-reader.mjs','lib/door-route-reader-v2.mjs','lib/door-contract.mjs','lib/door-paths.js','lib/atomic.mjs','lib/storage-atomic.js',
   'lib/private-snapshot.mjs','lib/native-route.mjs','lib/native-handshake.mjs','lib/remote/door-devices.mjs','lib/remote/door-gate.mjs'];
 async function controlPort(excluded){
@@ -24,7 +25,7 @@ async function controlPort(excluded){
 }
 export function linuxDoorManagement(home,adapter){
   const paths=hubPaths(home), directory=join(paths.root,'linux-door-releases'), file=linuxDoorRegistration(paths);
-  const stage=async()=>stageLinuxFiles(directory,await linuxStageInputs(closure),entry);
+  const stage=async()=>stageLinuxFiles(directory,[...await linuxStageInputs(closure),['package.json',fileURLToPath(new URL('./linux-door-package.json',import.meta.url))]],entry);
   const service=(r,next)=>linuxService({role:'door',home,port:r.port,exe:r.exe,adapter,path:r.path,stage:()=>next??stage(),args:(staged,id)=>[staged.entry,id],ready:async({identity,id})=>{
     try{
       const reply=await fetch(`http://127.0.0.1:${r.port}/status`,{headers:{Authorization:`Bearer ${r.token}`},redirect:'manual',signal:AbortSignal.timeout(1200)});
