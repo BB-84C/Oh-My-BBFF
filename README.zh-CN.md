@@ -150,7 +150,11 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
 
 Hub 0.8.13 在启动或重启 profile 前会检查合并后的模型配置，拒绝会让默认模型或 Dreaming 模型缺少提供方的变更。
 
-下面这些步骤有一段两分钟的演示视频（无声）：[中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4) · [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4)
+这段两分钟的无声演示带你完成 Hub 设置。
+
+https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
+
+[English](https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb) · [下载 MP4](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4)
 
 1. 将 Hub 命令包安装到专用的 `bbff-hub` 命令 profile 中（`bbff-hub` 仅用于分发命令行指令，请勿往里面安装业务插件）：
    ```bash

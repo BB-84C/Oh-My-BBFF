@@ -150,7 +150,11 @@ Requires **Windows** and DeepSeek Harness `0.2.2-rc.2` or newer. Follow the Node
 
 Hub 0.8.13 checks the composed model configuration before restarting or starting a profile and refuses changes that would leave the default or Dreaming model without its provider.
 
-A two-minute walkthrough of these steps (no audio): [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4) · [中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4)
+Watch this two-minute Hub setup walkthrough (no audio).
+
+https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
+
+[中文](https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26) · [Download MP4](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4)
 
 1. Install the Hub command bundle into its dedicated `bbff-hub` profile (do not install application plugins into `bbff-hub`):
    ```bash
