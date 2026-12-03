@@ -381,7 +381,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     const ops=opsByName.get(key);if(!ops?.verifyNextLaunch)return;
     const generation=row(key)?.launch?.generation;
     try{
-      const warnings=await ops.verifyNextLaunch();
+      const warnings=await ops.verifyNextLaunch(row(key));
       if(!advisory||row(key)?.launch?.generation===generation)modelWarnings.set(key,warnings);
     }catch(error){
       if(error?.code?.startsWith('MODEL_')&&error.status===409&&(!advisory||row(key)?.launch?.generation===generation))modelWarnings.set(key,[error.message]);
@@ -1121,7 +1121,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=wind
   }
   async function verifyLegacyModels(){
     if(!ops?.verifyNextLaunch)return;
-    try{legacyModelWarnings=await ops.verifyNextLaunch();}
+    try{legacyModelWarnings=await ops.verifyNextLaunch(store.snapshot().instances[profile]);}
     catch(e){if(e.code?.startsWith('MODEL_')&&e.status===409)legacyModelWarnings=[e.message];throw e;}
   }
   let timer,startLegacy,legacyRoutes,legacyRouteTimer,legacyHandleTimer;

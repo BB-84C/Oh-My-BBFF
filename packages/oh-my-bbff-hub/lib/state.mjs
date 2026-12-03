@@ -13,6 +13,7 @@ const nonempty = v => typeof v === 'string' && v.length>0;
 const uuid = v => typeof v==='string'&&/^[0-9a-f-]{36}$/.test(v);
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+const validModelProviderIds=ids=>Array.isArray(ids)&&ids.length<=256&&new Set(ids).size===ids.length&&ids.every(x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x));
 export const DREAMING_PROFILE='bbff-dreaming';
 // Additional protection for the profile names used as Windows path components.
 export const isInstanceProfile=name=>isHubProfile(name)&&!name.endsWith('.')&&!/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)&&![DREAMING_PROFILE,'hub'].includes(name.toLowerCase());
@@ -55,6 +56,8 @@ export function validateState(s) {
   if(!portValid(r.backendPort)||!(r.publicPort===null||isPort(r.publicPort)&&r.publicPort!==s.hubPort)||(r.publicPort!==null&&r.publicPort===r.backendPort))bad();
   for(const port of [r.backendPort,r.publicPort])if(port!==null){if(occupied.has(port))bad();occupied.add(port);}
   if(r.launch!==null&&(!uuid(r.launch?.generation)||!stamp(r.launch?.preparedAtUtc)||!/^[0-9a-f]{64}$/.test(r.launch?.specDigest??'')||r.backendPort===null))bad();
+  if(r.launch?.modelProviderIds!==undefined&&!validModelProviderIds(r.launch.modelProviderIds))bad();
+  if(r.lastModelProviders!==undefined&&(!object(r.lastModelProviders)||!uuid(r.lastModelProviders.generation)||!validModelProviderIds(r.lastModelProviders.ids)))bad();
   if(r.launch&&r.launch.activationDigest!==undefined&&(!v2||!hex(r.launch.activationDigest)||typeof r.launch.storageRoot!=='string'||!isAbsolute(r.launch.storageRoot)))bad();
   if(r.process!==null&&(!r.launch||!integer(r.process?.pid)||!r.process.pid||!integer(r.process.sessionId)||r.process.sessionId===0||![r.process.creationKey,r.process.commandLine,r.process.executable,r.process.ownerId].every(nonempty)))bad();
   if(r.operation!==null&&(!r.launch||!uuid(r.operation?.id)||r.operation.targetGeneration!==r.launch.generation||!['stop','restart'].includes(r.operation.kind)||r.operation.phase!=='stopping'||r.desired!=='stopped'))bad();

@@ -1,7 +1,5 @@
 import {lstat,readFile} from 'node:fs/promises';
 import {basename,join} from 'node:path';
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
 import {isMap,isSeq,parseDocument} from 'yaml';
 
 const pi='@deepseek-ai/dsh-llm-pi-ai';
@@ -11,7 +9,6 @@ const fileName=p=>/^[\p{L}\p{N}_. ()-]{1,72}$/u.test(basename(p))?basename(p):'a
 const names=(values,n=4)=>`${values.slice(0,n).join(', ')}${values.length>n?' and '+(values.length-n)+' more':''}`;
 const typed=(code,message)=>Object.assign(Error(message),{code,status:409,startDetail:message});
 const unreadable=()=>typed('MODEL_COMPOSITION_UNVERIFIED','Hub could not verify the next model configuration. Check the DSH profile and its overlays before starting it.');
-const object=x=>x&&typeof x==='object'&&!Array.isArray(x);
 function decode(text){
   try{
     const doc=parseDocument(text,{strict:true,uniqueKeys:true,logLevel:'silent'});
@@ -50,7 +47,7 @@ export function rejectProviderOverwrite(text,path){
   for(const row of rows){
     const key=row.get('id');if(!id(key)||!row.has('config'))continue;
     const current=providers(row), earlier=writer.get(key);
-    if(earlier?.some(name=>!current.includes(name))){
+    if(!notKnown(row.get('config',true))&&!notKnown(row.getIn(['config','providers'],true))&&earlier?.some(name=>!current.includes(name))){
       const lost=earlier.filter(name=>!current.includes(name));
       const file=fileName(path);
       throw typed('MODEL_OVERLAY_DUPLICATE',`${file} configures ${key} twice and drops provider ${names(lost,2)}. Merge both provider maps into one row.`.slice(0,267));
@@ -64,11 +61,20 @@ export function rejectProviderOverwrite(text,path){
 export function readProviderComposition(dump){
   if(typeof dump!=='string'||dump.length>4*1024*1024)throw unreadable();
   const rows=listRows(decode(dump).contents.items), available=new Set(), selected=new Set();
-  let team=false,resident=null;
+  let team=false,resident=null,uncertain=false;
   for(const row of rows){
     if(!enabled(row))continue;
     const name=row.get('name'), opts=row.get('config',true);
-    if(name===pi)for(const provider of providers(row))available.add(provider);
+    if(name===pi){
+      const catalogue=row.getIn(['config','providers'],true);
+      uncertain ||= !!(notKnown(opts)||notKnown(catalogue)||catalogue&&!isMap(catalogue)||notKnown(row.get('disabled',true)));
+      for(const provider of providers(row))available.add(provider);
+    }
+    // An external plugin declaring an LLM dependency or provider config may
+    // register at runtime. Static absence is not proof against that source.
+    const inject=row.get('inject',true);
+    if(typeof name==='string'&&!name.startsWith('@deepseek-ai/')&&!name.startsWith('oh-my-bbff-')&&
+      (isSeq(inject)&&inject.items.some(x=>x?.value==='llm'||isMap(x)&&x.get('name')==='llm')||isMap(opts)&&(opts.has('provider')||opts.has('providers'))))uncertain=true;
     if(stock.has(name))available.add(stock.get(name));
     if(name==='@deepseek-ai/dsh-agent-default-model'){
       const provider=row.getIn(['config','provider'],true);
@@ -79,25 +85,38 @@ export function readProviderComposition(dump){
       resident={mode:isMap(opts)?opts.get('residentModelMode'):null,provider:isMap(opts)?opts.get('residentProvider'):null};
     }
   }
-  return {available,selected,resident,team};
+  return {available,selected,resident,team,uncertain};
 }
 
-export function assessProviderComposition(summary,{overlayFiles=[],dreamingProvider,tiers=[]}={}){
+export function assessProviderComposition(summary,{overlayFiles=[],dreamingProvider,fixedDreaming=false,tiers=[],previous=[]}={}){
   const selected=new Set(summary.selected);
   if(summary.resident&&id(dreamingProvider))selected.add(dreamingProvider);
   const missing=[...selected].filter(p=>!summary.available.has(p));
-  if(missing.length){
-    const files=[...new Set(overlayFiles.map(fileName))], source=files.length?` (${names(files,2)})`:'';
-    throw typed('MODEL_PROVIDER_UNAVAILABLE',`The next launch is missing provider ${names(missing,2)}${source}. Restore it in the profile or choose an available model.`.slice(0,267));
-  }
-  return [...new Set(tiers.filter(t=>id(t.role)&&id(t.provider)&&Number.isInteger(t.index)&&t.index>0&&!summary.available.has(t.provider)).map(({role,index,provider})=>`Team role tier ${role} #${index} uses provider ${provider}, which this profile does not have.`))].slice(0,8);
+  const files=[...new Set(overlayFiles.map(fileName))], source=files.length?` (${names(files,1)})`:'';
+  const regressed=summary.uncertain?[]:missing.filter(p=>previous.includes(p));
+  const remedy=fixedDreaming&&regressed.includes(dreamingProvider)?'Restore it in the model overlay.':'Restore it in the profile or choose an available model.';
+  if(regressed.length)throw typed('MODEL_PROVIDER_UNAVAILABLE',`The next launch is missing previously available provider ${names(regressed,1)}${source}. ${remedy}`);
+  const advisory=missing.map(provider=>`Provider ${provider} could not be verified for the next launch${source}.`);
+  const roles=tiers.filter(t=>id(t.role)&&id(t.provider)&&Number.isInteger(t.index)&&t.index>0&&!summary.available.has(t.provider)).map(({role,index,provider})=>`Team role tier ${role} #${index} uses provider ${provider}, which this profile does not have in its verified configuration.`);
+  return [...new Set([...advisory,...roles])].slice(0,8);
 }
 
-async function loadTeamCatalog(profileDir){
-  const local=createRequire(join(profileDir,'package.json'));
-  let file;try{file=local.resolve('oh-my-bbff-team/catalog');}
-  catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;try{file=createRequire(local.resolve('oh-my-bbff/package.json')).resolve('oh-my-bbff-team/catalog');}catch(e){if(e.code==='MODULE_NOT_FOUND')return null;throw e;}}
-  return (await import(pathToFileURL(file).href)).loadCatalog;
+async function teamTiers(home,workspaces){
+  // Do not load any plugin code into the supervisor. Read only saved role
+  // providers; native Team owns runtime defaults, settings and migration.
+  const base=await optionalJson(join(home,'oh-my-bbff-team','roles.json')), result=[];
+  for(const cwd of [undefined,...new Set(workspaces)].slice(0,128)){
+    const local=cwd?(await optionalJson(join(cwd,'.dsh','team','roles.json'))??await optionalJson(join(cwd,'.dsh','crew','roles.json'))):null;
+    const roles=new Map();
+    for(const layer of [base,local]){
+      for(const name of Array.isArray(layer?.remove)?layer.remove:[])roles.delete(name);
+      for(const role of Array.isArray(layer?.roles)?layer.roles:[])if(id(role?.id)){
+        if(Array.isArray(role.models))roles.set(role.id,role.models);
+      }
+    }
+    for(const [role,models] of roles)for(const [i,tier] of models.entries())if(id(tier?.provider))result.push({role,index:i+1,provider:tier.provider});
+  }
+  return result;
 }
 export async function verifyUserProviderOverlays(overlayFiles){
   for(const file of overlayFiles){
@@ -105,23 +124,16 @@ export async function verifyUserProviderOverlays(overlayFiles){
     rejectProviderOverwrite(raw,file);
   }
 }
-export async function checkModelStartup(dump,{paths,overlayFiles,workspaces=[],residentProvider}={}){
+export async function checkModelStartup(dump,{paths,overlayFiles,workspaces=[],residentProvider,previous=[]}={}){
   const summary=readProviderComposition(dump);
-  let dreamingProvider;
+  let dreamingProvider,fixedDreaming=false;
   if(summary.resident){
     const saved=await optionalJson(join(paths.home,'oh-my-bbff-memory','settings.json'));
     const cfg=saved?.settings??saved??{};
-    const mode=cfg.residentModelMode??summary.resident.mode;
-    dreamingProvider=mode==='fixed'?cfg.residentProvider??summary.resident.provider:residentProvider;
+    fixedDreaming=(cfg.residentModelMode??summary.resident.mode)==='fixed';
+    dreamingProvider=fixedDreaming?cfg.residentProvider??summary.resident.provider:residentProvider;
   }
-  // Warnings do not make profile lifecycle depend on an optional Team bundle.
-  const tiers=[];
-  if(summary.team)try{
-    const readCatalog=await loadTeamCatalog(paths.profileDir);
-    if(readCatalog)for(const cwd of [undefined,...new Set(workspaces)].slice(0,128)){
-      const {roles}=readCatalog({home:paths.home,cwd});
-      for(const role of roles)for(const [i,tier] of (role.models??[]).entries())tiers.push({role:role.id,index:i+1,provider:tier.provider});
-    }
-  }catch{/* A Team review warning is advisory. */}
-  return assessProviderComposition(summary,{overlayFiles,dreamingProvider,tiers});
+  let tiers=[];
+  if(summary.team)try{tiers=await teamTiers(paths.home,workspaces);}catch{/* Team warnings are advisory. */}
+  return {warnings:assessProviderComposition(summary,{overlayFiles,dreamingProvider,fixedDreaming,tiers,previous}),providerIds:[...summary.available].sort().slice(0,256)};
 }

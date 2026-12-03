@@ -60,7 +60,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     }
     try{
       const spec=await ops.prepare(gen,row());
-      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;delete r.startIssue;});
+      await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(Array.isArray(spec.providerIds)?{modelProviderIds:spec.providerIds}:{}),...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;delete r.startIssue;});
       blocked=null;status='STARTING';lastError=null;resetObservations();
       const observed=await ops.spawn(spec);
       if(observed)await update(r=>{r.process=observed;});
@@ -115,7 +115,15 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     let sample;try{sample=await ops.probe(r,found.identity);}catch{sample={healthy:false,rss:null};}
     rss=sample.rss??null;
     if(memoryLimit&&rss!==null){if(rss>memoryLimit){if(++over>=3)memoryAlert=true;}else if(rss<memoryLimit*0.9){over=0;memoryAlert=false;}}
-    if(sample.healthy){if(row().startIssue)await update(x=>{delete x.startIssue;});failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});}
+    if(sample.healthy){
+      const modelIds=r.launch?.modelProviderIds, gen=r.launch?.generation;
+      const persist=Array.isArray(modelIds)&&r.lastModelProviders?.generation!==gen;
+      if(r.startIssue||persist)await update(x=>{
+        delete x.startIssue;
+        if(persist&&x.launch?.generation===gen)x.lastModelProviders={generation:gen,ids:modelIds};
+      });
+      failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});
+    }
     else{healthySince=null;failures++;const booting=(status==='STARTING'||status==='STOPPED')&&now()-firstProbe<startupMs;
       status=booting?'STARTING':sample.outageConfirmed||failures>=3||status==='UNHEALTHY'?'UNHEALTHY':status;
       if(status==='UNHEALTHY')lastError='DSH is alive but the native web probe is not responding';}
@@ -136,7 +144,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       if(!['start','restart'].includes(name))throw Error('Unknown action');
       if(name==='start'&&row().launch){await tickInner();return !['BLOCKED','CONFLICT','FAILED','BACKOFF'].includes(status);}
       if(name==='restart'){
-        await ops.verifyNextLaunch?.();
+        await ops.verifyNextLaunch?.(row());
         if(!(await stopGeneration('restart')))return false;
       }
       await update(r=>{r.desired='running';r.retry=zeroRetry();r.lastFailure=null;delete r.startIssue;});return await startGeneration();

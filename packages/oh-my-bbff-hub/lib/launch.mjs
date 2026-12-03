@@ -68,7 +68,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Object.assign(Error('Unsupported DSH version for launcher overlay'),{code:'START_RUNTIME_UNSUPPORTED'});
     return resolved={entry:bin,exe};
   }
-  async function checkComposition(files,partition){
+  async function checkComposition(files,partition,previous=[]){
+    const context=await modelContext();
     const user=stock?[]:overlayFiles;
     await verifyUserProviderOverlays(user);
     const bin=await resolveNative(), args=['--require',shim,bin.entry,'--profile',profile,...files.flatMap(p=>['--patch',p]),'--dump-config'];
@@ -78,15 +79,16 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       dump=(await exec(bin.exe,args,{cwd:paths.cwd,env,windowsHide:true,timeout:25000,maxBuffer:4**20})).stdout;
     }catch{throw Object.assign(Error('Hub could not verify the next DSH configuration. Check the profile and its overlays.'),{code:'MODEL_COMPOSITION_UNVERIFIED',status:409});}
     partition?.assertComposition?.(dump);
-    return checkModelStartup(dump,{paths,overlayFiles:user,...await modelContext()});
+    return checkModelStartup(dump,{paths,overlayFiles:user,...context,previous});
   }
-  async function verifyNextLaunch(){
+  async function verifyNextLaunch(row){
+    const previous=row?.lastModelProviders?.ids??[];
     const partition=await partitionSpec?.({preview:true}), admin=stock?await stockOverlay?.():null;
     const common=stock?[]:overlayFiles;
-    if(stock&&!admin)return checkComposition(common,partition);
+    if(stock&&!admin)return (await checkComposition(common,partition,previous)).warnings;
     const preview=paths.generation(randomUUID()).overlay;
     await writeFile(preview,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
-    try{return await checkComposition(partition?[...common,preview]:[preview,...common],partition);}
+    try{return (await checkComposition(partition?[...common,preview]:[preview,...common],partition,previous)).warnings;}
     finally{await unlink(preview).catch(()=>{});}
   }
   async function unverified(list,owned){
@@ -122,7 +124,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     const p=paths.generation(row.launch.generation).receipt;
     const info=await lstat(p);if(!info.isFile()||info.isSymbolicLink())throw Error('Invalid launch receipt');
     const r=JSON.parse(await readFile(p,'utf8'));
-    if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest||r.activationDigest!==row.launch.activationDigest||r.storageRoot!==row.launch.storageRoot)throw Error('Launch receipt disagrees with the saved generation');
+    if(r.generation!==row.launch.generation||r.home!==paths.home||r.port!==row.backendPort||digest(r)!==row.launch.specDigest||r.activationDigest!==row.launch.activationDigest||r.storageRoot!==row.launch.storageRoot||JSON.stringify(r.providerIds)!==JSON.stringify(row.launch.modelProviderIds))throw Error('Launch receipt disagrees with the saved generation');
     return r;
   }
   const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
@@ -193,7 +195,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
       if(!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
       const compositionFiles=stock?common:partition?[...common,files.overlay]:[files.overlay,...common];
-      onModelWarnings(await checkComposition(compositionFiles,partition));
+      const {warnings,providerIds}=await checkComposition(compositionFiles,partition,row.lastModelProviders?.ids??[]);
+      spec.providerIds=providerIds;onModelWarnings(warnings);
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;nativeHealth=null;
       return {...spec,digest:digest(spec)};

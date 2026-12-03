@@ -66,6 +66,16 @@ test('replacement only follows durable exact-generation exit evidence',async()=>
   assert.deepEqual(f.store.snapshot().instances.web.lastExit,gone);
 });
 
+test('only a verified healthy generation promotes its model provider set, and Stop preserves it',async()=>{
+  const f=await fixture();const prepare=f.ops.prepare;
+  f.ops.prepare=async(...args)=>({...await prepare(...args),providerIds:['fixture-provider']});
+  await f.ctl.action('start');assert.equal(f.store.snapshot().instances.web.lastModelProviders,undefined);
+  f.health(false);await f.ctl.tick();assert.equal(f.store.snapshot().instances.web.lastModelProviders,undefined);
+  f.health(true);await f.ctl.tick();const before=f.store.snapshot().instances.web;
+  assert.deepEqual(before.lastModelProviders,{generation:before.launch.generation,ids:['fixture-provider']});
+  await f.ctl.action('stop');assert.deepEqual(f.store.snapshot().instances.web.lastModelProviders,before.lastModelProviders);
+});
+
 test('model composition refusal keeps the active generation while plain Stop remains available',async()=>{
   const f=await fixture();await f.ctl.action('start');await f.ctl.tick();
   const before=f.store.snapshot().instances.web;
