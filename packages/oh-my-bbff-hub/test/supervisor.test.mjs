@@ -74,6 +74,11 @@ test('only a verified healthy generation promotes its model provider set, and St
   f.health(true);await f.ctl.tick();const before=f.store.snapshot().instances.web;
   assert.deepEqual(before.lastModelProviders,{generation:before.launch.generation,ids:['fixture-provider']});
   await f.ctl.action('stop');assert.deepEqual(f.store.snapshot().instances.web.lastModelProviders,before.lastModelProviders);
+  f.ops.prepare=prepare; // warning-only launch supplies no comparable provider projection
+  await f.ctl.action('start');await f.ctl.tick();
+  assert.notEqual(f.store.snapshot().instances.web.launch.generation,before.launch.generation);
+  assert.equal(f.ctl.view().status,'READY');
+  assert.deepEqual(f.store.snapshot().instances.web.lastModelProviders,before.lastModelProviders);
 });
 
 test('model composition refusal keeps the active generation while plain Stop remains available',async()=>{

@@ -135,5 +135,10 @@ export async function checkModelStartup(dump,{paths,overlayFiles,workspaces=[],r
   }
   let tiers=[];
   if(summary.team)try{tiers=await teamTiers(paths.home,workspaces);}catch{/* Team warnings are advisory. */}
-  return {warnings:assessProviderComposition(summary,{overlayFiles,dreamingProvider,fixedDreaming,tiers,previous}),providerIds:[...summary.available].sort().slice(0,256)};
+  const warnings=assessProviderComposition(summary,{overlayFiles,dreamingProvider,fixedDreaming,tiers,previous});
+  const selected=[...summary.selected,...(summary.resident&&id(dreamingProvider)?[dreamingProvider]:[])];
+  // A warning-only start with a missing selection must not teach Hub that
+  // the missing provider was never present. Team-only advisories differ.
+  const providerIds=selected.every(p=>summary.available.has(p))?[...summary.available].sort().slice(0,256):undefined;
+  return {warnings,providerIds};
 }
