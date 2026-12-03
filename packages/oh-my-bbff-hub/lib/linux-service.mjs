@@ -1,4 +1,4 @@
-import {cp,lstat,mkdir,readFile,readdir,realpath,rename,unlink,writeFile} from 'node:fs/promises';
+import {lstat,mkdir,readFile,readdir,realpath,rename,rm,unlink,writeFile} from 'node:fs/promises';
 import {dirname,join,relative,sep,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
@@ -66,7 +66,18 @@ async function readPrivate(path){
   catch(e){if(missing(e))return null;throw e;}
 }
 async function waitFor(fn,ms=60000){const end=performance.now()+ms;while(performance.now()<end){const v=await fn();if(v)return v;await delay(200);}throw Error('Linux service did not become verified before its deadline');}
-export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,ready}){
+const releaseId=/^[a-f0-9]{64}$/;
+/** Delete only a digest-verified, previously installed release owned by this service. */
+async function pruneRelease(root,retired,keep){
+  if(!releaseId.test(retired??'')||keep.includes(retired))return;
+  const path=join(root,retired);
+  try{await linuxPrivateDirectory(path);}catch(e){if(missing(e))return;throw e;}
+  const mounts=(await readFile('/proc/self/mountinfo','utf8')).split('\n').map(line=>line.split(' ')[4]?.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8))));
+  if(mounts.some(point=>point===path||point?.startsWith(path+sep)))throw Error('Refused to prune a mounted Hub release');
+  if(await digestRows(await entries(path))!==retired)throw Error('Refused to prune an unverified Hub release');
+  await rm(path,{recursive:true});
+}
+export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,ready,history}){
   const manager=adapter.manager, paths=hubPaths(home), unit=linuxUnitName(role,home), id=linuxServiceId(role,home), file=unitFile(manager,unit), seal=proofFile(paths,role);let planned;
   async function observe(){
     const proofText=await readPrivate(seal), text=await readPrivate(file), now=await manager.info(unit,scope);
@@ -85,14 +96,16 @@ export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,r
     }
     return {installed:true,enabled:now.UnitFileState==='enabled',serviceId:id,runtime,identity,proof,info:now};
   }
-  async function install(newRelease){
+  async function install(newRelease,prior){
+    const previousRelease=prior?.release===newRelease.digest?prior?.previousRelease:prior?.release;
+    const retiredRelease=prior?.release===newRelease.digest?prior?.retiredRelease:prior?.previousRelease;
     const argv=args(newRelease,id), bytes=renderService({exe,args:argv,home,cwd:paths.run,path:path??linuxPath(exe),log:join(paths.logs,`linux-${role}.log`),role});
     await mkdir(dirname(file),{recursive:true,mode:0o700});
     if(await realpath(dirname(file))!==dirname(file))throw Error('Linked user unit directory refused');
     await writeFileAtomic(file,bytes);await manager.ctl(['daemon-reload']);
     const now=await manager.info(unit,scope);
     if(now.LoadState!=='loaded'||now.FragmentPath!==file||now.DropInPaths||!`${now.ExecStart??''}`.includes(newRelease.entry))throw Error('Linux unit did not load its approved fragment');
-    const proof={role,home,port,unit,exe,argv,textSha:sha(bytes),execSha:sha(stableExec(now.ExecStart)),release:newRelease.digest};
+    const proof={role,home,port,unit,exe,argv,textSha:sha(bytes),execSha:sha(stableExec(now.ExecStart)),release:newRelease.digest,...(releaseId.test(previousRelease??'')?{previousRelease}:{}),...(releaseId.test(retiredRelease??'')?{retiredRelease}:{})};
     await writeFileAtomic(seal,JSON.stringify(proof)+'\n');
   }
   return async function control(action){
@@ -100,15 +113,20 @@ export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,r
     if(action==='status'||action==='check-empty')return current;
     if(action==='install'){
       if(current.installed)return current;
-      planned=await stage();await install(planned);return observe();
+      planned=await stage();await install(planned,history);return observe();
     }
     if(action==='start'){
       if(!current.installed)throw Error('Install this Linux user service before starting it');
       if(current.runtime.running)return current.runtime;
       const next=planned??await stage();
-      if(next.digest!==current.proof.release){if(current.identity||!await portIsFree(port))throw Error('Old Linux service must be verified stopped before updating it');await install(next);}
+      if(next.digest!==current.proof.release){if(current.identity||!await portIsFree(port))throw Error('Old Linux service must be verified stopped before updating it');await install(next,current.proof);}
       await manager.ctl(['enable','--now','--',unit],{timeout:15000});
-      return waitFor(async()=>{const here=await observe();return here.runtime.running?here.runtime:null;});
+      const running=await waitFor(async()=>{const here=await observe();return here.runtime.running?here:null;});
+      const {release,previousRelease,retiredRelease}=running.proof;
+      if(retiredRelease)try{
+        await pruneRelease(join(paths.root,`linux-${role}-releases`),retiredRelease,[release,previousRelease]);
+      }catch(error){process.emitWarning(error.message,{code:'LINUX_RELEASE_PRUNE_UNVERIFIED'});}
+      return running.runtime;
     }
     if(action==='stop'||action==='disable'||action==='uninstall'){
       if(!current.installed)return {installed:false,enabled:false,running:false};

@@ -26,7 +26,7 @@ async function controlPort(excluded){
 export function linuxDoorManagement(home,adapter){
   const paths=hubPaths(home), directory=join(paths.root,'linux-door-releases'), file=linuxDoorRegistration(paths);
   const stage=async()=>stageLinuxFiles(directory,[...await linuxStageInputs(closure),['package.json',fileURLToPath(new URL('./linux-door-package.json',import.meta.url))]],entry);
-  const service=(r,next)=>linuxService({role:'door',home,port:r.port,exe:r.exe,adapter,path:r.path,stage:()=>next??stage(),args:(staged,id)=>[staged.entry,id],ready:async({identity,id})=>{
+  const service=(r,next,history)=>linuxService({role:'door',home,port:r.port,exe:r.exe,adapter,path:r.path,stage:()=>next??stage(),history,args:(staged,id)=>[staged.entry,id],ready:async({identity,id})=>{
     try{
       const reply=await fetch(`http://127.0.0.1:${r.port}/status`,{headers:{Authorization:`Bearer ${r.token}`},redirect:'manual',signal:AbortSignal.timeout(1200)});
       if(reply.status!==200){await reply.body?.cancel();return null;}
@@ -42,7 +42,7 @@ export function linuxDoorManagement(home,adapter){
       const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.path===saved.path?current:
         {schema:1,platform:'linux',home,port:current?.port??await controlPort([saved.config.hubPort,saved.config.instancePort,...Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort]),state?.worker?.backendPort]),
           exe:saved.exe,path:saved.path,digest:staged.digest,runtime:2,token:current?.token??randomBytes(32).toString('base64url')};
-      const ctl=service(next,staged);
+      const ctl=service(next,staged,status?.proof);
       if(!current&&(await ctl('check-empty')).installed)throw Error('Linux Door service name is occupied');
       if(state)await publishDoorRoutes(paths,state,cfg);
       return {async activate(){
