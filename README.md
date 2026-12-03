@@ -106,7 +106,7 @@ Hub page (default http://127.0.0.1:3079)
 
 ## Install
 
-Requires DeepSeek Harness `>= 0.2.2` (`engines.dsh >= 0.2.2-rc.2`) and `pnpm`. DSH installs plugins with `pnpm`, so `pnpm` must be on the `PATH` that DSH runs with. If `pnpm -v` fails in your terminal, run `npm install -g pnpm`, then restart DSH.
+Requires DeepSeek Harness `0.2.2-rc.2` or newer and `pnpm`. Tested on `0.2.2-rc.2` and the current `0.2.2-rc.5` release. DSH installs plugins with `pnpm`, so `pnpm` must be on the `PATH` that DSH runs with. If `pnpm -v` fails in your terminal, run `npm install -g pnpm`, then restart DSH.
 
 ### Quick start: Without Hub (single profile, any OS)
 
@@ -146,7 +146,7 @@ Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BB
 
 ### Quick start: With Hub (Windows only)
 
-Requires **Windows** (`win32`), **Node.js >= 22**, and DeepSeek Harness `>= 0.2.2`.
+Requires **Windows** and DeepSeek Harness `0.2.2-rc.2` or newer. Follow the Node.js requirements for your DSH release. The Hub was tested on `0.2.2-rc.2` and `0.2.2-rc.5`.
 
 A two-minute walkthrough of these steps (no audio): [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4) · [中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4)
 
@@ -175,7 +175,7 @@ A two-minute walkthrough of these steps (no audio): [English](https://github.com
    `uninstall` stops the Hub-managed processes and removes the scheduled task while keeping your DSH sessions, workspaces, and configuration intact. See the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md) for optional `$DSH_HOME/hub.config.json` settings, upgrades, and recovery.
 
 ## Compatibility and known limitations
-Compatible with DSH `>= 0.2.2` (`engines.dsh >= 0.2.2-rc.2`). See [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md).
+The minimum supported DSH version is `0.2.2-rc.2`. Tested on `0.2.2-rc.2` and `0.2.2-rc.5`. See [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md).
 
 ## Acknowledgements
 Thank you to the following projects, their creators, and their contributors. Oh-My-BBFF follows and has learned from their spirit in many places — from specialist agent roles and permission boundaries to disciplined planning, debugging, and evidence-based verification. Built-in roles are inspired by [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) and [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim):

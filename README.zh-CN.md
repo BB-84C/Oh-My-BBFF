@@ -106,7 +106,7 @@ Hub 控制台 (默认 http://127.0.0.1:3079)
 
 ## 安装
 
-需要 DeepSeek Harness `>= 0.2.2`（`engines.dsh >= 0.2.2-rc.2`）和 `pnpm`。DSH 使用 `pnpm` 安装插件，因此 DSH 运行时的 `PATH` 中必须能找到 `pnpm`。如果终端里执行 `pnpm -v` 报错，请先运行 `npm install -g pnpm`，再重启 DSH。
+需要 DeepSeek Harness `0.2.2-rc.2` 或更新版本，以及 `pnpm`。已在 `0.2.2-rc.2` 和当前发行版 `0.2.2-rc.5` 上测试。DSH 使用 `pnpm` 安装插件，因此 DSH 运行时的 `PATH` 中必须能找到 `pnpm`。如果终端里执行 `pnpm -v` 报错，请先运行 `npm install -g pnpm`，再重启 DSH。
 
 ### 快速上手：不用 Hub（单 profile 省心路线，全平台）
 
@@ -146,7 +146,7 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
 
 ### 快速上手：使用 Hub（仅限 Windows）
 
-需要 **Windows**（`win32`）、**Node.js >= 22** 以及 DeepSeek Harness `>= 0.2.2`。
+需要 **Windows** 和 DeepSeek Harness `0.2.2-rc.2` 或更新版本。请按所用 DSH 版本的要求安装 Node.js。Hub 已在 `0.2.2-rc.2` 和 `0.2.2-rc.5` 上测试。
 
 下面这些步骤有一段两分钟的演示视频（无声）：[中文](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-zh.mp4) · [English](https://github.com/BB-84C/Oh-My-BBFF/releases/download/v1.1.0/hub-bootstrap-en.mp4)
 
@@ -175,7 +175,7 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
    `uninstall` 会停止受管进程并移除 Windows 计划任务，同时完整保留所有 DSH 会话、工作区与配置数据。`$DSH_HOME/hub.config.json` 可选配置、平滑升级与故障恢复说明详见 [Hub 文档](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) 与 [Hub 恢复指南](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md)。
 
 ## 兼容性与已知限制
-兼容 DSH `>= 0.2.2`（`engines.dsh >= 0.2.2-rc.2`）。详见 [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md)。
+最低支持 DSH `0.2.2-rc.2`。已在 `0.2.2-rc.2` 和 `0.2.2-rc.5` 上测试。详见 [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md)。
 
 ## 致谢
 感谢以下项目、作者及所有贡献者。Oh-My-BBFF 在许多地方沿用并学习了它们的精神——从角色分工与权限边界，到有纪律的规划、调试与基于证据的验证。内置角色受 [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) 与 [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim) 启发：

@@ -50,9 +50,9 @@
     }
   },
   "dependencies": {
-    "oh-my-bbff-widgets": "1.0.17",
-    "oh-my-bbff-team": "1.0.13",
-    "oh-my-bbff-memory": "1.0.15",
+    "oh-my-bbff-widgets": "1.0.18",
+    "oh-my-bbff-team": "1.0.14",
+    "oh-my-bbff-memory": "1.0.16",
     "oh-my-bbff-superpowers": "1.0.1"
   }
 }
