@@ -14,7 +14,7 @@ import {applyMigration,prepareMigration,checkedApproval,loadPartitionRecord,part
 import {platformAdapter,sameIdentity} from './platform.mjs';
 import {readServiceReceipt,serviceReceipt,lastServiceError,portIsFree} from './service.mjs';
 import {isLinuxSetupCarrier} from './linux-process.mjs';
-import {linuxPath,systemdWord} from './linux-platform.mjs';
+import {linuxPath,systemdWord,verifyLinuxStorage} from './linux-platform.mjs';
 function actorLive(adapter,id){
   if(adapter.platform==='linux')return adapter.active(id.pid,id.creationKey);
   const h=adapter.handles.open(id.pid,{creationKey:id.creationKey});try{return !!h?.active();}finally{h?.close();}
@@ -372,7 +372,10 @@ export async function managedCommand(command,options={},deps={}){
     let dump;
     try{dump=await (deps.compose??compose)(native,home,config);}
     catch(e){throw Error('DSH profile or overlay could not be composed. No service was installed.',{cause:e});}
-    if(linux){const advisory=await adapter.manager.checkEnvironment(dump);if(advisory)process.emitWarning(advisory.message,{code:advisory.code});}
+    if(linux){
+      await verifyLinuxStorage(dump,{home,profileDir:hubPaths(home,config.profile).profileDir});
+      const advisory=await adapter.manager.checkEnvironment(dump);if(advisory)process.emitWarning(advisory.message,{code:advisory.code});
+    }
     await refuseForeignDsh(adapter,[caller]);
     const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
     const fence=await partitionFence({home});

@@ -15,6 +15,7 @@ import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { platformAdapter, sameIdentity } from './platform.mjs';
 import {linuxGenerations} from './linux-generation.mjs';
 import {linuxBirthOrder} from './linux-process.mjs';
+import {verifyLinuxStorage} from './linux-platform.mjs';
 import {generationHandles} from './generation-handle.mjs';
 import {portIsFree} from './service.mjs';
 import {nativeHandshake,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
@@ -69,7 +70,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Object.assign(Error('Unsupported DSH version for launcher overlay'),{code:'START_RUNTIME_UNSUPPORTED'});
     return resolved={entry:bin,exe};
   }
-  async function checkComposition(files,partition,previous=[]){
+  async function checkComposition(files,partition,previous=[],{preview=false}={}){
     const context=await modelContext();
     const user=stock?[]:overlayFiles;
     await verifyUserProviderOverlays(user);
@@ -81,8 +82,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     }catch{throw Object.assign(Error('Hub could not verify the next DSH configuration. Check the profile and its overlays.'),{code:'MODEL_COMPOSITION_UNVERIFIED',status:409});}
     partition?.assertComposition?.(dump);
     if(linux){
-      const advisory=await adapter.manager.checkEnvironment(dump);
-      if(advisory)process.emitWarning(advisory.message,{code:advisory.code});
+      await verifyLinuxStorage(dump,{home:paths.home,profileDir:paths.profileDir,expected:partition?.storageRoot});
+      if(!preview){const advisory=await adapter.manager.checkEnvironment(dump);if(advisory)process.emitWarning(advisory.message,{code:advisory.code});}
     }
     return checkModelStartup(dump,{paths,overlayFiles:user,...context,previous});
   }
@@ -90,10 +91,10 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     const previous=row?.lastModelProviders?.ids??[];
     const partition=await partitionSpec?.({preview:true}), admin=stock?await stockOverlay?.():null;
     const common=stock?[]:overlayFiles;
-    if(stock&&!admin)return (await checkComposition(common,partition,previous)).warnings;
+    if(stock&&!admin)return (await checkComposition(common,partition,previous,{preview:true})).warnings;
     const preview=paths.generation(randomUUID()).overlay;
     await writeFile(preview,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
-    try{return (await checkComposition(partition?[...common,preview]:[preview,...common],partition,previous)).warnings;}
+    try{return (await checkComposition(partition?[...common,preview]:[preview,...common],partition,previous,{preview:true})).warnings;}
     finally{await unlink(preview).catch(()=>{});}
   }
   async function unverified(list,owned){

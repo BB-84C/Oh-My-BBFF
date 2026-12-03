@@ -35,13 +35,29 @@ const unescapeMount=x=>x.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(pars
 const contains=(a,b)=>{const r=relative(a,b);return !isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+sep);};
 export async function assertLinuxFilesystem(path){
   try{
-    const canonical=await realpath(path), {type}=await statfs(canonical,{bigint:true});
+    if(!isAbsolute(path))throw Error('Storage path is not absolute');
+    let existing=path, canonical;
+    for(;;){
+      try{const st=await lstat(existing);canonical=await realpath(existing);if(!st.isDirectory()||st.isSymbolicLink()||canonical!==existing)throw Error('Unverified storage directory');break;}
+      catch(e){if(e.code!=='ENOENT'||dirname(existing)===existing)throw e;existing=dirname(existing);}
+    }
+    const {type}=await statfs(canonical,{bigint:true});
     const mounts=(await readFile('/proc/self/mountinfo','utf8')).trim().split('\n').map(l=>{
       const [head,tail]=l.split(' - ');return {at:unescapeMount(head.split(' ')[4]??''),type:tail?.split(' ')[0]};
     }).filter(x=>isAbsolute(x.at)&&contains(x.at,canonical)).sort((a,b)=>b.at.length-a.at.length);
     if(!linuxStorageType(type,mounts[0]?.type))throw Error('Unsupported Linux filesystem');
     return mounts[0].type;
   }catch{throw fault('STORAGE_FILESYSTEM_UNSUPPORTED','Hub needs storage on a verified local Linux filesystem (ext4, XFS, Btrfs, ZFS or F2FS).');}
+}
+export async function verifyLinuxStorage(composition,{home,profileDir,expected}){
+  const doc=parseDocument(composition,{strict:true});
+  const row=isSeq(doc.contents)?doc.contents.items.filter(x=>isMap(x)&&x.get('id')==='storage-json'):[];
+  const config=row[0]?.get('config',true), node=isMap(config)?config.get('root',true):null;
+  const raw=isScalar(node)&&typeof node.value==='string'?node.value:null;
+  const expr=node?.tag==='tag:yaml.org,2002:js'||node?.tag==='!!js';
+  const path=expr?raw==="dshHomePath('storages')"?join(home,'storages'):raw==="ctx.get('profileContext').dir + '/storages'"?join(profileDir,'storages'):null:raw;
+  if(doc.errors.length||row.length!==1||row[0].get('disabled')===true||!path||!isAbsolute(path)||resolve(path)!==path||expected&&expected!==path)throw fault('STORAGE_ROOT_UNVERIFIED','Could not verify the actual DSH storage root. Use a supported absolute local storage path.');
+  systemdWord(path);await assertLinuxFilesystem(path);return path;
 }
 export async function linuxPrivateDirectory(path){
   const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()||(st.mode&0o077)!==0||await realpath(path)!==path)throw fault('PRIVATE_DIRECTORY_UNVERIFIED','Hub needs an owner-only directory.');
@@ -54,13 +70,16 @@ export function linuxPath(exe, source=process.env.PATH??''){
 }
 export function referencedEnvironment(yaml){
   const doc=parseDocument(yaml,{strict:true});if(doc.errors.length)return {required:[],advisory:[]};
-  const required=new Set(),advisory=new Set(), walk=(node,uncertain=false)=>{
-    if(isMap(node))for(const p of node.items)walk(p.value,uncertain);
-    else if(isSeq(node))for(const p of node.items)walk(p,uncertain);
+  const required=new Set(),advisory=new Set(), walk=(node,path=[])=>{
+    if(isMap(node)){if(node.get('disabled')===true)return;for(const p of node.items)walk(p.value,[...path,p.key?.value]);}
+    else if(isSeq(node))for(const p of node.items)walk(p,path);
     else if(isScalar(node)&&typeof node.value==='string'){
-      const optional=uncertain||node.tag==='tag:yaml.org,2002:js'||node.tag==='!!js';
-      for(const m of node.value.matchAll(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g))(optional?advisory:required).add(m[1]);
-      if(optional)for(const m of node.value.matchAll(/\b(?:process\.env\.|env\.)([A-Za-z_][A-Za-z0-9_]*)\b/g))advisory.add(m[1]);
+      const expression=node.tag==='tag:yaml.org,2002:js'||node.tag==='!!js';
+      const bare=expression&&/^\s*process\.env(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])\s*$/.exec(node.value);
+      const credentialSlot=/^(?:api[-_]?key|secret|token|authorization|password)$/i.test(path.at(-1)??'')||path.at(-2)==='env';
+      if(bare)(credentialSlot?required:advisory).add(bare[1]??bare[2]);
+      if(expression&&!bare)for(const m of node.value.matchAll(/\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)\b/g))advisory.add(m[1]);
+      for(const m of node.value.matchAll(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g))(expression?advisory:required).add(m[1]);
     }
   };
   walk(doc.contents);return {required:[...required].sort(),advisory:[...advisory].filter(n=>!required.has(n)).sort()};

@@ -14,6 +14,7 @@ test('systemd encoding preserves percent, dollar and pathname tokens and refuses
 });
 test('environment projection reports only names and network or overlay storage cannot pass a Linux storage proof',()=>{
   assert.deepEqual(referencedEnvironment('- id: fixture\n  config:\n    apiKey: "${env:FAKE_KEY}"\n    other: "${credential:NOT_AN_ENV}"\n    label: "never-return-this-value"\n'),{required:['FAKE_KEY'],advisory:[]});
+  assert.deepEqual(referencedEnvironment('- id: fixture\n  config:\n    apiKey: !!js process.env.FIXTURE_REQUIRED\n    optional: !!js process.env.FIXTURE_OPTIONAL ?? "fallback"\n'),{required:['FIXTURE_REQUIRED'],advisory:['FIXTURE_OPTIONAL']});
   assert.equal(linuxStorageType(0xef53n,'ext4'),true);
   assert.equal(linuxStorageType(0xef53n,'ext3'),false);
   assert.equal(linuxStorageType(0x794c7630n,'overlay'),false);
