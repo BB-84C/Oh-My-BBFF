@@ -401,7 +401,7 @@
     "native.basis.discovery": "原生公开主机元数据；当前环境，不代表私有挂载主目录或远端服务方的实际注入",
     "native.basis.configuration": "已激活并通过校验的 Fiber.config，精确的运行时作用域链",
     "native.diag.agentNotLive": "所选 Agent 尚未处于活动状态；已保留的指令配置未知。",
-    "native.diag.unverifiedVersion": "原生指令包版本未经核实：{version}",
+    "native.diag.unverifiedVersion": "原生指令包内容未通过核验（报告版本：{version}）。",
     "native.diag.traversalUnavailable": "公开的运行时/Fiber 遍历不可用；没有猜测生效配置。",
     "native.diag.noProducer": "无法把任何真实活动中的指令产出方与本次操作目标对应起来。",
     "native.diag.candidatesUnavailable": "原生候选元数据读取器或工作目录不可用。",

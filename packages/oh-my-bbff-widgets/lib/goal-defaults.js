@@ -1,6 +1,7 @@
 import { wmsg as msg } from './locale-keys.js'
 /** Project resolved public Fiber configs; never read GoalService private resolved state. */
-import {DSH_CONVENTIONS,resolvedGoalDefaults} from './dsh-adapter.js'
+import {DSH_CONVENTIONS,resolvedGoalDefaults,verifyNativeContent} from './dsh-adapter.js'
+import {readNativeContent} from './native-content.js'
 export function readGoalDefaults(ctx){
  const fallback=()=>({...resolvedGoalDefaults(undefined),source:msg('goal.defaults.source')})
  try{
@@ -14,7 +15,7 @@ export function readGoalDefaults(ctx){
    const entry=impl.fiber.entry,anchors=[entry.parent?.tree?.ctx?.baseUrl,ctx.baseUrl,ctx.root?.baseUrl].filter(Boolean)
    let owner
    for(const base of new Set(anchors)){try{owner=packages.packageOf(entry.options.name,base);if(owner)break}catch{}}
-   if(owner?.name!==basis.ownerPackage||!basis.verifiedPackageVersions.includes(owner.version))continue
+   if(!verifyNativeContent(basis,readNativeContent(owner)))continue
    const projected=resolvedGoalDefaults(impl.fiber.config)
    if(!projected.complete)return fallback()
    configs.push(projected.value.maxGoalRounds)

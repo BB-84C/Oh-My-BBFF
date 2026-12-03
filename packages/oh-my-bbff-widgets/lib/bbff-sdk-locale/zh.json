@@ -59,6 +59,6 @@
     "diag.instruction-loader.file-exceeds-batch-budget": "已提交的同一次渲染证据显示此文件超出该批次预算。",
     "diag.instruction-loader.file-injected-prefix-only": "已提交的同一次渲染证据显示此文件仅注入前缀。",
     "diag.instruction-loader.full-body-present-in-render": "已提交的同一次原生渲染包含该文件完整正文。",
-    "diag.check.not-verified-on-owning-package-version": "未在当前 DSH 版本上验证：{package}"
+    "diag.check.owning-package-content-unverified": "原生包内容未通过核验：{package}"
   }
 }

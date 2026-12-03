@@ -4,12 +4,13 @@
 import { statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
-import { DSH_CONVENTIONS, VERIFIED_PACKAGE_VERSIONS, instructionLoaderFacts } from './dsh-adapter.js'
+import { DSH_CONVENTIONS, verifyNativeContent, instructionLoaderFacts } from './dsh-adapter.js'
+import { readNativeContent } from './native-content.js'
 import { createInstructionDisplayReader, estimateByteCap } from './instruction-display.js'
 import { createVisibleReceiptReader } from './visible-receipts.js'
 import { msg } from './host-ref.js'
 import { localeError } from './locale-message.js'
-const OWNER = DSH_CONVENTIONS.find(row => row.inference === 'instruction-loader').ownerPackage
+const BASIS = DSH_CONVENTIONS.find(row => row.inference === 'instruction-loader')
 const get = (ctx, name) => { try { return ctx.get(name) } catch { return undefined } }
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const plain = value => value && typeof value === 'object' && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
@@ -60,11 +61,11 @@ export function createNativeInstructionReader(ctx, { tokenCounter } = {}) {
         if (scope !== undefined && !ancestors.has(scope)) continue
         const module = entry.moduleNamespace?.default || entry.moduleNamespace
         // Source-verified public root exports cheaply exclude unrelated fibers;
-        // final ownership still requires package/version and exact callback identity.
+        // final ownership still requires matching package content and exact callback identity.
         if (typeof module?.discoverBaselineInstructionFiles !== 'function' || typeof module?.renderAgentInstructions !== 'function' || pluginOf(entry.moduleNamespace) !== runtime.callback) continue
         const info = packageInfo(ctx, entry)
-        if (info?.name !== OWNER) continue
-        if (!VERIFIED_PACKAGE_VERSIONS[OWNER]?.includes(info.version)) { diagnostics.push(diagnostic(msg('native.diag.unverifiedVersion', { version: info.version || 'unknown' })));continue }
+        if (info?.name !== BASIS.ownerPackage) continue
+        if (!verifyNativeContent(BASIS, readNativeContent(info))) { diagnostics.push(diagnostic(msg('native.diag.unverifiedVersion', { version: info.version || 'unknown' })));continue }
         rows.push({ fiber, entry, namespace: entry.moduleNamespace, config: fiber.config, scope, package: { name: info.name, version: info.version } })
       }
     } catch { diagnostics.push(diagnostic(msg('native.diag.traversalUnavailable'))) }

@@ -401,7 +401,7 @@
     "native.basis.discovery": "native public host metadata; current environment, not private mount-home or remote-provider admission",
     "native.basis.configuration": "active validated Fiber.config, exact operational scope chain",
     "native.diag.agentNotLive": "Selected Agent is not already live; retained instruction configuration is unknown.",
-    "native.diag.unverifiedVersion": "Native instruction package version is unverified: {version}",
+    "native.diag.unverifiedVersion": "Native instruction package content could not be verified (reported version: {version}).",
     "native.diag.traversalUnavailable": "Public runtime/fiber traversal is unavailable; no effective config was guessed.",
     "native.diag.noProducer": "No genuine active instruction producer could be correlated with this operational target.",
     "native.diag.candidatesUnavailable": "Native candidate metadata reader/cwd unavailable.",

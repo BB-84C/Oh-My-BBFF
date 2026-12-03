@@ -17,6 +17,8 @@ const sdkRoot = resolve(here, '..')
 const pluginFiles = [
   ['contract.js','bbff-contract.js'],
   ['dsh-adapter.js','dsh-adapter.js'],
+  ['native-content.js','native-content.js'],
+  ['native-content-manifest.json','native-content-manifest.json'],
   ['locale/en.json','bbff-sdk-locale/en.json'],
   ['locale/zh.json','bbff-sdk-locale/zh.json'],
 ]

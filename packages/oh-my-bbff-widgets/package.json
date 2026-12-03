@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-widgets",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "oh-my-bbff": { "sharedHome": 1, "foreignSessionRoutingNoRevisionRestore": 1 },
   "engines": {
     "dsh": ">=0.2.2-rc.2"

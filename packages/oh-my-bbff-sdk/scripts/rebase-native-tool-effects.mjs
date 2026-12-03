@@ -69,7 +69,9 @@ for (const record of inventory.records.filter(record => record.form !== 'literal
     rowFor(record.packageName, null, names, { names, ...fields }).sites.push(siteOf(record))
     continue
   }
-  const id = mapped || (owners.size === 1 ? [...owners][0] : undefined)
+  const exact = [...owners].filter(id=>oldByKey.get(id).sites.some(site=>site.file===record.file&&site.kind===record.kind&&(site.sha256===record.sha256||site.reviewedAlternatives?.some(row=>row.sha256===record.sha256))))
+  const atLine=exact.filter(id=>oldByKey.get(id).sites.some(site=>site.file===record.file&&site.kind===record.kind&&(site.line===record.line&&site.sha256===record.sha256||site.reviewedAlternatives?.some(row=>row.line===record.line&&row.sha256===record.sha256))))
+  const id = mapped || (exact.length===1 ? exact[0] : atLine.length===1 ? atLine[0] : owners.size===1 ? [...owners][0] : undefined)
   const old = id && oldByKey.get(id)
   if (old) rowFor(record.packageName, old, old.names).sites.push(siteOf(record))
   else unmatched.push(record)

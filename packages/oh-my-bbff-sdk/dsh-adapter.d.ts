@@ -13,6 +13,7 @@ export interface DshConventionBasis {
   readonly inference: DshInferenceId
   readonly convention: string
   readonly ownerPackage: string
+  /** @deprecated Descriptive versions of reviewed specimens; never use for verification. */
   readonly verifiedPackageVersions: readonly string[]
   readonly evidenceRequired: string
 }
@@ -39,6 +40,10 @@ export function isMessageRef(value: unknown): boolean
 export const DSH_CONVENTIONS: readonly DshConventionBasis[]
 /** Each value is resolved from pluginPackages.packageOf(...).version; no global CLI-version switch. */
 export type DshPackageVersions = Readonly<Record<string, string | undefined>>
+export interface DshNativeContent { readonly name: string; readonly version?: string; readonly sha256: string }
+export function nativePackageFiles(name: string): readonly string[] | undefined
+export function verifyNativeContent(basis: DshConventionBasis, evidence: DshNativeContent | undefined): boolean
+/** @deprecated Descriptive versions of reviewed specimens; never use for verification. */
 export const VERIFIED_PACKAGE_VERSIONS: Readonly<Record<string, readonly string[]>>
 export const MCP_RESOURCE_TOOL_NAMES: readonly string[]
 export const MCP_RESOURCE_SECTION_NAME: string
@@ -114,7 +119,7 @@ export interface DshNativeToolEffectEvidence {
   readonly reserved?: true
   readonly conditional?: { readonly configProperty: string; readonly configured: 'write'; readonly absent: 'read' }
   readonly conditions: readonly { readonly source: string; readonly reason: string }[]
-  readonly sites: readonly { readonly file: string; readonly line: number; readonly kind: 'definition' | 'registration' | 'configuration'; readonly sha256: string }[]
+  readonly sites: readonly { readonly file: string; readonly line: number; readonly kind: 'definition' | 'registration' | 'configuration'; readonly sha256: string; readonly reviewedAlternatives?: readonly { readonly line: number; readonly sha256: string }[] }[]
 }
 export const NATIVE_TOOL_EFFECTS: readonly DshNativeToolEffectEvidence[]
 export function nativeToolSource(name: string): DshAdapterResult<{ readonly packageName?: string }>
@@ -222,7 +227,8 @@ export function resolvedGoalDefaults(resolvedConfig: unknown): DshAdapterResult<
 /** Wire next may be lastUsed; never reinterpret it as a pending user override. */
 export function modelSelectionFacts(projection: unknown, options: { readonly view: 'state' | 'wire' }): DshAdapterResult<{ readonly pending?: DshRouteFact; readonly next?: DshRouteFact; readonly mutationSupport: 'unverified' }>
 export interface DshAdapterLiveEvidence {
-  readonly packageVersions: DshPackageVersions
+  readonly packageVersions?: DshPackageVersions
+  readonly packageContent?: Readonly<Record<string, DshNativeContent | undefined>>
   readonly toolSchemas: readonly { readonly name: string; readonly parameters?: Readonly<Record<string, unknown>> }[]
   /** Corroborates reserved transport only when it actually appears; empty means not-observed, not failure. */
   readonly nonNativeToolSchemas: readonly { readonly name: string }[]

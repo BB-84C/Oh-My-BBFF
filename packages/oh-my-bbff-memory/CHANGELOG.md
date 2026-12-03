@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.0.16 — verify DSH conventions by content
+
+- Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.
+
 ## 1.0.15 — leave manually archived sessions out of Dreaming
 
 - Dreaming skips a session archived in its owning profile before reading its transcript. Hub routing archives in other profiles do not opt out the session. If a session’s owner cannot be verified, an archive in any work profile opts it out. Unarchiving resumes from the previous review checkpoint. It does not erase memories already committed.

@@ -10,6 +10,12 @@ superseded adapter declaration hash is
 bfe42180e7df69ab6f5aad02a82a8af76723e00551d0049966e1b156cd965a70.
 SDK source readiness is not a root-provider deployment or installation grant.
 
+## Amendment — 2026-12-02, SDK 1.0.4 (DSH 0.2.2-rc.2 and rc.5)
+
+`verifyNativeContent` compares SHA-256 fingerprints of the reviewed runtime files of the actual `pluginPackages.packageOf` owner. The Host reader (`oh-my-bbff-sdk/native-content`) observes package files; the adapter and `selfCheck` remain pure. A missing/unreadable file or changed fingerprint is not verified. The deprecated version lists and `actualVersion` are descriptive only. The fingerprints establish the package-local conventions, not active registration, write entitlement, or transitive trust.
+
+The two runtimes enumerate the same 178 native tool sites; 176 have identical call hashes. The reviewed `web_search` definition and registration changed because the search now forwards its calling model's provider; their effect stays `read`, and both exact site hashes are retained. The separate strict source-corpus review still checks package and corpus snapshots; the site comparison itself ignores marketing versions and line-only moves.
+
 ## Amendment — 2026-11-13, SDK0.1.15 (DSH 0.2.2-rc.2)
 
 Re-read and verify the catalog conventions (`configured-mcp`, `mcp-section-name`,

@@ -75,20 +75,24 @@ export function enumerateNativeTools({nativeRoot,parser}={}){
  return {packages:packages.sort((a,b)=>a.packageName.localeCompare(b.packageName)),corpus:corpus.sort((a,b)=>a.packageName.localeCompare(b.packageName)||a.file.localeCompare(b.file)),records:records.sort((a,b)=>a.packageName.localeCompare(b.packageName)||a.file.localeCompare(b.file)||a.line-b.line||a.kind.localeCompare(b.kind)),errors}
 }
 export function verifyNativeToolCoverage(inventory,manifest,baseline){
- const rows=Array.isArray(manifest)?manifest:[],sites=new Map(),uncovered=[],mismatched=[],errors=[...(inventory.errors||[])]
- const key=site=>site.packageName+'\0'+site.file+'\0'+site.line+'\0'+site.kind
+ const rows=Array.isArray(manifest)?manifest:[],sites=new Map(),coordinates=new Set(),uncovered=[],mismatched=[],errors=[...(inventory.errors||[])]
+ const key=site=>site.packageName+'\0'+site.file+'\0'+site.kind
  for(const row of rows){
   if(!['read','write','delegate','unknown'].includes(row.effect)||typeof row.reason!=='string'||!row.reason.trim()||!Array.isArray(row.names)||!Array.isArray(row.sites))errors.push({id:row.id,reason:'Effect coverage entry needs a class, reason, explicit names and evidence sites'})
-  for(const site of row.sites||[]){const id=key({...site,packageName:row.ownerPackage});if(sites.has(id))errors.push({id,reason:'Duplicate coverage site'});sites.set(id,{row,site})}
+  for(const site of row.sites||[]){
+   const k=key({...site,packageName:row.ownerPackage}),id=k+'\0'+site.line
+   if(coordinates.has(id))errors.push({id,reason:'Duplicate coverage site'});coordinates.add(id)
+   const list=sites.get(k)||[];list.push({id,row,site,matched:false});sites.set(k,list)
+  }
  }
- const actual=new Set()
  for(const record of inventory.records||[]){
-  const id=key(record);actual.add(id);const found=sites.get(id)
-  if(!found){uncovered.push(record);continue}
-  const {row,site}=found
-  if(row.packageVersion!==record.packageVersion||site.sha256!==record.sha256||(record.form==='literal'&&!row.names.includes(record.name)))mismatched.push({record,id:row.id,reason:'Owning version, exact source call or literal tool identity changed'})
+  const list=sites.get(key(record))
+  if(!list){uncovered.push(record);continue}
+  const matching=list.find(({row,site,matched})=>!matched&&(record.form!=='literal'||row.names.includes(record.name))&&(site.sha256===record.sha256||site.reviewedAlternatives?.some(alt=>alt.sha256===record.sha256)))
+  if(matching)matching.matched=true
+  else mismatched.push({record,reason:'Exact source call or literal tool identity changed'})
  }
- const obsolete=[...sites].filter(([id])=>!actual.has(id)).map(([id,entry])=>({id,entry:entry.row.id}))
+ const obsolete=[...sites.values()].flat().filter(entry=>!entry.matched).map(({id,row})=>({id,entry:row.id}))
  const sourceChanges=[]
  if(!baseline||!Array.isArray(baseline.packages)||!Array.isArray(baseline.corpus))errors.push({reason:'Reviewed complete native source corpus baseline is required'})
  else{

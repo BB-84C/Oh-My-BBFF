@@ -1,0 +1,864 @@
+{
+  "@deepseek-ai/dsh-action-cards": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/index.js",
+      "lib/types/projection.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "d6e3b707c91e4c2b959d92fddb4cbafafe61f7f84092ad79776848fa8d507f65"
+    ]
+  },
+  "@deepseek-ai/dsh-agent": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/archive-admission.js",
+      "lib/types/consumed-work.js",
+      "lib/types/dispatch.js",
+      "lib/types/index.js",
+      "lib/types/model-selection.js",
+      "lib/types/projection.js",
+      "lib/types/runtime-types.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "4707af3b8f0432a5a0c828f85a358d931144155f7959d630c628ebb416fb2c71"
+    ]
+  },
+  "@deepseek-ai/dsh-agent-instructions": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "7d71a3d5079f598e600799b7dae5430987f3500105521719b07a943a61b05044"
+    ]
+  },
+  "@deepseek-ai/dsh-agent-preset-registry": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/composition-inventory.js",
+      "lib/types/definition.js",
+      "lib/types/display.js",
+      "lib/types/index.js",
+      "lib/types/mount.js",
+      "lib/types/preset.js",
+      "lib/types/session.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "91e21b48a7e47187644d1452e238c0d67508c6c7039c4d5673d58b00b2b9f515"
+    ]
+  },
+  "@deepseek-ai/dsh-api-session-controller": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/client.js",
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/agent.js",
+      "lib/types/archived-session-gate.js",
+      "lib/types/assistant-stream.js",
+      "lib/types/catalog.js",
+      "lib/types/client/contract/events.js",
+      "lib/types/client/contract/session.js",
+      "lib/types/client/contract/sessions.js",
+      "lib/types/client/contract/snapshot.js",
+      "lib/types/client/index.js",
+      "lib/types/client/ordered-baseline.js",
+      "lib/types/client/scope.js",
+      "lib/types/client/session-wire-event.js",
+      "lib/types/client/sessions/assistant-stream.js",
+      "lib/types/client/sessions/history-records.js",
+      "lib/types/client/sessions/lineage.js",
+      "lib/types/client/sessions/manager.js",
+      "lib/types/client/sessions/notifier.js",
+      "lib/types/client/sessions/projection-store.js",
+      "lib/types/client/sessions/remotes.js",
+      "lib/types/client/sessions/service.js",
+      "lib/types/client/sessions/session.js",
+      "lib/types/client/time-zone.js",
+      "lib/types/client/transport.js",
+      "lib/types/commands.js",
+      "lib/types/continuation.js",
+      "lib/types/control.js",
+      "lib/types/file-references.js",
+      "lib/types/history.js",
+      "lib/types/history/assistant-stream.js",
+      "lib/types/history/controller.js",
+      "lib/types/history/listener.js",
+      "lib/types/index.js",
+      "lib/types/list.js",
+      "lib/types/media-references.js",
+      "lib/types/remote-events.js",
+      "lib/types/skill-catalog.js",
+      "lib/types/state/controller.js",
+      "lib/types/state/listener.js",
+      "lib/types/types.js",
+      "lib/types/web/controller.js"
+    ],
+    "hashes": [
+      "cd797d00774070e35e406604853f6c98a9bfaf6dc00b1c4fda724702498f5ab0",
+      "679dbc261309977cd1fe678a74aadf98cde666362865261c1c149fbbb2ff9489"
+    ]
+  },
+  "@deepseek-ai/dsh-client-resources": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/client.js",
+      "lib/index.js"
+    ],
+    "hashes": [
+      "180491293edd02408e105245e1c8a2dc4fce02eadf560b54a42abfef994baeae"
+    ]
+  },
+  "@deepseek-ai/dsh-client-ui-sidebar-documentpreview": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/client.excel.js",
+      "lib/client.frontmatter-fields.js",
+      "lib/client.js",
+      "lib/client.pdf.js",
+      "lib/index.js"
+    ],
+    "hashes": [
+      "11172dc3a7bd0e143bbe45724abca29de1fd6cfaa0fa0e0de7832af5e9129a7e"
+    ]
+  },
+  "@deepseek-ai/dsh-client-ui-subagent": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/client.js",
+      "lib/index.js"
+    ],
+    "hashes": [
+      "e002827f5320a755cd5e214ef8820e0a7ec98a16d6321535829c4adfec40b495"
+    ]
+  },
+  "@deepseek-ai/dsh-command-compact": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "6b7c5eddfabecb034b6057c49cd7cf549e04d7d4b2fd475a15b5b0da067a45b9"
+    ]
+  },
+  "@deepseek-ai/dsh-cua": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/api.js",
+      "lib/bridge.js",
+      "lib/client.js",
+      "lib/config.js",
+      "lib/guidance.js",
+      "lib/index.js",
+      "lib/native-build.js",
+      "lib/native-client.js",
+      "lib/native-schema.js",
+      "lib/protocol.js",
+      "lib/remote-types.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js"
+    ],
+    "hashes": [
+      "c0a6ae950f2e56b0f82ae578193e9406e74cea42c31b6dcb8ac259a625cf4ccb"
+    ]
+  },
+  "@deepseek-ai/dsh-experimental-tool-worktree": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "911a3280593dc383d8a94a531042dc7e3e79cf41531aa3776b53166989d30e6f"
+    ]
+  },
+  "@deepseek-ai/dsh-goal": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/client.js",
+      "lib/types/domain.js",
+      "lib/types/fold.js",
+      "lib/types/index.js",
+      "lib/types/runtime.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "e2b7fbb60b8df21079fb254a092415c66ce72c5d08a9e4b675aeef8a5b01469e"
+    ]
+  },
+  "@deepseek-ai/dsh-mcp-client": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/connection.js",
+      "lib/types/credentials.js",
+      "lib/types/deadline.js",
+      "lib/types/diagnostic.js",
+      "lib/types/generation.js",
+      "lib/types/index.js",
+      "lib/types/probe.js",
+      "lib/types/server-context.js",
+      "lib/types/status.js",
+      "lib/types/templates.js",
+      "lib/types/tools.js",
+      "lib/types/transport.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "194f09a3c4bc4ba87988e350382425ad5f0b8981db91220f86f779c86f46d9f9"
+    ]
+  },
+  "@deepseek-ai/dsh-mcp-resources": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "3b1cbbdb7f7474d3fe6f486b64be74fed3c0b3e0fe68bc22946b632aae13a7be"
+    ]
+  },
+  "@deepseek-ai/dsh-plan-mode": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/client.js",
+      "lib/types/index.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "f10955b9ab6d140aafd2250bf7c07453cf6fb16d04cb5317db16bdeb2a23b775"
+    ]
+  },
+  "@deepseek-ai/dsh-plugin-manager": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/build-approval.js",
+      "lib/types/bundle-detail.js",
+      "lib/types/diagnostic.js",
+      "lib/types/failure.js",
+      "lib/types/git-transport.js",
+      "lib/types/github-connection.js",
+      "lib/types/index.js",
+      "lib/types/install-failure.js",
+      "lib/types/install-spec.js",
+      "lib/types/official-install-target.js",
+      "lib/types/operations.js",
+      "lib/types/patch.js",
+      "lib/types/registry.js",
+      "lib/types/run-tree.js",
+      "lib/types/tools.js",
+      "lib/types/types.js",
+      "lib/types/versions.js"
+    ],
+    "hashes": [
+      "480a9a6b22852b96819cabbbeca4265e9cc246b2d6b12335b906e0516056c664"
+    ]
+  },
+  "@deepseek-ai/dsh-plugin-market": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/detail-files.js",
+      "lib/types/detail.js",
+      "lib/types/index-url.js",
+      "lib/types/index.js",
+      "lib/types/parse-thread.js",
+      "lib/types/parse.js",
+      "lib/types/repository-cache.js",
+      "lib/types/search.js",
+      "lib/types/tools.js",
+      "lib/types/types.js",
+      "lib/types/worker.js"
+    ],
+    "hashes": [
+      "5bd358511381b8d9304539684158c8c9771e030a735a356e24df2480ab80fead"
+    ]
+  },
+  "@deepseek-ai/dsh-session": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/fork.js",
+      "lib/types/index.js",
+      "lib/types/known-event-types.js",
+      "lib/types/preparation.js",
+      "lib/types/repair.js",
+      "lib/types/request-header.js",
+      "lib/types/seq-ranges.js",
+      "lib/types/surface.js",
+      "lib/types/tool-history.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "85d705d4f4025a1cd9052e85be23617a134867a926b3f959b86790b9d17bde21"
+    ]
+  },
+  "@deepseek-ai/dsh-skill": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "5cf5ca24991180bd52202d00eaed9008f2ba50b59ba62fc164f4f6d66b1c1e11"
+    ]
+  },
+  "@deepseek-ai/dsh-subagent": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/typert.host.js",
+      "lib/typert.remote-client.js",
+      "lib/types/activation.js",
+      "lib/types/archive-admission.js",
+      "lib/types/assistant-output.js",
+      "lib/types/catalog.js",
+      "lib/types/child-agent.js",
+      "lib/types/client.js",
+      "lib/types/continuation-messages.js",
+      "lib/types/control-types.js",
+      "lib/types/control.js",
+      "lib/types/depth.js",
+      "lib/types/descriptor.js",
+      "lib/types/error.js",
+      "lib/types/index.js",
+      "lib/types/lifecycle.js",
+      "lib/types/list-children.js",
+      "lib/types/manager.js",
+      "lib/types/names.js",
+      "lib/types/out-of-process.js",
+      "lib/types/projection-types.js",
+      "lib/types/projection.js",
+      "lib/types/structured.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "ddd80a4e4ab485bfdc1d23051efa0235fb1999416530bbf912c2b793d0570c24"
+    ]
+  },
+  "@deepseek-ai/dsh-subagent-spawn-in-process": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "b48f527aee2c461abc7095af271253601d2334dc587d865a1630f6f246915812"
+    ]
+  },
+  "@deepseek-ai/dsh-system-prompt": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "dfa005754f18aa25e6a5a57e90b520b757bf7c7b437181ec966fe37f6e013b50"
+    ]
+  },
+  "@deepseek-ai/dsh-terminal-panel": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "390a565491c3b359f7e240f84cce89e7b8e7f71145913715ec80681344fb4db6"
+    ]
+  },
+  "@deepseek-ai/dsh-token-meter": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/breakdown-projection.js",
+      "lib/types/client.js",
+      "lib/types/estimate.js",
+      "lib/types/index.js",
+      "lib/types/measurement-projection.js",
+      "lib/types/projection.js",
+      "lib/types/route-pricing.js",
+      "lib/types/surface-fold.js",
+      "lib/types/surface-projection.js",
+      "lib/types/turn-usage.js",
+      "lib/types/types.js",
+      "lib/types/usage-projection.js"
+    ],
+    "hashes": [
+      "fce96d31f6ebf62462488b77e8ded4135d2719f0d727b62bc3b262d118f59c22"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-agent-team": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "46f2f972f260ba6870f1842560a3c75e22bc1bccd07a6096921b303c05833a71"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-ask-user": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "52f0e1e0db8856fc2e984078c9cb82ca6216c487493ab1677380db9e3c547231"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-bash": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "66880fb3d2a859ac924c11229c26ac8e26b16f093ec8e20e96489fa407443343"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-bash-persistent": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "8527503fa07ba8ba658a4eca5b4ccfaf123d72dd29b6d520941be577cd14198b"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-cordis": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/api-catalog.js",
+      "lib/types/config.js",
+      "lib/types/host.js",
+      "lib/types/index.js",
+      "lib/types/present.js",
+      "lib/types/providers.js"
+    ],
+    "hashes": [
+      "9b75873ef31b44d738b1bf65aeee89a10741628688c0d3d1fd851654a79fa5be",
+      "e6a265a9afd9fd0e4afba8073943b65737a75c612335492565dd47178dcdad3b"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-executor-ptc": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/client.js",
+      "lib/types/config.js",
+      "lib/types/errors.js",
+      "lib/types/index.js",
+      "lib/types/ptc-calls.js",
+      "lib/types/ptc.js",
+      "lib/types/py-types.js",
+      "lib/types/runtime-types.js",
+      "lib/types/ts-types.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "1e0c074324b7dc13d1affb4c06de2a6a1e12bfbe0cbaf6c8d16328a4a65404dc"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-fs": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "e84a980c7d278b6502ca61fb4e4302072eba7d29039f6c57cbcaed8cc1a606f4"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-fs-search": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "bb0bef2bbf4a6cb00375f8618533bc36cf4be1f3d2fc3c9ef307353c421c3f00"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-goal": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "da83eb6c26d828c6007ff45daa5944c05fb90b7d8e32b8b58281888ab7b0dba6"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-jobs": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "1919747e004435800de2b41bec04e6623075fa82a172b76ae215b24fbd6d4cb6"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-office": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "2847f096e8da451f88f1c02cf48acf481bef3e256a791fa83d8aeee8c921a81d"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-present": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/index.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "b305ed5c127ec9e7a87c43a888888549d2a06750d85347e6ec8f7b5319ed4d85"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-pwsh": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "a4c0fe59d1d6d5b2d8dca5b641373d22fd78ce2ee98ef82a72ab94824b8ad3e8"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-pwsh-persistent": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "d060b8825d990596d50256a40802526b67e27035c21b06d124e92463b2848cea"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-ralph": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "ad46371e99df98ed309f9f491e6bd4b4df65afe517f1d4c7ee1d7970ffdf7a74"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-schedule": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "d3c3116ea44245079e952c70289c425a270576b48da9d9e4ecceb714f8de115c"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-session-query": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "ff389e37c9a3cebc0e70cc15bb86b1e1b99c2ed231b1233dec5a48977048537d"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-skill": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "dfef375eeac3f1e7618bf838d7afc10959cf7e9985aa14a258833f928aad94fa"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-str-replace-editor": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "3bb9a186452e7f358f4a3f0ce7ef698524d037bd506637953866c2a357b1917d"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-subagent": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/model-selection-settings.js"
+    ],
+    "hashes": [
+      "1daf5e0cd70a257665a0ce06708e2f71a48a67c7336d3d64a007708ba8a359e7"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-subagent-control": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "f19414e08e72d16f47bbb2e553ecba2bc28c2de85bc35621e28a480ec2140e10"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-terminal": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "5bb26972ded31c5998dcfaf06d631dd18ab8ba777c605b45f1b3a4764c2b43bd"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-todo": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/client.js",
+      "lib/types/index.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "fbd1b85ecd646568129e3c6849f78d1c50f689b015988600827dc5729a131f63"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-web": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "94fb70b2310ffd92cc4f0495f5bdee7172e19fda1ccd80783cb26f67e84e667f",
+      "1fa179db7a298f1a948947896d042d17930f9af94e0a80b4ab1a8508d9965116"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-workflow": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/types/index.js",
+      "lib/types/record.js",
+      "lib/types/types.js"
+    ],
+    "hashes": [
+      "a663be37c19e8831d2effccbe95f934b320cb28e9ba473a9d6b144e8073df60f"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-working-directory": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "f27aa1a5e7927c3eb236bdb1bec9276e72e47f833f00326cd027a318a19fc038"
+    ]
+  },
+  "@deepseek-ai/dsh-tool-workspace-dependencies": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "b3f47394a8887c1895b4f9beae92367abf6afead4216602d50b92b4cfe6f2673"
+    ]
+  },
+  "@deepseek-ai/dsh-tools": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js",
+      "lib/pipeline.js",
+      "lib/shared-DGx6D7zk.js",
+      "lib/types/batch.js",
+      "lib/types/contracts.js",
+      "lib/types/error-codes.js",
+      "lib/types/events.js",
+      "lib/types/executor.js",
+      "lib/types/index.js",
+      "lib/types/json-schema.js",
+      "lib/types/pipeline.js",
+      "lib/types/presentation.js",
+      "lib/types/schema.js"
+    ],
+    "hashes": [
+      "85b51c39c2308f42cc97f807c7e3f19fda17c1366d6c8e97459d54fd26642066"
+    ]
+  },
+  "@deepseek-ai/dsh-util-workspace-path": {
+    "observedVersions": [
+      "0.2.2-rc.2",
+      "0.2.2-rc.5"
+    ],
+    "files": [
+      "lib/index.js"
+    ],
+    "hashes": [
+      "538d4a2e6785e5b7d5645a1460a6ff01146a864d42e7e58b97508974cedb1bec"
+    ]
+  }
+}

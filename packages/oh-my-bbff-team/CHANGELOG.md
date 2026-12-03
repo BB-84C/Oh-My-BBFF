@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.14 — verify DSH conventions by content
+
+- Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.
+
 ## 1.0.13 — stable Lead prompt during assignment changes
 
 - Hiring, rebinding and applying a formation update a Lead-only runtime-context snapshot rather than rewriting the system prompt. Role guidance stays in the prompt. `bbff_team_roster` remains the source for live status.

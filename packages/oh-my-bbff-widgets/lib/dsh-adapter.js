@@ -1,4 +1,5 @@
 /** Oh-My-BBFF v1.6 DSH convention adapter. Pure data in/out; no runtime I/O or service calls. */
+import reviewedNativeContent from './native-content-manifest.json' with {type:'json'}
 export const DSH_ADAPTER_CONTRACT = 1
 export const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 export const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
@@ -2432,13 +2433,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
         "file": "lib/index.js",
         "line": 288,
         "kind": "definition",
-        "sha256": "746cf8397d9625f3c3774c686ce06e135e7c901dab714c28ac98902cf2c78ae4"
+        "sha256": "746cf8397d9625f3c3774c686ce06e135e7c901dab714c28ac98902cf2c78ae4",
+        "reviewedAlternatives": [{ "line": 292, "sha256": "fe4328eba5befe0e1cb81fc9087bbf4e5997d9bb126bb7154befe5dc958fd21d" }]
       },
       {
         "file": "lib/index.js",
         "line": 288,
         "kind": "registration",
-        "sha256": "d2eb1a96600f8922c09b6647a493da04ed82010e4869126f47768b7ca6a704ae"
+        "sha256": "d2eb1a96600f8922c09b6647a493da04ed82010e4869126f47768b7ca6a704ae",
+        "reviewedAlternatives": [{ "line": 292, "sha256": "21b91a61cfeed37744c60194244d9aa15edf61c06e169a17b42e842c8f3624e9" }]
       }
     ]
   },
@@ -2937,21 +2940,19 @@ const BASIS_ROWS = /* @__PURE__ */ Object.freeze([
   ['retained-composition','@deepseek-ai/dsh-agent-preset-registry','Retired generations held by live Agents; current leases do not cover them.'],
   ['superagent-identity','unresolved:optional-orchestrator-owner','Legacy preset/worker/service hints are not verified owning-package evidence.'],
 ])
-// Conventions are verified per release by reading that release's source. A convention re-read on a
-// newer release lists it here; any other convention stays verified only on the release it was read on.
-const BASIS_VERIFIED = /* @__PURE__ */ Object.freeze({
-  base: '0.2.1-rc.2',
-  // SDK0.1.14: re-read on the installed DSH 0.2.2-rc.2 sources.
-  '0.2.2-rc.2': Object.freeze(['mcp-tool-name','resource-tool-names','reserved-transport','restriction-error','skill-dispatch','skill-name','subagent-provider','compact-command','session-header','prompt-sections','context-pressure','model-selection','configured-mcp','mcp-section-name','resource-section','registration-provenance','session-log-events','system-reminder-wrapper','resource-address','instruction-loader','goal-defaults','retained-composition']),
-})
-const basisVersions = (inference,ownerPackage) => ownerPackage.startsWith('unresolved:') ? [] : [BASIS_VERIFIED.base,...Object.entries(BASIS_VERIFIED).filter(([version,rows])=>version!=='base'&&(rows.includes(inference)||rows.includes(inference+'@'+ownerPackage))).map(([version])=>version)]
+const reviewed = /* @__PURE__ */ freeze(reviewedNativeContent)
+export function nativePackageFiles(name) { return Object.hasOwn(reviewed,name) ? reviewed[name].files : undefined }
+export function verifyNativeContent(basis, evidence) {
+  const name=basis?.ownerPackage
+  return typeof name==='string' && evidence?.name===name && Object.hasOwn(reviewed,name) && reviewed[name].hashes.includes(evidence.sha256)
+}
 const makeManifest = () => [
-  ...BASIS_ROWS.map(([inference,ownerPackage,convention])=>({inference,ownerPackage,convention,verifiedPackageVersions:basisVersions(inference,ownerPackage),evidenceRequired:convention})),
-  // Tool classes are verified on exactly the package versions their reviewed evidence sites name.
-  ...sorted(NATIVE_ROWS.map(row=>row[2])).map(ownerPackage=>({inference:'native-tool-classes',ownerPackage,convention:'Inspected exact native definitions; not per-scope ownership or role entitlement.',verifiedPackageVersions:sorted(NATIVE_TOOL_EFFECTS.filter(row=>row.ownerPackage===ownerPackage).map(row=>row.packageVersion)),evidenceRequired:'A matching exact native schema/definition plus owning package version.'})),
+  ...BASIS_ROWS.map(([inference,ownerPackage,convention])=>({inference,ownerPackage,convention,evidenceRequired:convention})),
+  ...sorted(NATIVE_ROWS.map(row=>row[2])).map(ownerPackage=>({inference:'native-tool-classes',ownerPackage,convention:'Inspected exact native definitions; not per-scope ownership or role entitlement.',evidenceRequired:'Matching reviewed native source content and observed tool identity.'})),
 ]
-export const DSH_CONVENTIONS = /* @__PURE__ */ freeze(makeManifest())
-export const VERIFIED_PACKAGE_VERSIONS = /* @__PURE__ */ freeze(Object.fromEntries(DSH_CONVENTIONS.map(row=>[row.ownerPackage,row.verifiedPackageVersions])))
+export const DSH_CONVENTIONS = /* @__PURE__ */ freeze(makeManifest().map(row=>({...row,verifiedPackageVersions:reviewed[row.ownerPackage]?.observedVersions??[]})))
+/** @deprecated Descriptive versions of reviewed specimens only; use verifyNativeContent. */
+export const VERIFIED_PACKAGE_VERSIONS = /* @__PURE__ */ freeze(Object.fromEntries(Object.entries(reviewed).map(([name,row])=>[name,row.observedVersions])))
 export function selfCheck(evidence) {
   const checks=[],diagnostics=[]
   if (!object(evidence)) return freeze({complete:false,checks,diagnostics:missing('registration-provenance', msg("diag.registration-provenance.adapter-evidence-is-unavailable"))})
@@ -3009,8 +3010,8 @@ export function selfCheck(evidence) {
       else if (item?.complete === false) local=missing(id, msg("diag.check.applicable-convention-evidence-is-incomplete"))
     }
     if (!applicable) { checks.push({inference:id,ownerPackage:basis.ownerPackage,state:'not-observed',evidence:'No applicable positive evidence; no mutating probe was made.'}); continue }
-    const version=evidence.packageVersions?.[basis.ownerPackage]
-    if (!basis.verifiedPackageVersions.includes(version)) local=[...local,diag(id,msg('diag.check.not-verified-on-owning-package-version', { package: basis.ownerPackage }))]
+    const content=evidence.packageContent?.[basis.ownerPackage],version=content?.version??evidence.packageVersions?.[basis.ownerPackage]
+    if (!verifyNativeContent(basis,content)) local=[...local,diag(id,msg('diag.check.owning-package-content-unverified', { package: basis.ownerPackage }))]
     diagnostics.push(...local)
     checks.push({inference:id,ownerPackage:basis.ownerPackage,...(string(version)?{actualVersion:version}:{}),state:local.length?'fail':observed?'pass':'not-observed',evidence:local.length?'Applicable evidence or owning-package verification failed.':basis.evidenceRequired})
   }

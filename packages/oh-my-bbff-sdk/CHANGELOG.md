@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF SDK
 
+## 1.0.4 — verify DSH conventions by content
+
+- Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.
+
 ## 1.0.3 — concurrent storage hardening
 
 - PID locks publish complete owner records atomically. Legacy empty locks recover only after 30 seconds and a repeat identity check. Acquisition failures describe the lock path, PID and age when readable.

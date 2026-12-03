@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.0.18 — verify DSH conventions by content
+
+- Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.
+
 ## 1.0.17 — BBFF panel navigation
 
 - BBFF now has a conversation tab instead of a separate header button. The right sidebar’s new-tab Start page also opens this session’s BBFF status. BBFF settings stay in the left sidebar. Thanks, @YU80Rice, for the suggestion in #3.

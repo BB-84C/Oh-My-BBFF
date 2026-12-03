@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-sdk",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "sideEffects": false,
   "description": "Open contract SDK for Oh-My-BBFF modules: family registry (host), UI card/settings registration and locale dictionaries (client) for the Oh-My-BBFF Widgets root.",
@@ -31,6 +31,10 @@
       "types": "./dsh-adapter.d.ts",
       "default": "./dsh-adapter.js"
     },
+    "./native-content": {
+      "types": "./native-content.d.ts",
+      "default": "./native-content.js"
+    },
     "./storage-ownership": "./storage-ownership.js",
     "./workspace-routing": "./workspace-routing.js",
     "./package.json": "./package.json",
@@ -42,6 +46,9 @@
     "contract.js",
     "dsh-adapter.js",
     "dsh-adapter.d.ts",
+    "native-content.js",
+    "native-content.d.ts",
+    "native-content-manifest.json",
     "DSH_ADAPTER.md",
     "storage-ownership.js",
     "storage-atomic.js",

@@ -59,6 +59,6 @@
     "diag.instruction-loader.file-exceeds-batch-budget": "The submitted render evidence shows this file exceeded that batch budget.",
     "diag.instruction-loader.file-injected-prefix-only": "The submitted render evidence shows only this file prefix was injected.",
     "diag.instruction-loader.full-body-present-in-render": "The submitted native render contains this file body in full.",
-    "diag.check.not-verified-on-owning-package-version": "Not verified on the current owning DSH package version: {package}"
+    "diag.check.owning-package-content-unverified": "Native package content could not be verified: {package}"
   }
 }
