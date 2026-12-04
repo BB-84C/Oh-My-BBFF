@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+
+- Fix the roughly 2.5-second Windows Door window where Open could return 503 after an instance showed READY. Authorized requests wait up to three seconds for the same generation to verify.
+- Upgrading to 0.9.0 on Windows replaces the Door once. Instance connections briefly disconnect and then reconnect while managed DSH processes stay running. Before downgrading, run `dsh bbff-hub setup --rollback-door` while 0.9.0 is still installed, then downgrade.
 
 - Fix repeated **Copy my Web, then reset it** on Windows and Linux: after Undo, park the previous work template at an unused sibling path and Apply again. Hub still verifies the restored Web profile and the completed Undo receipts before a new transfer.
 - Verify the profile storage root before starting Hub-managed DSH. On Windows, the existing refusal now says that Hub could not verify a separate storage root for the profile. The refusal condition is unchanged.

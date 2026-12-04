@@ -51,6 +51,8 @@ Before downgrading below Hub 0.8.1, restore every profile in recovery storage an
 
 Before downgrading to an earlier Hub that does not recognize the admin bundle, stop the escape and run `dsh plugin --profile <escape-profile> remove oh-my-bbff-hub-admin`. Follow the existing door rollback sequence if necessary. For a downgrade to 0.6.5 after revoking a legacy Local operator sign-in, first run `dsh bbff-hub setup --rollback-door` on 0.7.2 to remove the old door task and retire its revoked legacy row. Then perform the downgrade and sign in locally again.
 
+**On Windows, upgrading to 0.9.0 replaces the door once (about 8 seconds of disconnection, then clients reconnect).** The managed DSH processes stay running. Before downgrading, run `dsh bbff-hub setup --rollback-door` while 0.9.0 is still installed.
+
 **Upgrading to 0.7.0 replaces the door once to enable revocable local sign-ins.** The managed DSH processes stay running. Reopen an interrupted local instance from Hub. Then future Hub-only updates do not replace the door.
 
 **Upgrading to 0.6.4 replaces the door once.** Connections through the door may briefly disconnect, although the managed DSH processes stay running. Later Hub-only changes do not require replacing the door.
