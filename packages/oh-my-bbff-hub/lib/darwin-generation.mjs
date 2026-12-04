@@ -81,16 +81,17 @@ export function darwinGenerations({paths,adapter,matches,graceful=requestDshShut
       const bytes=renderLaunchAgent({label,exe:spec.exe,args:spec.args,home:paths.home,cwd:paths.cwd,log,env:safe,generation:true,background:paths.profile===DREAMING_PROFILE}),plistSha=digest(bytes);
       const dir=generationDir(paths,gen), intent=intentFile(paths,gen);
       await mkdir(dir,{mode:0o700});
-      let written=false, identity;
+      let written=false, recorded=false, identity;
       try{
         await adapter.privateDirectory(dir);
+        // Commit custody before exposing a plist. If interrupted between the
+        // writes, an absent plist is safe to retire and cannot be bootstrapped.
+        await writeFile(intent,JSON.stringify({label,generation:gen,plistSha,specDigest:spec.digest})+'\n',{flag:'wx',mode:0o600});recorded=true;
         await writeFile(file,bytes,{flag:'wx',mode:0o600});written=true;
         await manager.lint(file);
-        // This private, exclusive intent precedes the first bootstrap. Label
-        // custody expires with the generation, not with a process birth.
-        await writeFile(intent,JSON.stringify({label,generation:gen,plistSha,specDigest:spec.digest})+'\n',{flag:'wx',mode:0o600});
       }catch(error){
         if(written)await unlink(file);
+        if(recorded)await unlink(intent);
         await rmdir(dir);
         throw error;
       }
@@ -162,11 +163,6 @@ export function darwinGenerations({paths,adapter,matches,graceful=requestDshShut
         await unload(spec.generation,spec.digest,{port:spec.port,identity,expectedSha:value.plistSha});
         return live?{mode:'forced',warning:'Detached session children may remain running on macOS.'}:{mode:'gone'};
       }finally{watched?.close();}
-    },
-    async abortStartup(row,spec){
-      const reason=launchNotVerified();
-      try{await unload(spec.generation,spec.digest,{port:spec.port,identity:row.process});}
-      catch{throw launchCleanupUnverified(reason);}
     },
     allowRecovery(){checked=null;},
     async retire(row){

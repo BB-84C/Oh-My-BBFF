@@ -93,7 +93,7 @@ export function makeLaunchd({uid=process.getuid?.(),userHome=homedir(),execute=e
   return {uid,userHome,domain,exists,preflight,checkEnvironment,
     async lint(file){try{await execute('/usr/bin/plutil',['-lint',file],opts(8000));}catch{throw err('LAUNCHD_PLIST_INVALID','The macOS LaunchAgent plist could not be verified.');}},
     bootstrap:file=>control(['bootstrap',domain,file],12000), bootout:label=>control(['bootout',target(label)],20000),
-    kickstart:label=>control(['kickstart',target(label)],8000), kill:label=>control(['kill','SIGKILL',target(label)],8000)};
+    kickstart:label=>control(['kickstart',target(label)],8000)};
 }
 
 // bootout can return before launchd releases the registration. Only native
@@ -102,7 +102,10 @@ export async function waitDarwinDrain({manager,label,identity,active,free,timeou
   const end=performance.now()+timeoutMs;
   for(;;){
     if((!identity||!await active(identity.pid,identity.creationKey))&&await free()){
-      if(!await manager.exists(label))return;
+      for(let n=0;n<3;n++){
+        if(!await manager.exists(label))return;
+        if(n<2)await pause(100);
+      }
       break;
     }
     const remaining=end-performance.now();if(remaining<=0)break;

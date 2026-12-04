@@ -53,7 +53,7 @@ async function checkAgents(dir,uid,{create=false}={}){
   const s=await lstat(dir);if(s.uid!==uid||(s.mode&0o022)!==0)throw Error('Unverified macOS LaunchAgents directory');
 }
 
-export function darwinService({role,home,port,exe,adapter,path,stage,args,ready,setupTimeoutSeconds=90,stopTimeoutMs=8000,free=portIsFree,pause=delay,readPrivate=privateDarwinFile}){
+export function darwinService({role,home,port,exe,adapter,path,stage,args,ready,setupTimeoutSeconds=90,stopTimeoutMs=20000,free=portIsFree,pause=delay,readPrivate=privateDarwinFile}){
   const {manager}=adapter, paths=hubPaths(home), label=darwinLabel(role,home), id=darwinServiceId(role,home);
   const file=agentFile(manager,label), proofPath=proofFile(paths,role);
   const empty={installed:false,enabled:false,runtime:{running:false,port}};
@@ -69,9 +69,10 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready,
     if(proof?.label!==label||proof.role!==role||proof.home!==home||proof.port!==port||proof.exe!==exe||!Array.isArray(proof.argv)||!proof.argv.every(x=>typeof x==='string')||proof.textSha!==sha(text)||!hash.test(proof.release??''))throw macRefusal();
     const witness=enabled&&selfPid===undefined?await ready({id,timeoutMs}):null;
     const pid=enabled?(selfPid??witness?.pid):null;
-    const identity=pid?await adapter.inspect(pid):null;
+    let identity=pid?await adapter.inspect(pid):null;
     if(identity&&(!Array.isArray(identity.argv)||identity.parentPid!==1||identity.ownerId!==`uid:${manager.uid}`||identity.executable!==proof.exe||identity.argv[0]!==proof.exe||identity.argv.length!==proof.argv.length+1||!proof.argv.every((x,i)=>x===identity.argv[i+1])))throw macRefusal();
-    const running=!!(witness?.ready&&identity&&identity.creationKey===witness.creationKey&&await adapter.active(identity.pid,identity.creationKey));
+    if(identity&&(witness&&identity.creationKey!==witness.creationKey||!await adapter.active(identity.pid,identity.creationKey)))identity=null;
+    const running=!!(witness?.ready&&identity);
     const runtime={running,port,state:running?'running':enabled?'starting':'unloaded',...(running?{pid:identity.pid,creationKey:identity.creationKey,...(witness.ports?{ports:witness.ports,routeRevision:witness.routeRevision}:{})}: {})};
     if(diagnostic&&!running){const error=await startupError({label,paths,role,exe});if(error)runtime.lastStartupError=error;}
     return {installed:true,enabled,serviceId:id,runtime,identity,proof};
@@ -120,7 +121,10 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready,
         }while(performance.now()<end);
         throw launchNotVerified();
       }catch(error){
-        try{await unload(lastIdentity);}catch{throw launchCleanupUnverified(error);}
+        // Once its exact process has been observed, the job owns its startup
+        // lifetime. A caller's HTTP deadline is not authority to unload it.
+        if(lastIdentity)throw Object.assign(launchNotVerified(),{preserveLaunchd:true,cause:error});
+        try{await unload();}catch{throw launchCleanupUnverified(error);}
         throw error;
       }
     }

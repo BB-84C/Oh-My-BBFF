@@ -13,6 +13,8 @@ import {ownedDescendants} from '../lib/cutover.mjs';
 import {darwinGenerations} from '../lib/darwin-generation.mjs';
 import {darwinService,verifyDarwinHubInstance} from '../lib/darwin-service.mjs';
 import {makeSupervisor} from '../lib/supervisor.mjs';
+import {generationOverlay} from '../lib/launch.mjs';
+import {parse} from 'yaml';
 import {darwinLabel} from '../lib/darwin-binding.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 
@@ -161,27 +163,36 @@ test('Darwin services prove readiness by witness and clean up the exact label on
     }else{
       const code=mode==='bootstrap-refused'?'LAUNCHD_START_REFUSED':['bad-proof','wrong-parent'].includes(mode)?'LAUNCHD_MANAGED_INSTANCE_UNVERIFIED':'LAUNCHD_START_UNVERIFIED';
       await assert.rejects(run('start'),{code});
-      const cleaned=!['bad-proof','wrong-parent'].includes(mode);
-      assert.equal(events.includes('bootout'),cleaned);
+      const cleaned=!['bad-proof','wrong-parent','timeout'].includes(mode);
+      assert.equal(events.includes('bootout'),cleaned,mode);
+      if(mode==='timeout')assert.ok(enabled&&alive,'A proved Hub may initialize past the caller budget');
       if(cleaned){assert.equal(enabled,false);assert.deepEqual(events.slice(-2),['port','exists']);assert.equal(events.filter(x=>x==='exists').length,3);}
     }
   }
   await assert.rejects(verifyDarwinHubInstance({home,config:{hubPort:spec.port}},{manager:{exists:()=>assert.fail('Wrong environment label must be rejected before launchctl')}},{port:spec.port,env:{}}),{code:'LAUNCHD_MANAGED_INSTANCE_UNVERIFIED'});
 });
 
-test('Darwin DSH readiness timeout drains before retiring and retains a typed status',async()=>{
-  for(const blocked of [false,true]){
-    const state={instances:{web:{desired:'stopped',process:null,launch:null,retry:{consecutiveFailures:0}}}};
-    let now=0;const events=[];
-    const ctl=makeSupervisor({startupMs:5000,now:()=>now,store:{snapshot:()=>state,update:async fn=>fn(state.instances.web)},ops:{
-      preflight:async()=>{},prepare:async()=>spec,spawn:async()=>identity,reconcile:async()=>({state:'owned',identity}),probe:async()=>({healthy:false}),
-      abortStartup:async()=>{events.push('drain');if(blocked)throw Error('still alive');},retire:async()=>events.push('retire')}});
-    assert.equal(await ctl.action('start'),true);
-    now=4999;await ctl.tick();assert.equal(ctl.view().status,'STARTING');assert.deepEqual(events,[]);
-    now=5000;await ctl.tick();assert.equal(ctl.view().status,blocked?'BLOCKED':'BACKOFF');
-    assert.equal(ctl.view().startIssue.code,blocked?'LAUNCHD_CLEANUP_UNVERIFIED':'LAUNCHD_START_UNVERIFIED');
-    assert.equal(!!state.instances.web.launch,blocked);
-    assert.deepEqual(events,blocked?['drain']:['drain','retire']);
-    await ctl.close();
-  }
+test('A verified Darwin generation that outlasts readiness stays alive and can recover',async()=>{
+  const state={instances:{web:{desired:'stopped',process:null,launch:null,retry:{consecutiveFailures:0}}}};
+  let now=0, healthy=false;const events=[];
+  const ctl=makeSupervisor({startupMs:5000,now:()=>now,store:{snapshot:()=>state,update:async fn=>fn(state.instances.web)},ops:{
+    preflight:async()=>{},prepare:async()=>spec,spawn:async()=>identity,reconcile:async()=>({state:'owned',identity}),probe:async()=>({healthy}),
+    abortStartup:async()=>events.push('drain'),retire:async()=>events.push('retire')}});
+  assert.equal(await ctl.action('start'),true);
+  for(const ms of [1100,3500,4999]){now=ms;await ctl.tick();assert.equal(ctl.view().status,'STARTING');}
+  now=5000;await ctl.tick();
+  assert.equal(ctl.view().status,'UNHEALTHY');
+  assert.equal(state.instances.web.process.creationKey,identity.creationKey);
+  assert.deepEqual(events,[]);
+  now=6000;healthy=true;await ctl.tick();assert.equal(ctl.view().status,'READY');assert.deepEqual(events,[]);
+  await ctl.close();
+});
+
+
+test('Darwin generation marker leaves a stock escape composition unchanged',()=>{
+  const partition={overlay:'- id: storage-json\n  config:\n    root: work-only\n'};
+  const marker=generationOverlay({stock:true,admin:null,partition});
+  assert.equal(marker,'[]\n');assert.deepEqual(parse(marker),[]);
+  assert.equal(generationOverlay({stock:false,partition}),partition.overlay);
+  assert.equal(generationOverlay({stock:true,admin:'- id: admin\n',partition}),'- id: admin\n');
 });

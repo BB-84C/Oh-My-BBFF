@@ -75,9 +75,8 @@ test('launchd preserves typed absence, true control refusal, and environment che
   code=5;await assert.rejects(mgr.exists(label),{code:'LAUNCHD_CONTROL_FAILED'});
   await mgr.lint('/fixture/job.plist');await mgr.bootout(label);
   for(const operation of [()=>mgr.bootstrap('/fixture/job.plist'),()=>mgr.kickstart(label)])await assert.rejects(operation,e=>e.code==='LAUNCHD_START_REFUSED'&&e.message.includes('System Settings → General → Login Items & Extensions'));
-  await assert.rejects(mgr.kill(label),{code:'LAUNCHD_CONTROL_FAILED'});
   const config='key: "${env:FIX_REQUIRED}"\noptional: !!js process.env.FIX_OPTIONAL ?? "fallback"\npath: "${env:PATH}"\n';
   await assert.rejects(mgr.checkEnvironment(config,{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_MISSING'});
   assert.deepEqual(await mgr.checkEnvironment(config.replace('FIX_REQUIRED','FIX_AVAILABLE'),{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_UNVERIFIED',message:'macOS LaunchAgent environment could not verify: FIX_OPTIONAL'});
-  assert.ok(calls.every(([file,op])=>file==='/usr/bin/plutil'||['print','getenv','bootstrap','kickstart','bootout','kill'].includes(op)));
+  assert.ok(calls.every(([file,op])=>file==='/usr/bin/plutil'||['print','getenv','bootstrap','kickstart','bootout'].includes(op)));
 });

@@ -31,6 +31,9 @@ const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
 const validNativeCookie=cookie=>/^dsh-auth-[\w-]+=[\w.-]+;/i.test(cookie??'')&&/;\s*Path=\/(?:;|$)/i.test(cookie)&&/;\s*HttpOnly(?:;|$)/i.test(cookie)&&!/;\s*Domain=/i.test(cookie);
 export const redactLog=text=>text.replace(/([?&]token=)[^&\s"']+/gi,'$1[redacted]').replace(/(\b(?:authorization\s*:\s*bearer|api[_ -]?key|auth[_ -]?token)\s*[:=]?\s+)[^\s"']+/gi,'$1[redacted]');
 export {parseLaunchToken};
+export function generationOverlay({stock,admin,partition}){
+  return admin??(!stock?partition?.overlay:undefined)??'[]\n';
+}
 export function buildArgv({shim,entry,overlay,overlayFiles=[],port,heapMiB,authorities=[],profile='web'}){
   if(!Number.isInteger(port)||port<1||port>65535||BACKEND_RESERVED_PORTS.includes(port))throw Error('Invalid DSH backend port');
   if(heapMiB!==undefined&&(!Number.isInteger(heapMiB)||heapMiB<128))throw Error('Invalid DSH heap limit');
@@ -98,7 +101,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     const common=stock?[]:overlayFiles;
     if(stock&&!admin)return (await checkComposition(common,partition,previous,{preview:true})).warnings;
     const preview=paths.generation(randomUUID()).overlay;
-    await writeFile(preview,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
+    await writeFile(preview,generationOverlay({stock,admin,partition}),{mode:0o600,flag:'wx'});
     try{return (await checkComposition(partition?[...common,preview]:[preview,...common],partition,previous,{preview:true})).warnings;}
     finally{await unlink(preview).catch(()=>{});}
   }
@@ -166,7 +169,6 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   return {
     handshake,handle:row=>lifecycle?.held(row),close:()=>lifecycle?.close(),
     allowRecovery:()=>managedActors?.allowRecovery(),
-    ...(mac?{async abortStartup(row){return managedActors.abortStartup(row,{...await receipt(row),digest:row.launch.specDigest});}}:{}),
     async retire(row){await lifecycle?.retire(row);if(lifecycle)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
@@ -212,8 +214,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
        const launchFiles=mac&&stock&&!admin?[files.overlay]:common;
        const argv=buildArgv({shim:preload,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...launchFiles,files.overlay]:launchFiles});
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
-      if(mac||!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
-      const compositionFiles=stock?common:partition?[...common,files.overlay]:[files.overlay,...common];
+      if(mac||!stock||admin)await writeFile(files.overlay,generationOverlay({stock,admin,partition}),{mode:0o600,flag:'wx'});
+      const compositionFiles=stock?launchFiles:partition?[...common,files.overlay]:[files.overlay,...common];
       const {warnings,providerIds}=await checkComposition(compositionFiles,partition,row.lastModelProviders?.ids??[]);
       spec.providerIds=providerIds;onModelWarnings(warnings);
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});

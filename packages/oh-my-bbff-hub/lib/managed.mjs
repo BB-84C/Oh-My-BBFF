@@ -448,6 +448,7 @@ export async function managedCommand(command,options={},deps={}){
       const ready=await waitForSetup({web,config,attest:attested,interrupted:()=>interrupted});
       return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,warning:ready?undefined:`${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
     }catch(e){
+      if(mac&&e.code==='LAUNCHD_START_UNVERIFIED'&&e.preserveLaunchd)throw e;
       try{await removeManaged(saved,service,adapter,web,door);await unlink(path);}
       catch(rollback){throw Error(`${e.message} Automatic cleanup could not be verified. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`,{cause:rollback});}
       throw e;

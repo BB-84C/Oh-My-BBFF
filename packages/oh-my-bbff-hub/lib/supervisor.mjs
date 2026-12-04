@@ -41,7 +41,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
-  let blocked=null, awaitingEndpoint=null;
+  let blocked=null;
   async function issue(raw,phase,{recheck=false,detail}={}){
     const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row(), generation=r.launch?.generation??null;
     const attempts=blocked?.generation===generation?blocked.attempts+1:1;
@@ -67,10 +67,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(Array.isArray(spec.providerIds)?{modelProviderIds:spec.providerIds}:{}),...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;delete r.startIssue;});
       blocked=null;status='STARTING';lastError=null;resetObservations();
       const observed=await ops.spawn(spec);
-      if(observed){
-        await update(r=>{r.process=observed;});
-        if(ops.abortStartup)awaitingEndpoint={gen,deadline:now()+startupMs};
-      }
+      if(observed)await update(r=>{r.process=observed;});
       return true;
     }catch(e){
       // Preserve the intent until an exact later check identifies this actor
@@ -120,16 +117,6 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     if(r.desired==='stopped'){await stopGeneration('stop');return;}
     firstProbe??=now();
     let sample;try{sample=await ops.probe(r,found.identity);}catch{sample={healthy:false,rss:null};}
-    if(awaitingEndpoint?.gen===r.launch.generation){
-      if(!sample.healthy&&now()>=awaitingEndpoint.deadline){
-        const issueCode='LAUNCHD_START_UNVERIFIED';
-        try{await ops.abortStartup(r);}
-        catch{await issue('LAUNCHD_CLEANUP_UNVERIFIED','endpoint',{recheck:true});status='BLOCKED';return;}
-        awaitingEndpoint=null;
-        const result=await issue(issueCode,'endpoint');await fail(result.message);return;
-      }
-      if(sample.healthy)awaitingEndpoint=null;
-    }
     rss=sample.rss??null;
     if(memoryLimit&&rss!==null){if(rss>memoryLimit){if(++over>=3)memoryAlert=true;}else if(rss<memoryLimit*0.9){over=0;memoryAlert=false;}}
     if(sample.healthy){
