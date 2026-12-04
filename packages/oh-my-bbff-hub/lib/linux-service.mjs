@@ -15,7 +15,14 @@ const sha=b=>createHash('sha256').update(b).digest('hex');
 const sources=['lib','bin','web','bridge','docs','admin-dist','package.json','cordis.patch.yml'];
 const root=fileURLToPath(new URL('../',import.meta.url)), require=createRequire(import.meta.url);
 const missing=e=>e.code==='ENOENT';
-const scope=['LoadState','ActiveState','SubState','Result','MainPID','InvocationID','ControlGroup','UnitFileState','FragmentPath','ExecStart','ExecMainCode','ExecMainStatus','DropInPaths'];
+const exitScope=['MainPID','ExecMainCode','ExecMainStatus'];
+const scope=['LoadState','ActiveState','SubState','Result','InvocationID','ControlGroup','UnitFileState','FragmentPath','ExecStart','DropInPaths',...exitScope];
+const isRefusal=now=>now.MainPID==='0'&&now.ExecMainCode==='1'&&now.ExecMainStatus===String(linuxManagedRefusalExit);
+// Read-only diagnostic. A failed runner may not have a readable registration.
+export async function linuxServiceStartupError(manager,role,home){
+  const now=await manager.info(linuxUnitName(role,home),exitScope);
+  return isRefusal(now)?linuxServiceRefusalMessage:null;
+}
 // systemctl appends invocation timestamps, PID and exit status to ExecStart.
 const stableExec=value=>{const at=value?.lastIndexOf(' ; start_time=');return at>0?value.slice(0,at):'';};
 export const linuxServiceId=(role,home)=>sha(`${role}\0${home}`).slice(0,32);
@@ -82,7 +89,7 @@ export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,r
   const manager=adapter.manager, paths=hubPaths(home), unit=linuxUnitName(role,home), id=linuxServiceId(role,home), file=unitFile(manager,unit), seal=proofFile(paths,role);let planned;
   async function observe(reportRefusal=false){
     const now=await manager.info(unit,scope), enabled=now.UnitFileState==='enabled';
-    if(reportRefusal&&now.MainPID==='0'&&now.ExecMainCode==='1'&&now.ExecMainStatus===String(linuxManagedRefusalExit)){
+    if(reportRefusal&&isRefusal(now)){
       return {installed:now.LoadState==='loaded',enabled,runtime:{running:false,port,state:now.SubState,result:now.Result,lastStartupError:linuxServiceRefusalMessage}};
     }
     const proofText=await readPrivate(seal), text=await readPrivate(file);

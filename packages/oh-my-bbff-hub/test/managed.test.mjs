@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
-import {mkdir,mkdtemp,realpath,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,realpath,readFile,rm,writeFile} from 'node:fs/promises';
+import {platformAdapter} from '../lib/platform.mjs';
+import {linuxServiceRefusalMessage} from '../lib/linux-service-exit.mjs';
+import {runLinuxDoor} from '../lib/linux-door-control.mjs';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {managedCommand,managementPath,validateHubConfig,refuseForeignDsh,attestUpgradeEndpoint,setupProofBudget} from '../lib/managed.mjs';
@@ -68,6 +71,36 @@ test('setup independently refuses any competing process but never echoes its com
  }
 });
 
+
+test('Linux Door rejects a wrong service ID with the deterministic startup refusal',async()=>{
+  await assert.rejects(runLinuxDoor({paths:{home:'test-home'},serviceId:'wrong'}),{code:'LINUX_MANAGED_INSTANCE_UNVERIFIED'});
+});
+
+test('Linux CLI status reports a Door refusal without misreporting the Hub',async()=>{
+  const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/hub-cross-platform/',import.meta.url));
+  await mkdir(scratch,{recursive:true});
+  const home=await realpath(await mkdtemp(join(scratch,'door-status-')));
+  try{
+    const exe=join(home,'node.exe'), entry=join(home,'bin.js'), path=managementPath(home);
+    await mkdir(join(home,'profiles','bbff-hub'),{recursive:true});
+    await writeFile(path,JSON.stringify({home,exe,entry,taskName:platformAdapter().hubTaskName(home),config:{hubPort:42979},carrier:{pid:1,creationKey:'1',executable:exe,commandLine:`"${exe}" "${entry}" bbff-hub setup`}}));
+    for(const [MainPID,ExecMainCode,ExecMainStatus,refused] of [['0','1','77',true],['0','1','1',false],['27','1','77',false],['0','2','77',false]]){
+      const calls=[];
+      const result=await managedCommand('status',{}, {
+        home,adapter:{supported:true,platform:'linux',manager:{async info(unit,keys){
+          const suffix=createHash('sha256').update(home).digest('hex').slice(0,16);
+          assert.equal(unit,`bbff-door-${suffix}.service`);
+          assert.deepEqual(keys,['MainPID','ExecMainCode','ExecMainStatus']);
+          calls.push('door');return {MainPID,ExecMainCode,ExecMainStatus};
+        }}},
+        service:()=>async action=>{calls.push(action);return {installed:true,runtime:{running:false,lastStartupError:'Independent Hub error'}};},
+      });
+      assert.deepEqual(calls.sort(),['door','status']);
+      assert.equal(result.lastStartupError,'Independent Hub error');
+      assert.deepEqual(result.door,refused?{running:false,lastStartupError:linuxServiceRefusalMessage}:undefined);
+    }
+  }finally{await rm(home,{recursive:true});}
+});
 
 test('setup makes a verified admin installation a read-only no-op even when another DSH is running',async()=>{
   const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin/',import.meta.url));

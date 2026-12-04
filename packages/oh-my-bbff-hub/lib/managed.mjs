@@ -249,12 +249,14 @@ export async function managedCommand(command,options={},deps={}){
   if(command==='status'){
     const saved=await readManagement(home);
     if(!saved){const lastStartupError=await lastServiceError(home);return lastStartupError?{installed:false,lastStartupError}:{installed:false};}
+    const doorStartupError=linux?await (await import('./linux-service.mjs')).linuxServiceStartupError(adapter.manager,'door',home).catch(()=>null):null;
+    const doorReport=doorStartupError?{door:{running:false,lastStartupError:doorStartupError}}:{};
     const pending=await cutoverJournal(home).read().catch(()=>({phase:'held',unreadable:true}));
-    if(pending?.unreadable)return {installed:true,running:false,port:saved.config.hubPort,cutover:{phase:'held',checks:[{id:'switch-receipt',ok:false,message:'The cutover receipt is unreadable; ordinary starts are blocked.'}]}};
+    if(pending?.unreadable)return {installed:true,running:false,port:saved.config.hubPort,...doorReport,cutover:{phase:'held',checks:[{id:'switch-receipt',ok:false,message:'The cutover receipt is unreadable; ordinary starts are blocked.'}]}};
     if(['applying','rolling-back'].includes(pending?.phase)){
       const worker=pending.worker&&sameIdentity(await adapter.inspect(pending.worker.pid),pending.worker)?pending.worker:null;
       const refusal=linux?(await serviceFor(saved)('status').catch(()=>null))?.runtime?.lastStartupError:null;
-      return {installed:true,running:false,port:saved.config.hubPort,profile:saved.config.profile,...(refusal?{lastStartupError:refusal}:{}),cutover:{phase:pending.phase,operationId:pending.operation.id,worker:worker?{pid:worker.pid,creationKey:worker.creationKey}:null}};
+      return {installed:true,running:false,port:saved.config.hubPort,profile:saved.config.profile,...(refusal?{lastStartupError:refusal}:{}),...doorReport,cutover:{phase:pending.phase,operationId:pending.operation.id,worker:worker?{pid:worker.pid,creationKey:worker.creationKey}:null}};
     }
     const service=await serviceFor(saved)('status');
     const view=service.runtime?.running?await useClient(saved).instances():null;
@@ -287,7 +289,7 @@ export async function managedCommand(command,options={},deps={}){
     }
     const selected=view?.instances?.find(x=>x.profile===saved.config.profile);
     if(view&&!selected)throw Error('Managed profile does not match running Hub');
-    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:service.runtime?.lastStartupError??await lastServiceError(home),...(cutover?{cutover}:{}),...(offlineRecovery.length?{offlineRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
+    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:service.runtime?.lastStartupError??await lastServiceError(home),...doorReport,...(cutover?{cutover}:{}),...(offlineRecovery.length?{offlineRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);
