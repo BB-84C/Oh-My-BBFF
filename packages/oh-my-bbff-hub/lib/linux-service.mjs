@@ -49,10 +49,10 @@ export async function stageLinuxHub(paths){
   rows.push(...(await entries(yaml)).map(([n,p])=>['node_modules/yaml/'+n,p]));
   return stageLinuxFiles(dest,rows,'bin/oh-my-bbff-hub.mjs');
 }
-export async function stageLinuxFiles(dest,rows,entry){
-  await mkdir(dest,{mode:0o700,recursive:true});await linuxPrivateDirectory(dest);
+export async function stageLinuxFiles(dest,rows,entry,guard=linuxPrivateDirectory){
+  await mkdir(dest,{mode:0o700,recursive:true});await guard(dest);
   const digest=await digestRows(rows), path=join(dest,digest);
-  const verify=async()=>{await linuxPrivateDirectory(path);if(await digestRows(await entries(path))!==digest)throw Error('Linux staged runtime digest disagrees');return {digest,entry:join(path,entry)};};
+  const verify=async()=>{await guard(path);if(await digestRows(await entries(path))!==digest)throw Error('Linux staged runtime digest disagrees');return {digest,entry:join(path,entry)};};
   try{return await verify();}catch(e){if(!missing(e))throw e;}
   const work=join(dest,'.incoming-'+randomUUID());await mkdir(work,{mode:0o700});
   for(const [name,file] of rows){

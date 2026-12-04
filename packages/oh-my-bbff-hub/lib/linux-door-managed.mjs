@@ -17,7 +17,7 @@ const entry='bin/bbff-linux-door.mjs';
 const closure=[entry,'lib/linux-birth.mjs','lib/linux-service-exit.mjs','lib/linux-door-control.mjs','lib/linux-door-runtime.mjs','lib/linux-door-routes.mjs',
   'lib/door-route-reader.mjs','lib/door-route-reader-v2.mjs','lib/door-contract.mjs','lib/door-paths.js','lib/atomic.mjs','lib/storage-atomic.js',
   'lib/private-snapshot.mjs','lib/native-route.mjs','lib/native-handshake.mjs','lib/remote/door-devices.mjs','lib/remote/door-gate.mjs'];
-async function controlPort(excluded){
+export async function reserveDoorControlPort(excluded){
   for(let i=0;i<12;i++){
     const s=createServer(), listening=once(s,'listening');s.listen(0,'127.0.0.1');await listening;const {port}=s.address();await new Promise(r=>s.close(r));
     if(!excluded.includes(port)&&!BACKEND_RESERVED_PORTS.includes(port))return port;
@@ -40,7 +40,7 @@ export function linuxDoorManagement(home,adapter){
       const staged=await stage(), cfg={connections:saved.config.connections,legacy:saved.config.legacyExposure,profile:saved.config.profile,doorVersion:2,platform:'linux'};
       const old=current&&service(current), status=old&&await old('status');
       const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.path===saved.path?current:
-        {schema:1,platform:'linux',home,port:current?.port??await controlPort([saved.config.hubPort,saved.config.instancePort,...Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort]),state?.worker?.backendPort]),
+        {schema:1,platform:'linux',home,port:current?.port??await reserveDoorControlPort([saved.config.hubPort,saved.config.instancePort,...Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort]),state?.worker?.backendPort]),
           exe:saved.exe,path:saved.path,digest:staged.digest,runtime:2,token:current?.token??randomBytes(32).toString('base64url')};
       const ctl=service(next,staged,status?.proof);
       if(!current&&(await ctl('check-empty')).installed)throw Error('Linux Door service name is occupied');

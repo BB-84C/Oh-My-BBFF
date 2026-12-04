@@ -19,11 +19,11 @@ async function bind(server,snapshot,port,controlPort){
   const ready=once(server,'listening');server.listen({host,port,exclusive:true});await ready;
 }
 /** The Linux Door needs only persisted routes and a signed native HTTP witness. */
-export async function openLinuxDoor({paths,controlPort,onError=()=>{}}){
-  const devices=await openDoorDevices(paths), boot=bootIdentity(), slots=new Map();
+export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes=openLinuxRoutes,isLive}){
+  const devices=await openDoorDevices(paths), boot=isLive?null:bootIdentity(), slots=new Map();
   let snapshot=null,wanted=null,applying=null,closed=false;
-  const source=openLinuxRoutes(paths,value=>{wanted=value;reconcile();});
-  const active=r=>!!r?.generation&&liveProcess(r.pid,r.birth,boot);
+  const source=openRoutes(paths,value=>{wanted=value;reconcile();});
+  const active=r=>!!r?.generation&&(isLive?isLive(r.pid,r.birth):liveProcess(r.pid,r.birth,boot));
   function endpoint(slot,req){
     const r=slot.rec;
     if(!r)return null;

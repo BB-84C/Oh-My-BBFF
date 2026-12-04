@@ -6,7 +6,8 @@ import {createReadStream} from 'node:fs';
 import {lstat,readFile,realpath,mkdir,writeFile,unlink} from 'node:fs/promises';
 import {isAbsolute,join,resolve} from 'node:path';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
-import {sameIdentity} from './windows.mjs';
+import {sameIdentity} from './platform.mjs';
+import {samePath} from './path-identity.mjs';
 import {parseDocument} from 'yaml';
 import {WORKER_PROFILE,SCHEDULE_FILE,readStorages,usesPrivateWorker,partitionOwners} from './storage-domains.mjs';
 import {routingOverlay,assertForeignRouting} from './foreign-routing.mjs';
@@ -18,7 +19,7 @@ export const CONTROL_PATH='/oh-my-bbff-memory/dreaming/control';
 export const CONTROL_ENV='BBFF_DREAMING_CONTROL_TOKEN';
 const STORAGE="ctx.get('profileContext').dir + '/storages'";
 const hex=/^[a-f0-9]{64}$/;
-const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():resolve(a)===resolve(b));
+const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&(process.platform==='darwin'?samePath(resolve(a),resolve(b),'darwin'):process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():resolve(a)===resolve(b));
 const disabledRows=['session-controller','job-controller','terminal-controller','workspace-files','settings-controller','workspace-controller','api-remotes','mcp-manager','cordis-host-runner','cordis-inspect-providers','web-runtime','connection','client-hmr','modules','file-upload','cordis-client-runner','ui-settings-account','ui-account-notifications','ui-theme','ui-shortcuts','ui-layout','ui-renderer','ui-session','ui-sidebar','ui-sidebar-right','ui-sidebar-documentpreview','ui-sidebar-browser','ui-sidebar-terminal','ui-sidebar-files','ui-settings','ui-settings-general','ui-settings-models','ui-plugin-manager','ui-settings-plugin-inventory','ui-conversation','ui-approval','ui-chat','ui-brand-official','ui-attachment','ui-file-drag','ui-tool','ui-cordis','ui-deliverables','ui-workspace','ui-workflow-run','ui-input-trigger','ui-commands','ui-skill','ui-agent-team','ui-subagent','ui-reference','ui-secret-mask','ui-jobs','ui-schedule','ui-goal','ui-message-feedback','ui-model-selection','ui-permission','ui-agent-preset'];
 const error=(code,message=code)=>Object.assign(Error(message),{code});
 async function optionalFile(path){try{await lstat(path);return true;}catch(e){if(e.code==='ENOENT')return false;throw e;}}

@@ -160,7 +160,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
     return {storageRoot:dir,activationDigest:createHash('sha256').update(JSON.stringify([workspaceAuthority(snapshot()),key,dir,String(birth.dev),String(birth.ino)])).digest('hex')};
   }
   async function physicalRoot(dir){
-    try{return await physicalWriteRoot(dir,adapter.platform==='linux'?'linux':'win32');}
+    try{return await physicalWriteRoot(dir,adapter.platform==='linux'||adapter.platform==='darwin'?adapter.platform:'win32');}
     catch(e){throw Object.assign(failure('PARTITION_UNVERIFIED'),{cause:e});}
   }
   async function assertBootstrapWriter(key){
@@ -347,7 +347,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       const binding=copy(other)?await copyBinding(other).catch(()=>null):bindingFor(other);
       if(copy(other)&&!binding)continue;
       const peerRoot=binding?.storageRoot??bootstrapRoot(other);
-      const distinct=targetRoot&&peerRoot&&(adapter.platform==='linux'?!sameWriteRoot(await physicalRoot(targetRoot),await physicalRoot(peerRoot)):lexicalPathKey(targetRoot,'win32')!==lexicalPathKey(peerRoot,'win32'));
+      const distinct=targetRoot&&peerRoot&&(['linux','darwin'].includes(adapter.platform)?!sameWriteRoot(await physicalRoot(targetRoot),await physicalRoot(peerRoot)):lexicalPathKey(targetRoot,'win32')!==lexicalPathKey(peerRoot,'win32'));
       if((distinct||authorizeTopology)&&await ops.attestPeer?.(row(other),id,binding,{requireListener:false}))return true;
     }
     return false;
@@ -1187,7 +1187,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=plat
       if(!isV2(saved)||stamp!==runtimeStamp(saved))await discardHandoff('stale');
       else adoptionStamp=stamp;
     }catch(e){if(e.code!=='ENOENT'||await lstat(handoff).then(()=>true,()=>false))await discardHandoff('unreadable or malformed');}
-    const open=()=>openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh,adoptionStamp});
+    const open=()=>openState(paths,port,{preparePrivate:p=>adapter.privateDirectory?.(p),factoryFresh:options.factoryFresh,...(adapter.platform==='darwin'&&Number.isInteger(publicPort)?{factoryEscapePort:publicPort}:{}),adoptionStamp});
     try{store=await open();}catch(e){
       if(e.code!=='STALE_ADOPTION_HANDOFF')throw e;
       await discardHandoff('stale');store=await open();
@@ -1198,12 +1198,13 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=plat
     await (await stageBrowser(browserBinding(network,port))).activate();
     auth=await openAuth(paths,`127.0.0.1:${port}`);
     devices=await openDevices(paths);
-    const linux=adapter.platform==='linux', readDoor=linux?readLinuxDoor:readDoorRegistration;
+    const linux=adapter.platform==='linux', mac=adapter.platform==='darwin';
+    const readDoor=linux?readLinuxDoor:mac?(await import('./darwin-door-control.mjs')).readDarwinDoor:readDoorRegistration;
     const installedDoor=options.registration&&serviceId?await readDoor(paths):null;
     if(installedDoor){if(relay)throw Error('The independent door does not support relay mode');door=doorLink(paths,{registration:installedDoor,connectionConfig,devices,onError});}
     const activateOptInDoor=async(state,rollbackState)=>{
       if(!door||!options.registration)throw failure('CONNECTION_UNAVAILABLE');
-      const manager=linux?(await import('./linux-door-managed.mjs')).linuxDoorManagement(actualHome,adapter):doorManagement(actualHome,adapter);
+      const manager=linux?(await import('./linux-door-managed.mjs')).linuxDoorManagement(actualHome,adapter):mac?(await import('./darwin-door-managed.mjs')).darwinDoorManagement(actualHome,adapter):doorManagement(actualHome,adapter);
       const staged=await manager.configure(options.registration,state,{rollbackState});await staged.activate();door.use(await readDoor(paths));
     };
     if(maintenance){

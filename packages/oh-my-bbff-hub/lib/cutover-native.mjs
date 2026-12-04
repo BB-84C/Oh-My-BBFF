@@ -41,7 +41,7 @@ async function fileHash(path){
  * stricter existing inspector, which admits no listener or DSH generation. */
 export async function inspectCutover({home,port,snapshot,adapter,hubIdentity}){
   const {processes,sessionId,ownerId,parents=[],uninspectablePids=[],platform}=await adapter.inventory();
-  const linux=platform==='linux';
+  const linux=platform==='linux'||platform==='darwin';
   if(!sessionId||!ownerId||!Array.isArray(processes)||!sameIdentity(hubIdentity,await adapter.inspect(hubIdentity?.pid))||await portIsFree(port))throw fail('CUTOVER_IDENTITY','Hub listener ownership is not verified.');
   const prior=snapshot(), owned=new Map(),stop=[];
   for(const [profile,row] of managedRows(prior)){
@@ -553,15 +553,15 @@ export async function runCutoverWorker({home,port,registration,serviceId,managed
   const j=cutoverJournal(home), adapter=platformAdapter();
   const record=await j.exclusive(async()=>{
     const r=await j.read();if(!['applying','rolling-back'].includes(r?.phase))return r;
-    const linux=adapter.platform==='linux';
-    if(linux&&!sameIdentity(managedIdentity,await adapter.inspect(process.pid)))throw Error('Unverified systemd cutover worker');
+    const posix=adapter.platform==='linux'||adapter.platform==='darwin';
+    if(posix&&!sameIdentity(managedIdentity,await adapter.inspect(process.pid)))throw Error('Unverified managed cutover worker');
     if(r.worker){
       if(sameIdentity(await adapter.inspect(r.worker.pid),r.worker))throw Error('The verified cutover worker is already running');
       const stopped=interruptedCutover(r,fail('CUTOVER_INTERRUPTED','Cutover worker exited. No action was retried.'));
       await j.save(stopped);return stopped.exact?.input?.policy?.worker==='inline'?{...stopped,interruptedOnBoot:true}:stopped;
     }
-    const own=linux?managedIdentity:await adapter.inspect(process.pid);
-    if(linux?!pendingRecycleApproval(r):!own?.creationKey||!own.ownerId||!own.sessionId||!own.executable||!own.commandLine?.includes(`--service-id ${serviceId}`)||!own.commandLine.includes(home))throw Error('Unable to attest the registered cutover worker');
+    const own=posix?managedIdentity:await adapter.inspect(process.pid);
+    if(posix?!pendingRecycleApproval(r):!own?.creationKey||!own.ownerId||!own.sessionId||!own.executable||!own.commandLine?.includes(`--service-id ${serviceId}`)||!own.commandLine.includes(home))throw Error('Unable to attest the registered cutover worker');
     const next={...r,worker:own};await j.save(next);return next;
   });
   if(!['applying','rolling-back'].includes(record?.phase))return record;
@@ -582,9 +582,10 @@ if(!isMainThread&&workerData){
     const {home,port,registration,serviceId,approval,operation}=workerData, record=await cutoverJournal(home).read();
     const {readManagement,nativeService}=await import('./managed.mjs');
     const saved=await readManagement(home), adapter=platformAdapter(), own=await adapter.inspect(process.pid);
-    if(adapter.platform==='linux'){
-      if(!saved||saved.home!==registration.home||saved.taskName!==registration.taskName||!sameIdentity(own,record?.worker)||record?.plan.id!==approval||record?.operation.id!==operation||!record.accepted)throw Error('Invalid systemd cutover handoff');
-      await (await import('./linux-service.mjs')).verifyLinuxHubInstance(saved,adapter,{port,serviceId});
+    if(adapter.platform==='linux'||adapter.platform==='darwin'){
+      if(!saved||saved.home!==registration.home||saved.taskName!==registration.taskName||!sameIdentity(own,record?.worker)||record?.plan.id!==approval||record?.operation.id!==operation||!record.accepted)throw Error('Invalid managed cutover handoff');
+      const verify=adapter.platform==='darwin'?(await import('./darwin-service.mjs')).verifyDarwinHubInstance:(await import('./linux-service.mjs')).verifyLinuxHubInstance;
+      await verify(saved,adapter,{port,serviceId});
       const native=cutoverNative({home,port,registration:saved,adapter});
       await executeCutover({home,apply:native.boot,rollback:native.boot,onError:e=>console.error(redactLog(e.message))});
       parentPort.postMessage(true);

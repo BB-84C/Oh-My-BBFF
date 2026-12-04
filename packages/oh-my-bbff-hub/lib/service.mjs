@@ -8,7 +8,7 @@ import {sameIdentity,platformAdapter} from './platform.mjs';
 import {openAuth} from './auth.mjs';
 import {isPort} from './state.mjs';
 export const validServiceId=s=>typeof s==='string'&&/^[a-f0-9]{32}$/.test(s);
-export const serviceReceipt=paths=>join(paths.run,process.platform==='linux'?'linux-service.json':'windows-service.json');
+export const serviceReceipt=paths=>join(paths.run,process.platform==='linux'?'linux-service.json':process.platform==='darwin'?'darwin-service.json':'windows-service.json');
 const PORT_ERRORS=new Set(['EACCES','EADDRINUSE','EADDRNOTAVAIL','EPERM']);
 export async function recordServiceError(home,error){
   const paths=hubPaths(await realpath(home));

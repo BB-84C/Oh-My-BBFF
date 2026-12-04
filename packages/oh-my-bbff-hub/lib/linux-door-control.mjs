@@ -27,6 +27,9 @@ export const linuxDoorServiceId=home=>createHash('sha256').update(`door\0${home}
 export async function runLinuxDoor({paths,registration:r,serviceId}){
   if(serviceId!==linuxDoorServiceId(paths.home))throw linuxManagedRefusal('Invalid Linux Door service identity');
   const birth=`linux:${bootIdentity()}:${parseProcStat(await readFile('/proc/self/stat','utf8')).start}`;
+  return runPosixDoor({paths,registration:r,serviceId,birth,statusFile:linuxDoorStatus(paths)});
+}
+export async function runPosixDoor({paths,registration:r,serviceId,birth,statusFile,routeOptions={}}){
   let door,timer,saving,closing,previous=null,time=0;
   const facts=()=>({schema:1,digest:r.digest,serviceId,port:r.port,pid:process.pid,birth,...door.status()});
   const output=Buffer.from('Bearer '+r.token);
@@ -40,10 +43,10 @@ export async function runLinuxDoor({paths,registration:r,serviceId}){
     if(!door||saving||closing)return;
     const at=Date.now(), value=facts(), body=JSON.stringify(value);
     if(body===previous&&at-time<5000)return;
-    saving=writeFileAtomic(linuxDoorStatus(paths),JSON.stringify({...value,at})+'\n').then(()=>{previous=body;time=at;}).catch(()=>{}).finally(()=>saving=null);
+    saving=writeFileAtomic(statusFile,JSON.stringify({...value,at})+'\n').then(()=>{previous=body;time=at;}).catch(()=>{}).finally(()=>saving=null);
   }
   function close(){return closing??=(async()=>{clearInterval(timer);await door?.close();await saving;server.closeAllConnections();if(server.listening)await new Promise(done=>server.close(done));})();}
   const listening=once(server,'listening');server.listen({port:r.port,host:'127.0.0.1',exclusive:true});await listening;
-  try{door=await openLinuxDoor({paths,controlPort:r.port,onError:e=>console.error(e.code==='EADDRINUSE'?'Door port is busy':'Door route unavailable')});save();timer=setInterval(save,500);timer.unref();return {close};}
+  try{door=await openLinuxDoor({paths,controlPort:r.port,...routeOptions,onError:e=>console.error(e.code==='EADDRINUSE'?'Door port is busy':'Door route unavailable')});save();timer=setInterval(save,500);timer.unref();return {close};}
   catch(e){await close();throw e;}
 }

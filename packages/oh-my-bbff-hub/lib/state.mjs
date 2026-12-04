@@ -69,13 +69,13 @@ async function ensureDir(path,recursive=false){
   const info=await lstat(path);
   if(!info.isDirectory()||info.isSymbolicLink())throw Error(`Unsafe Hub directory: ${path}`);
 }
-export async function openState(paths,port,{ now=Date.now, preparePrivate, factoryFresh=false, adoptionStamp }={}) {
+export async function openState(paths,port,{ now=Date.now, preparePrivate, factoryFresh=false, factoryEscapePort=3080, adoptionStamp }={}) {
   if(!isPort(port))throw Error('Invalid Hub port');
   await ensureDir(paths.home,true);
   await ensureDir(paths.root);
   await preparePrivate?.(paths.root);
   for(const dir of paths.directories.slice(1))await ensureDir(dir);
-  const initial=()=>factoryFresh?{schemaVersion:2,profile:PROFILE,revision:0,homeId:randomUUID(),hubPort:port,escapeProfile:PROFILE,defaultWorkProfile:null,topology:{phase:'fresh'},workspaceRules:[],profiles:{},instances:{[PROFILE]:newInstance({autoStart:true,publicPort:3080,now})}}:{schemaVersion:1,profile:paths.profile,revision:0,homeId:randomUUID(),hubPort:port,instances:{[paths.profile]:emptyInstance(now)}};
+  const initial=()=>factoryFresh?{schemaVersion:2,profile:PROFILE,revision:0,homeId:randomUUID(),hubPort:port,escapeProfile:PROFILE,...(factoryEscapePort===3080?{}:{escapePort:factoryEscapePort}),defaultWorkProfile:null,topology:{phase:'fresh'},workspaceRules:[],profiles:{},instances:{[PROFILE]:newInstance({autoStart:true,publicPort:factoryEscapePort,now})}}:{schemaVersion:1,profile:paths.profile,revision:0,homeId:randomUUID(),hubPort:port,instances:{[paths.profile]:emptyInstance(now)}};
   const read=async()=>{
     try{const info=await lstat(paths.state);if(!info.isFile()||info.isSymbolicLink())throw Error('Unsafe Hub state file');}
     catch(e){if(e.code==='ENOENT')return null;throw e;}
