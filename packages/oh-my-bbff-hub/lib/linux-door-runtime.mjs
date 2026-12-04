@@ -1,4 +1,5 @@
 import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 import {directLoopback,isPort} from './door-contract.mjs';
 import {BACKEND_RESERVED_PORTS} from './door-paths.js';
 import {openLinuxRoutes} from './linux-door-routes.mjs';
@@ -41,11 +42,32 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{}}){
       return slot.rec===record&&active(record)?checked:{state:'retry'};
     }catch{return {state:'retry'};}
   }
+  // Called by the gate only after device admission. Share one bounded wait
+  // per slot generation; no request starts a probe or bypasses attestation.
+  async function waitForTarget(slot){
+    const admitted=slot.route.target();if(admitted)return admitted;
+    if(closed||!active(slot.rec))return null;
+    const epoch=slot.epoch;
+    if(slot.wait?.epoch!==epoch){
+      const job={epoch};slot.wait=job;
+      job.promise=(async()=>{
+        const until=performance.now()+3000;
+        while(!closed&&slot.epoch===epoch&&performance.now()<until&&active(slot.rec)){
+          if(slot.route.target())return true;
+          const left=until-performance.now();if(left<=0)break;
+          await delay(Math.min(50,left),undefined,{ref:false});
+        }
+        return false;
+      })().finally(()=>{if(slot.wait===job)slot.wait=null;});
+    }
+    const verified=await slot.wait.promise;
+    return verified&&!closed&&slot.epoch===epoch&&active(slot.rec)?slot.route.target():null;
+  }
   async function add(record){
-    const slot={rec:record,token:null};
+    const slot={rec:record,token:null,epoch:0};
     const route=slot.route=nativeRoute({candidate:()=>slot.rec?.generation?{launch:{generation:slot.rec.generation},process:{pid:slot.rec.pid,creationKey:slot.rec.birth},backendPort:slot.rec.backendPort}:null,
       active:()=>active(slot.rec),handshake:()=>prove(slot,slot.rec),onRetire:()=>slot.gate.dropOld(null)});
-    slot.gate=createGate({devices,pairing:false,endpoint:req=>endpoint(slot,req),target:route.target,onConnectError:route.connectionError,onError,exchange:async(up,authority)=>{
+    slot.gate=createGate({devices,pairing:false,endpoint:req=>endpoint(slot,req),target:()=>waitForTarget(slot),onConnectError:route.connectionError,onError,exchange:async(up,authority)=>{
       const r=slot.rec;if(!route.current()||r.generation!==up.generation||authority!==`127.0.0.1:${r.publicBind}`&&!authorities(r).includes(authority))return null;
       const checked=await prove(slot,r,authority);
       return route.target()?.attestation===up.attestation&&checked.state==='verified'&&/;\s*Path=\/(?:;|$)/i.test(checked.setCookie)&&/;\s*HttpOnly(?:;|$)/i.test(checked.setCookie)&&!/;\s*Domain=/i.test(checked.setCookie)?checked.setCookie:null;
@@ -61,7 +83,7 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{}}){
       if(!next||changed){slots.delete(port);await drop(slot);continue;}
       for(const host of authorities(previous))if(!authorities(next).includes(host))slot.gate.dropAuthority(host);
       if(JSON.stringify(next)!==JSON.stringify(previous))slot.rec=next;
-      if(identity(previous)!==identity(next)){slot.token=null;slot.route.pulse();void slot.route.verify();}
+      if(identity(previous)!==identity(next)){slot.epoch++;slot.token=null;slot.route.pulse();void slot.route.verify();}
     }
     for(const r of value.routes)if(!closed&&!slots.has(r.publicBind))await add(r);
   }
