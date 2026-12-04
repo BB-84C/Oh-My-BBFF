@@ -1,10 +1,27 @@
 // A request consumes an admitted snapshot. Only background work attests it.
 export function nativeRoute({candidate,active,handshake,onRetire=()=>{},now=Date.now}){
   const key=r=>r?.launch&&r?.process?`${r.launch.generation}:${r.process.pid}:${r.process.creationKey}:${r.backendPort}`:null;
-  let proof,flight,epoch=0,closed=false,suspect=false,refused=0,lastProbe=0,knownKey;
+  let proof,flight,epoch=0,closed=false,suspect=false,refused=0,lastProbe=0,knownKey,waiting;
   function current(){const r=candidate();return !closed&&proof&&proof.key===key(r)?r:null;}
   function target(){const r=current();return r&&{generation:r.launch.generation,port:r.backendPort,attestation:proof};}
-  function revoke(retire){const old=proof;proof=null;epoch++;refused=0;suspect=false;if(old&&retire)onRetire(old.generation);}
+  function settle(value=null){
+    const w=waiting;if(!w)return;
+    waiting=null;clearTimeout(w.timer);w.resolve(performance.now()<w.deadline?value:null);
+  }
+  // Opt-in for the Windows Door. One timer per unverified route; requests
+  // cannot launch a probe, or migrate to a replacement generation.
+  async function waitTarget(){
+    const ready=target();if(ready)return ready;
+    if(closed||!knownKey||key(candidate())!==knownKey)return null;
+    if(!waiting){
+      const w={deadline:performance.now()+3000};waiting=w;
+      w.promise=new Promise(resolve=>{w.resolve=resolve;});
+      w.timer=setTimeout(()=>settle(),3000);w.timer.unref();
+    }
+    const observed=await waiting.promise;
+    return observed&&observed===proof?target():null;
+  }
+  function revoke(retire){const old=proof;proof=null;epoch++;refused=0;suspect=false;settle();if(old&&retire)onRetire(old.generation);}
   function liveness(){
     const r=candidate(), id=key(r);
     if(id!==knownKey){knownKey=id;revoke(true);lastProbe=0;}
@@ -24,7 +41,7 @@ export function nativeRoute({candidate,active,handshake,onRetire=()=>{},now=Date
       let result;try{result=await handshake(r);}catch{result={state:'retry'};}
       if(closed||before!==epoch||key(candidate())!==id)return;
       if(result.state==='verified'){
-        if(liveness())proof={key:id,generation:r.launch.generation};
+        if(liveness()){proof={key:id,generation:r.launch.generation};settle(proof);}
         suspect=false;refused=0;
       }else if(result.state==='contradiction')revoke(false);
       else if(suspect&&result.reason!=='freshness'&&++refused>=2)revoke(false);
@@ -36,5 +53,5 @@ export function nativeRoute({candidate,active,handshake,onRetire=()=>{},now=Date
     if(!suspect){suspect=true;refused=0;epoch++;}
   }
   function pulse(){liveness();if(suspect)void verify();}
-  return {current,target,verify,pulse,connectionError,close(){closed=true;epoch++;proof=null;return flight;}};
+  return {current,target,waitTarget,verify,pulse,connectionError,close(){closed=true;epoch++;proof=null;settle();return flight;}};
 }

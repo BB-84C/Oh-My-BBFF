@@ -90,7 +90,7 @@ export function makePairHandler(devices,{returnProfile}={}){
   }
   return pair;
 }
-export function createGate({endpoint,devices,target,exchange,pairing=true,onError=()=>{},onConnectError=()=>{}}){
+export function createGate({endpoint,devices,target,exchange,pairing=true,isCurrentTarget=()=>true,onError=()=>{},onConnectError=()=>{}}){
   const tickets=new Map(), exchanged=new Map(), sockets=new Set(), tracked=new Map(), revoked=new Set();
   const pair=pairing?makePairHandler(devices):null;
   const release=devices.onRevoke(id=>{revoked.add(id);for(const s of tracked.get(id)??[])s.destroy();tracked.delete(id);});
@@ -141,7 +141,7 @@ export function createGate({endpoint,devices,target,exchange,pairing=true,onErro
     if(keep)res.setHeader('Set-Cookie',keep);
     const up=await target();
     if(req.socket.destroyed||revoked.has(device.id))return;
-    if(!up)return send(res,503,'DSH is not ready. Return to Hub to start it.');
+    if(!up||!isCurrentTarget(up))return send(res,503,'DSH is not ready. Return to Hub to start it.');
     if(u.pathname.startsWith(launchPath)&&req.method==='GET'){
       const id=u.pathname.slice(launchPath.length), t=tickets.get(id);
       if(!t||t.expires<=Date.now()||t.device!==device.id||t.cookie!==cookieKey(devices.cookieValue(req.headers.cookie))||t.authority!==route.authority||t.generation!==up.generation)return send(res,401,'Launch expired. Open DSH again from the Hub.');
@@ -185,7 +185,7 @@ export function createGate({endpoint,devices,target,exchange,pairing=true,onErro
     const device=await authorized(req,route);if(!device)return reject(401,'Unauthorized');
     if(!track(req,device))return socket.destroy();
     socket.bbffAuthority=route.authority;
-    const up=await target();if(!up)return reject(503,'Unavailable');
+    const up=await target();if(!up||!isCurrentTarget(up))return reject(503,'Unavailable');
     if(!track(req,device,up.generation))return socket.destroy();
     const out=http.request({hostname:loopback,port:up.port,path:req.url,method:'GET',headers:headersOf(req.headers,{upgrade:true,request:true,cookieName:devices.cookieName})});
     out.on('upgrade',(incoming,peer,first)=>{

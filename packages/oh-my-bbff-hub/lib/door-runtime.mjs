@@ -38,7 +38,7 @@ export async function openInstanceDoor({paths,controlPort,handles=makeHandleAdap
     const slot={rec,token:null,handle:null};
     const route=slot.route=nativeRoute({candidate:()=>slot.rec?.generation?{launch:{generation:slot.rec.generation},process:{pid:slot.rec.pid,creationKey:slot.rec.filetime},backendPort:slot.rec.backendPort}:null,
       active:()=>slot.handle?.active(),handshake:()=>prove(slot,slot.rec),onRetire:()=>slot.gate.dropOld(null)});
-    slot.gate=createGate({devices,pairing:false,endpoint:req=>endpoint(slot,req),target:route.target,onConnectError:route.connectionError,onError:onFailure,exchange:async(up,authority)=>{
+    slot.gate=createGate({devices,pairing:false,endpoint:req=>endpoint(slot,req),target:route.waitTarget,isCurrentTarget:up=>route.target()?.attestation===up.attestation,onConnectError:route.connectionError,onError:onFailure,exchange:async(up,authority)=>{
       const r=slot.rec;
       if(!route.current()||r.generation!==up.generation||authority!==`127.0.0.1:${r.publicBind}`&&!r.authorities.includes(authority))return null;
       const result=await prove(slot,r,authority);
