@@ -123,7 +123,10 @@ export function darwinGenerations({paths,adapter,matches,graceful=requestDshShut
         const {file}=await verifiedPlist(spec,value), label=value.label;
         const live=await observe(await manager.info(label),spec,file,value);
         if(!live){if(await active())throw Error('The saved macOS process is outside its generation job');return {mode:'gone'};}
-        await manager.kill(label); // never use a numeric PID or process group
+        try{await manager.kill(label);}catch(error){ // never use a numeric PID or process group
+          if(!await active())return {mode:'gone'};
+          throw error;
+        }
         if(!await waitGone(identity,watched,5000))throw Error('The exact macOS generation did not exit');
         return {mode:'forced',warning:'Detached session children may remain running on macOS.'};
       }finally{watched?.close();}

@@ -21,7 +21,7 @@ test('LaunchAgents use literal XML tokens and non-restarting, one-shot generatio
   assert.notEqual(label,darwinLabel('dsh',home,'fe27809f-0524-447f-b65c-ad1dada1814b'));
   const service=renderLaunchAgent({...job,label:darwinLabel('hub',home),env:{PATH:job.env.PATH},generation:false});
   assert.match(service,/<key>SuccessfulExit<\/key><false\/>/);
-  assert.match(service,/<key>ThrottleInterval<\/key><integer>5<\/integer>/);
+  assert.match(service,/<key>ThrottleInterval<\/key><integer>30<\/integer>/);
   assert.doesNotMatch(service,/LaunchOnlyOnce/);
 });
 
@@ -42,13 +42,14 @@ test('launchd distinguishes verified absence, unavailable domain, and missing re
   let denied=false;const called=[];
   const execute=async(file,args)=>{
     called.push([file,args]);const [op,item]=args;
+    if(op==='print-disabled')return {stdout:`disabled services = {\n\t"${label}" => ${denied?'disabled':'enabled'}\n\t"com.apple.unrelated" => disabled\n}\n`};
     if(op==='getenv')return {stdout:item==='FIX_AVAILABLE'?'never expose fixture value\n':''};
     if(op==='print'&&item==='gui/502'&&!denied)return {stdout:'gui/502 = {\n}\n'};
     throw Object.assign(Error('private command details'),{code:113,stderr:`Could not find service "${label}" in domain for user gui: 502\n`});
   };
   const mgr=makeLaunchd({uid:502,userHome:'/Users/fixture',execute});
-  assert.equal(await mgr.info(label),null);
-  denied=true;await assert.rejects(mgr.info(label),{code:'LAUNCHD_GUI_REQUIRED'});
+  assert.equal(await mgr.info(label),null);assert.equal(await mgr.disabled(label),false);
+  denied=true;assert.equal(await mgr.disabled(label),true);await assert.rejects(mgr.info(label),{code:'LAUNCHD_GUI_REQUIRED'});
   const config='- id: model\n  config:\n    apiKey: "${env:FIX_REQUIRED}"\n    optional: !!js process.env.FIX_OPTIONAL ?? "fallback"\n    altKey: "${env:FIX_AVAILABLE}"\n    path: "${env:PATH}"\n';
   await assert.rejects(mgr.checkEnvironment(config,{PATH:'/bin'}),e=>e.code==='LAUNCHD_ENVIRONMENT_MISSING'&&e.message.includes('FIX_REQUIRED')&&!e.message.includes('fixture value'));
   assert.deepEqual(await mgr.checkEnvironment(config.replace('FIX_REQUIRED','FIX_AVAILABLE'),{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_UNVERIFIED',message:'macOS LaunchAgent environment could not verify: FIX_OPTIONAL'});

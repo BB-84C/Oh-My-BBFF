@@ -5,7 +5,7 @@ import {parseDoorRoutesV2} from './door-route-reader-v2.mjs';
 
 export const posixRoutesPath=(paths,platform)=>join(paths.run,`${platform}-routes.json`);
 export const linuxRoutesPath=paths=>posixRoutesPath(paths,'linux');
-const pattern={linux:/^linux:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:\d{1,20}$/,darwin:/^darwin:\d{1,20}:\d{1,20}$/};
+const pattern={linux:/^linux:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:\d{1,20}$/,darwin:/^darwin:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:[1-9]\d{0,19}$/};
 export function parsePosixRoutes(raw,paths,platform){
   const birth=pattern[platform];
   if(!birth||raw?.platform!==platform||!Array.isArray(raw.routes))throw invalidDoorRoutes();

@@ -6,7 +6,7 @@ import {linuxPath,verifyLinuxStorage} from './linux-platform.mjs';
 import {linuxEntryPath,npmEntryIndex} from './linux-process.mjs';
 import {commandInvocation,inertNodeFlags} from './native-inventory.mjs';
 import {darwinLabel,makeLaunchd,plistToken} from './darwin-launchd.mjs';
-import {darwinNative,sameDarwinIdentity} from './darwin-native.mjs';
+import {darwinNative,darwinNativeUnsupported,darwinParentMatches,sameDarwinIdentity} from './darwin-native.mjs';
 
 const fault=(code,msg)=>Object.assign(Error(msg),{code});
 export function darwinPathKey(path){
@@ -29,7 +29,7 @@ export function checkedDarwinRoot(path,{allowMissing=false}={}){
 }
 export async function assertDarwinFilesystem(path,{read=dir=>darwinNative().filesystem(dir)}={}){
   try{const fs=read(checkedDarwinRoot(path,{allowMissing:true}));if(fs?.local&&['apfs','hfs'].includes(fs.type))return fs.type;}
-  catch{/* unsupported and unreadable both fail closed */}
+  catch(error){if(darwinNativeUnsupported(error))throw error;/* unreadable storage fails closed */}
   throw fault('STORAGE_FILESYSTEM_UNSUPPORTED','Hub needs storage on a verified local macOS filesystem (APFS or HFS+).');
 }
 export function verifyDarwinStorage(composition,options){
@@ -74,17 +74,45 @@ function mayServe(row){
 }
 export function darwinInventory(native,self=process.pid,uid=process.getuid()){
   const own=native.inspect(self);if(!own)throw Error('Cannot verify the current macOS process');
-  const processes=[],parents=new Map(),uninspectablePids=[];
-  for(const pid of native.pids(uid)){
+  const processes=[],parents=new Map(),uninspectablePids=[],names=new Set();
+  const pids=native.pids(), census={listed:pids.length,shortRead:0,shortUnreadable:0,candidates:0,inspected:0,disappeared:0,uninspectable:0,sameUserDsh:0};
+  for(const pid of pids){
     if(pid===self)continue;
-    let info;try{info=native.brief(pid);}catch{uninspectablePids.push(pid);continue;}
-    if(!info||info.dead||info.uid!==uid&&info.ruid!==uid)continue;
-    parents.set(pid,{pid,parentPid:info.parentPid,creationKey:info.creationKey});
-    if(!/^(?:node(?:js)?|dsh|npm|npx)/.test(info.comm))continue;
-    let row;
-    try{row=native.inspect(pid);if(row&&mayServe(row))processes.push(row);}catch{uninspectablePids.push(pid);}
+    let info;try{info=native.short(pid);}catch(error){if(darwinNativeUnsupported(error))throw error;census.shortUnreadable++;uninspectablePids.push(pid);continue;}
+    if(!info){census.disappeared++;continue;}
+    census.shortRead++;
+    if(info.dead||!/^(?:node|dsh|npm|npx)[a-z0-9._-]*$/i.test(info.comm))continue;
+    census.candidates++;
+    try{
+      const row=native.inspect(pid);
+      if(!row){census.disappeared++;continue;}
+      census.inspected++;
+      if(!mayServe(row))continue;
+      processes.push(row);parents.set(pid,row);
+      if(row.uid===uid||row.ruid===uid)census.sameUserDsh++;
+    }catch(error){if(darwinNativeUnsupported(error))throw error;uninspectablePids.push(pid);names.add(info.comm);}
   }
-  return {platform:'darwin',ownerId:own.ownerId,sessionId:own.sessionId,processes,parents:[...parents.values()],uninspectablePids,self:own};
+  // Non-candidate ancestors need only short + unique records. An inaccessible
+  // or changed link is not evidence to exempt a writer.
+  const ancestor=pid=>{
+    if(parents.has(pid))return parents.get(pid);
+    if(pid===self)return own;
+    try{
+      const a=native.unique(pid), p=native.short(pid), b=native.unique(pid);
+      if(p&&!p.dead&&a&&b?.creationKey===a.creationKey&&b.parentCreationKey===a.parentCreationKey)return {...p,...b};
+    }catch(error){if(darwinNativeUnsupported(error))throw error;}
+    return null;
+  };
+  for(const row of processes){
+    const seen=new Set([row.pid]);let child=row;
+    while(child.parentCreationKey&&child.parentPid>0&&!seen.has(child.parentPid)){
+      seen.add(child.parentPid);const parent=ancestor(child.parentPid);
+      if(!darwinParentMatches(parent,child))break;
+      parents.set(parent.pid,parent);child=parent;
+    }
+  }
+  Object.assign(census,{uninspectable:uninspectablePids.length,uninspectableNames:[...names].sort()});
+  return {platform:'darwin',ownerId:own.ownerId,sessionId:own.sessionId,processes,parents:[...parents.values()],uninspectablePids,self:own,census};
 }
 export function darwinAdapter(){
   const manager=makeLaunchd();

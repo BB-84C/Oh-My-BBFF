@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {lstat,mkdir,readdir,realpath,unlink} from 'node:fs/promises';
+import {stat,lstat,mkdir,readdir,realpath,unlink} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
@@ -39,6 +39,15 @@ export async function stageDarwinRuntime(paths,role,sources,entry,extras=[]){
 }
 const agentFile=(mgr,label)=>join(mgr.userHome,'Library','LaunchAgents',`${label}.plist`);
 const proofFile=(paths,role)=>join(paths.run,`darwin-${role}-job.json`);
+const missingNode='The registered Node path no longer exists — rerun setup from the current Node installation.';
+const disabledLoginItem='The macOS Login Item is disabled — enable it in System Settings > General > Login Items (Allow in Background), then rerun setup.';
+async function startupError({manager,label,paths,role,exe,info,checkDisabled=true}){
+  if(exe&&!await stat(exe).then(()=>true,e=>{if(['ENOENT','ENOTDIR'].includes(e.code))return false;throw e;}))return missingNode;
+  if(checkDisabled&&await manager.disabled?.(label))return disabledLoginItem;
+  if(info?.exitCode===77)return serviceRefusalMessage;
+  if(info?.exitCode===0)return darwinRefusalRecorded(paths,role,label);
+  return null;
+}
 async function checkAgents(dir,uid,{create=false}={}){
   if(create){
     // Check the existing prefix before mkdir so a link cannot redirect writes.
@@ -53,7 +62,7 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
   const file=agentFile(manager,label), proofPath=proofFile(paths,role);
   const empty={installed:false,enabled:false,runtime:{running:false,port}};
   let plan;
-  async function observe({diagnostic=false,verifyOnly=false}={}){
+  async function observe({diagnostic=false,verifyOnly=false,checkDisabled=true}={}){
     const [info,text,approval]=await Promise.all([manager.info(label),privateDarwinFile(file),privateDarwinFile(proofPath)]);
     if(!info&&text===null&&approval===null)return empty;
     if(!approval||!text)throw macRefusal();
@@ -65,7 +74,8 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
     if(identity){
       Object.assign(runtime,{pid:identity.pid,creationKey:identity.creationKey,listenerMissing:true});
       if(!verifyOnly){const witness=await ready({identity,id});if(witness)Object.assign(runtime,witness,{running:true,listenerMissing:false});}
-    }else if(diagnostic&&(info?.exitCode===77||info?.exitCode===0&&await darwinRefusalRecorded(paths,role,label)))runtime.lastStartupError=serviceRefusalMessage;
+    }
+    if(diagnostic){const error=await startupError({manager,label,paths,role,exe,info,checkDisabled});if(error)runtime.lastStartupError=error;}
     return {installed:true,enabled:!!info,serviceId:id,runtime,identity,proof,info};
   }
   async function install(next){
@@ -90,12 +100,13 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
         if(state.enabled||!await portIsFree(port))throw Error('Stop the old macOS LaunchAgent before replacing it');
         await install(next);
       }
+      if(await manager.disabled?.(label))throw Error(disabledLoginItem);
       if(!state.enabled)await manager.bootstrap(file);
       else if(state.info?.exitCode===0&&await darwinRefusalRecorded(paths,role,label))await manager.kickstart(label);
       const end=performance.now()+60000;
       while(performance.now()<end){
-        const here=await observe({diagnostic:true});
-        if(here.runtime.lastStartupError)throw macRefusal();
+        const here=await observe({diagnostic:true,checkDisabled:false});
+        if(here.runtime.lastStartupError)throw Error(here.runtime.lastStartupError);
         if(here.runtime.running)return here.runtime;
         await delay(250);
       }
@@ -137,8 +148,9 @@ export async function verifyDarwinHubInstance(reg,adapter,{port,serviceId,pid=pr
   return job.identity;
 }
 export async function darwinStartupError(home,role,adapter){
-  const label=darwinLabel(role,home), info=await adapter.manager.info(label);
-  if(!info||info.pid||info.path!==agentFile(adapter.manager,label))return null;
-  if(info.exitCode===77||info.exitCode===0&&await darwinRefusalRecorded(hubPaths(home),role,label))return serviceRefusalMessage;
-  return null;
+  const {manager}=adapter, label=darwinLabel(role,home), paths=hubPaths(home);
+  const [info,raw]=await Promise.all([manager.info(label),privateDarwinFile(proofFile(paths,role))]);
+  const proof=JSON.parse(raw);
+  if(proof?.label!==label||proof.home!==home||proof.role!==role||typeof proof.exe!=='string'||info&&(info.path!==agentFile(manager,label)||info.program!==proof.exe))return null;
+  return startupError({manager,label,paths,role,exe:proof.exe,info});
 }

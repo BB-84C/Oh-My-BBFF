@@ -22,7 +22,7 @@ export function renderLaunchAgent({label,exe,args,home,cwd,log,env={},generation
   return ['<?xml version="1.0" encoding="UTF-8"?>','<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">','<plist version="1.0"><dict>',
     field('Label',str(label)),field('Program',str(exe)),field('ProgramArguments',`<array>\n${[exe,...args].map(str).join('\n')}\n</array>`),
     field('RunAtLoad','<true/>'),field('KeepAlive',generation?'<false/>':'<dict><key>SuccessfulExit</key><false/></dict>'),
-    ...(generation?[field('LaunchOnlyOnce','<true/>')]:[field('ThrottleInterval','<integer>5</integer>')]),
+    ...(generation?[field('LaunchOnlyOnce','<true/>')]:[field('ThrottleInterval','<integer>30</integer>')]),
     field('AbandonProcessGroup','<true/>'),field('Umask','<integer>63</integer>'),field('ExitTimeOut',`<integer>${generation?5:15}</integer>`),
     field('WorkingDirectory',str(cwd)),field('StandardOutPath',str(log)),field('StandardErrorPath',str(log)),
     field('EnvironmentVariables',`<dict>\n${Object.entries(variables).map(([key,value])=>field(key,str(value))).join('\n')}\n</dict>`),'</dict></plist>',''].join('\n');
@@ -68,6 +68,16 @@ export function makeLaunchd({uid=process.getuid?.(),userHome=homedir(),execute=p
     }
     return parseLaunchctlJob(output,scope);
   }
+  async function disabled(label){
+    target(label);
+    let stdout;
+    try{({stdout}=await call(['print-disabled',domain]));}
+    catch{throw err('LAUNCHD_CONTROL_FAILED','The macOS disabled LaunchAgents could not be inspected.');}
+    if(!/^disabled services = \{\r?\n/.test(stdout)||!stdout.trimEnd().endsWith('}'))throw err('LAUNCHD_JOB_UNVERIFIED','The macOS disabled LaunchAgents description is unverified.');
+    const values=[...stdout.matchAll(new RegExp(`^\\s*"${label.replaceAll('.','\\.')}"\\s*=>\\s*(disabled|enabled|true|false)\\s*$`,'gm'))];
+    if(values.length>1)throw err('LAUNCHD_JOB_UNVERIFIED','Ambiguous disabled state for the macOS LaunchAgent.');
+    return ['disabled','true'].includes(values[0]?.[1]);
+  }
   async function control(args,timeout){
     try{await call(args,timeout);}catch{throw err('LAUNCHD_CONTROL_FAILED',`The macOS user manager could not complete ${args[0]}.`);}
   }
@@ -84,11 +94,11 @@ export function makeLaunchd({uid=process.getuid?.(),userHome=homedir(),execute=p
       if(!stdout||stdout==='\n')absent.add(name);
     }
     const missing=required.filter(x=>absent.has(x));
-    if(missing.length)throw err('LAUNCHD_ENVIRONMENT_MISSING',`The macOS LaunchAgent is missing ${missing.join(', ')}. Set these in DSH credentials or the current GUI user's launchd environment.`);
+    if(missing.length)throw err('LAUNCHD_ENVIRONMENT_MISSING',`The macOS LaunchAgent is missing ${missing.join(', ')}. Use DSH credentials for secrets instead of shell environment variables.`);
     const unknown=advisory.filter(x=>absent.has(x));
     if(unknown.length)return {code:'LAUNCHD_ENVIRONMENT_UNVERIFIED',message:`macOS LaunchAgent environment could not verify: ${unknown.join(', ')}`};
   }
-  return {uid,userHome,domain,info,preflight,checkEnvironment,
+  return {uid,userHome,domain,info,disabled,preflight,checkEnvironment,
     async lint(file){try{await execute('/usr/bin/plutil',['-lint',file],opts(8000));}catch{throw err('LAUNCHD_PLIST_INVALID','The macOS LaunchAgent plist could not be verified.');}},
     bootstrap:file=>control(['bootstrap',domain,file],12000), bootout:label=>control(['bootout',target(label)],20000),
     kickstart:label=>control(['kickstart',target(label)],8000), kill:label=>control(['kill','SIGKILL',target(label)],8000)};

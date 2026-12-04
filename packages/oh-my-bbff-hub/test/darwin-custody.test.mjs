@@ -4,8 +4,10 @@ import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,realpath,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
-import {decodeBSDInfo,decodeProcargs2,darwinBirthOrder} from '../lib/darwin-native.mjs';
-import {assertDarwinFilesystem,darwinPathKey} from '../lib/darwin-platform.mjs';
+import {decodeBSDInfo,decodeProcargs2,decodeShortBSDInfo,decodeUniqueInfo,darwinBirthPattern} from '../lib/darwin-native.mjs';
+import {darwinInvalidRegistration,darwinRefusalExit} from '../lib/darwin-service-exit.mjs';
+import {assertDarwinFilesystem,darwinPathKey,darwinInventory} from '../lib/darwin-platform.mjs';
+import {ownedDescendants} from '../lib/cutover.mjs';
 import {darwinGenerations} from '../lib/darwin-generation.mjs';
 import {darwinLabel} from '../lib/darwin-binding.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
@@ -18,10 +20,40 @@ test('Darwin process evidence decodes counted argv only, including literal dolla
   assert.deepEqual(decodeProcargs2(raw),{exe:'/usr/local/bin/node',argv:['node','hex % $ & 中文','','--arg']});
   assert.throws(()=>decodeProcargs2(raw.subarray(0,-4)),/process string/);
   const info=Buffer.alloc(136);info.writeUInt32LE(908,12);info.writeUInt32LE(1,16);info.writeUInt32LE(502,20);info.writeUInt32LE(502,28);info.write('node',48);info.writeBigUInt64LE(128n,120);info.writeBigUInt64LE(913n,128);
-  const row=decodeBSDInfo(info,908,'120000000');assert.equal(row.creationKey,'darwin:120000000:128000913');assert.equal(row.uid,502);assert.equal(row.comm,'node');
-  assert.throws(()=>decodeBSDInfo(info,907,'120000000'),/process record/);
-  assert.equal(darwinBirthOrder(row.creationKey,'darwin:120000000:128000914'),true);
-  assert.equal(darwinBirthOrder(row.creationKey,'darwin:120000001:128000914'),false);
+  const row=decodeBSDInfo(info,908);assert.equal(row.uid,502);assert.equal(row.comm,'node');assert.equal(row.creationKey,undefined);
+  assert.throws(()=>decodeBSDInfo(info,907),/process record/);
+  const short=Buffer.alloc(64);short.writeUInt32LE(908,0);short.writeUInt32LE(1,4);short.write('node',16);short.writeUInt32LE(502,44);
+  assert.deepEqual(decodeShortBSDInfo(short,908),{pid:908,parentPid:1,uid:0,ruid:502,comm:'node',dead:false});
+  const uniq=Buffer.alloc(56), boot='94cb6083-1c14-45d3-9f26-70013952dcea';uniq.writeBigUInt64LE(123n,16);uniq.writeBigUInt64LE(2n,24);
+  assert.deepEqual(decodeUniqueInfo(uniq,boot),{creationKey:`darwin:${boot}:123`,parentCreationKey:`darwin:${boot}:2`});
+  assert.throws(()=>decodeUniqueInfo(uniq.subarray(0,24),boot),/unique process record/);
+  assert.equal(darwinBirthPattern.test('darwin:120000000:128000000'),false);
+});
+
+test('Darwin census reads short records before privileged details, preserving inaccessible candidates',()=>{
+  const inspected=[];
+  const result=darwinInventory({inspect(pid){inspected.push(pid);if(pid===3)throw Error('EPERM');return {ownerId:'uid:502',sessionId:4};},pids:()=>[1,2,3],short:pid=>({pid,uid:pid===1?502:0,ruid:pid===1?502:0,comm:pid===2?'launchd':'node'})},1,502);
+  assert.deepEqual(inspected,[1,3]);assert.deepEqual(result.uninspectablePids,[3]);assert.deepEqual(result.census.uninspectableNames,['node']);assert.equal(result.census.candidates,1);
+});
+
+test('Darwin ancestry uses the exact parent unique id, not PID or order',()=>{
+  const root={pid:9,creationKey:'darwin:94cb6083-1c14-45d3-9f26-70013952dcea:99'};
+  const child={pid:17,parentPid:9,creationKey:'darwin:94cb6083-1c14-45d3-9f26-70013952dcea:101',ownerId:'uid:502',sessionId:7};
+  const parents=[root,{...child,parentCreationKey:root.creationKey}], owned=new Map([[9,root]]);
+  const sample={parents,ownerId:child.ownerId,sessionId:8,platform:'darwin'};
+  assert.equal(ownedDescendants(sample,owned)(child),true);
+  parents[1].parentCreationKey=root.creationKey.replace(/99$/,'98');
+  assert.equal(ownedDescendants(sample,owned)(child),false);
+});
+
+test('Darwin ABI refusal stays distinct from retryable registration I/O',async()=>{
+  for(const code of ['EIO','EACCES']){
+    assert.equal(darwinInvalidRegistration({code}),false);
+    assert.equal(await darwinRefusalExit(null,'door','fixture-no-managed-label',{code}),1);
+  }
+  assert.equal(darwinInvalidRegistration(new SyntaxError()),true);
+  assert.equal(darwinInvalidRegistration({code:'ENOENT'}),true);
+  assert.equal(await darwinRefusalExit(null,'door','fixture-no-managed-label',{nativeUnsupported:true}),77);
 });
 
 test('Darwin storage classifies the verified parent using a local APFS/HFS name',async()=>{
@@ -38,19 +70,19 @@ test('Darwin storage classifies the verified parent using a local APFS/HFS name'
 test('Darwin stop will signal only the exact verified generation label, never a reused PID',async()=>{
   const home='/Users/fixture/sandbox', paths={...hubPaths(home),home}, gen='956f7f85-d71e-4489-90ba-22d85311dd2d', exe='/usr/local/bin/node';
   const spec={generation:gen,exe,args:['/fixture/bin.js'],digest:'f'.repeat(64)};
-  const identity={pid:17,platform:'darwin',creationKey:'darwin:120000000:128000000',ownerId:'uid:502',sessionId:19,executable:exe,argv:[exe,...spec.args],commandLine:JSON.stringify([exe,...spec.args])};
+  const identity={pid:17,platform:'darwin',creationKey:'darwin:94cb6083-1c14-45d3-9f26-70013952dcea:128000000',ownerId:'uid:502',sessionId:19,executable:exe,argv:[exe,...spec.args],commandLine:JSON.stringify([exe,...spec.args])};
   const row={launch:{generation:gen,specDigest:spec.digest},process:identity};
   const label=darwinLabel('dsh',paths.home,gen), file=paths.generation(gen).receipt.replace(/\.json$/,'.launchd.plist'), bytes='same private plist';
   const actor={label,identity,plistSha:createHash('sha256').update(bytes).digest('hex')};
-  for(const mode of ['owned','reused','missing-custody','changed-label','gone']){
-    const stops=[];let live=mode==='reused'?{...identity,creationKey:'darwin:120000000:129000000'}:mode==='gone'?null:identity;
+  for(const mode of ['owned','reused','missing-custody','changed-label','gone','kill-race','kill-failed']){
+    const stops=[];let live=mode==='reused'?{...identity,creationKey:identity.creationKey.replace(/128000000$/,'129000000')}:mode==='gone'?null:identity;
     const adapter={active:(pid,key)=>live?.pid===pid&&live.creationKey===key,watch:()=>({active:()=>live?.creationKey===identity.creationKey,close(){}}),inspect:()=>live,
-      manager:{uid:502,info:async()=>mode==='gone'?null:{pid:17,runs:mode==='changed-label'?2:1,path:file,program:exe,state:'running'},kill:async label=>{stops.push(label);live=null;}}};
+      manager:{uid:502,info:async()=>mode==='gone'?null:{pid:17,runs:mode==='changed-label'?2:1,path:file,program:exe,state:'running'},kill:async label=>{stops.push(label);if(mode!=='kill-failed')live=null;if(mode.startsWith('kill-'))throw Error('macOS launchctl kill rejected');}}};
     const impl=darwinGenerations({paths,adapter,graceful:async()=>({ack:false}),matches:r=>r?.executable===exe,readActor:async()=>mode==='missing-custody'?null:actor,readBytes:async()=>bytes});
     const stop=()=>impl.stop(row,spec);
     if(mode==='owned')assert.equal((await stop()).mode,'forced');
-    else if(mode==='gone')assert.equal((await stop()).mode,'gone');
+    else if(['gone','kill-race'].includes(mode))assert.equal((await stop()).mode,'gone');
     else await assert.rejects(stop(),/macOS/);
-    assert.deepEqual(stops,mode==='owned'?[label]:[]);
+    assert.deepEqual(stops,mode==='owned'||mode.startsWith('kill-')?[label]:[]);
   }
 });

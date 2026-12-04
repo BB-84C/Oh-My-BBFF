@@ -66,8 +66,8 @@ export function validateHubConfig(raw={},home,override){
   if(legacy!==undefined)config.legacyExposure=readLegacyExposure(legacy);
   return config;
 }
-async function json(path){
-  try{const t=await lstat(path);if(!t.isFile()||t.isSymbolicLink()||t.size>65536)throw Error('Invalid Hub settings file');return JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''));}
+async function json(path,{registration=false}={}){
+  try{const t=await lstat(path);if(!t.isFile()||t.isSymbolicLink()||t.size>65536){const error=Error('Invalid Hub settings file');if(registration)error.code='DARWIN_REGISTRATION_INVALID';throw error;}return JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''));}
   catch(e){if(e.code==='ENOENT')return null;throw e;}
 }
 /** Resolve the current native DSH carrier using the owning package's public bin field. */
@@ -82,9 +82,11 @@ export async function dshInvocation(scriptPath=process.argv[1],exe=process.execP
 }
 export const isSetupCarrier=(identity,native)=>identity?.platform==='linux'?isLinuxSetupCarrier(identity,native):identity?.platform==='darwin'?isDarwinSetupCarrier(identity,native):hubCommand(identity,native)==='setup';
 export async function readManagement(home,path=managementPath(home)){
-  const s=await json(path);if(!s)return null;
-  if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s)||s.factoryFresh!==undefined&&typeof s.factoryFresh!=='boolean')throw Error('Invalid Hub registration receipt');
-  return {...s,config:validateHubConfig(s.config,home)};
+  const mac=process.platform==='darwin', s=await json(path,{registration:mac});if(!s)return null;
+  try{
+    if(s.home!==home||s.taskName!==namedTask(home)||!isAbsolute(s.entry??'')||!isAbsolute(s.exe??'')||!s.carrier?.creationKey||!Number.isInteger(s.carrier?.pid)||!isSetupCarrier(s.carrier,s)||s.factoryFresh!==undefined&&typeof s.factoryFresh!=='boolean')throw Error('Invalid Hub registration receipt');
+    return {...s,config:validateHubConfig(s.config,home)};
+  }catch(error){if(mac)error.code='DARWIN_REGISTRATION_INVALID';throw error;}
 }
 export function nativeService(s){
   const adapter=platformAdapter();

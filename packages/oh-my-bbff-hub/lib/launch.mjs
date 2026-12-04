@@ -15,7 +15,7 @@ import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
 import { platformAdapter, sameIdentity } from './platform.mjs';
 import {linuxGenerations} from './linux-generation.mjs';
 import {darwinGenerations} from './darwin-generation.mjs';
-import {darwinBirthOrder} from './darwin-native.mjs';
+import {darwinParentMatches} from './darwin-native.mjs';
 import {verifyDarwinStorage} from './darwin-platform.mjs';
 import {samePath} from './path-identity.mjs';
 import {linuxBirthOrder} from './linux-process.mjs';
@@ -104,7 +104,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   }
   async function unverified(list,owned){
     const parents=new Map((list.parents??[]).map(x=>[x.pid,x]));
-    const precedes=linux?linuxBirthOrder:mac?darwinBirthOrder:(a,b)=>a<=b;
+    const precedes=(parent,child)=>mac?darwinParentMatches(parent,child):linux?linuxBirthOrder(parent.creationKey,child.creationKey):parent.creationKey<=child.creationKey;
     function descendant(candidate){
       if(!owned||!candidate.creationKey)return false;
       let id=candidate.pid,born=candidate.creationKey;
@@ -112,9 +112,9 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       while(!visited.has(id)){
         visited.add(id);const p=parents.get(id);
         if(!p?.creationKey||p.creationKey!==born)return false;
-        if(p.parentPid===owned.pid)return precedes(owned.creationKey,born);
+        if(p.parentPid===owned.pid)return precedes(owned,p);
         id=p.parentPid;const parent=parents.get(id);
-        if(!parent?.creationKey||!precedes(parent.creationKey,born))return false;
+        if(!parent?.creationKey||!precedes(parent,p))return false;
         born=parent.creationKey;
       }
       return false;

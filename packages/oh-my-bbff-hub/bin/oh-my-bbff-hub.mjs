@@ -14,7 +14,7 @@ import {realpath} from 'node:fs/promises';
 import {platformAdapter,sameIdentity} from '../lib/platform.mjs';
 import {linuxManagedRefusal,linuxManagedRefusalExit} from '../lib/linux-platform.mjs';
 import {darwinLabel} from '../lib/darwin-binding.mjs';
-import {darwinRefusalExit,macRefusal,resetDarwinRefusal} from '../lib/darwin-service-exit.mjs';
+import {darwinInvalidRegistration,darwinRefusalExit,darwinRefusalText,darwinRefused,macRefusal,resetDarwinRefusal} from '../lib/darwin-service-exit.mjs';
 const commands=['setup','uninstall','status','pair'];
 const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
@@ -48,10 +48,10 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   if(mac&&process.env.BBFF_LAUNCHD_LABEL===darwinLabel('hub',home))await resetDarwinRefusal(hubPaths(home),'hub');
   let registration;
   if(values['managed-config'])try{
-    if(await realpath(values['managed-config'])!==await realpath(managementPath(home)))throw Error('Unexpected Hub registration path');
+    if(await realpath(values['managed-config'])!==await realpath(managementPath(home)))throw mac?macRefusal():Error('Unexpected Hub registration path');
     registration=await readManagement(home);
-    if(!registration||registration.config.hubPort!==opt('port')||registration.entry!==values['dsh-entry']||!values['service-id'])throw Error('Hub task configuration changed');
-  }catch(error){if(process.platform==='linux')throw linuxManagedRefusal();if(mac)throw macRefusal();throw error;}
+    if(!registration||registration.config.hubPort!==opt('port')||registration.entry!==values['dsh-entry']||!values['service-id'])throw mac?macRefusal():Error('Hub task configuration changed');
+  }catch(error){if(process.platform==='linux')throw linuxManagedRefusal();if(mac&&darwinInvalidRegistration(error))throw macRefusal();throw error;}
   if(values['service-id']&&!registration){if(process.platform==='linux')throw linuxManagedRefusal();if(mac)throw macRefusal();}
   const cfg=registration?.config, serviceId=values['service-id'];
   const managedIdentity=registration&&adapter.platform==='linux'?await (await import('../lib/linux-service.mjs')).verifyLinuxHubInstance(registration,adapter,{port:cfg.hubPort,serviceId}):registration&&mac?await (await import('../lib/darwin-service.mjs')).verifyDarwinHubInstance(registration,adapter,{port:cfg.hubPort,serviceId}):null;
@@ -81,10 +81,10 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main().catch(async e=>{
   const managedRefusal=e.code==='LINUX_MANAGED_INSTANCE_UNVERIFIED';
-  if(e.code==='LAUNCHD_MANAGED_INSTANCE_UNVERIFIED'&&process.platform==='darwin'){
+  if(darwinRefused(e)&&process.platform==='darwin'){
     const home=await realpath(resolveDshHome()).catch(()=>null);
     process.exitCode=home?await darwinRefusalExit(hubPaths(home),'hub',darwinLabel('hub',home),e):77;
-    console.error(e.message);return;
+    console.error(darwinRefusalText(e));return;
   }
   if(!managedRefusal&&process.argv[2]==='serve'&&process.argv.includes('--service-id')){
     try{await recordServiceError(resolveDshHome(),e);}catch{}
