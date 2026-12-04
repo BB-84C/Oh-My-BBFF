@@ -66,7 +66,7 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 | `oh-my-bbff-memory` | 记忆路由与 Dreaming Resident。 |
 | `oh-my-bbff-superpowers` | 面向团队的八项方法论技能。 |
 | `oh-my-bbff-sdk` | 供第三方扩展接入家族的公开契约库。 |
-| `oh-my-bbff-hub` | 可选的 Windows 多实例托管服务，负责多 profile 进程管理、工作区归属与设备配对。 |
+| `oh-my-bbff-hub` | 可选的 Windows 与 Linux 多实例托管服务，负责多 profile 进程管理、工作区归属与设备配对。 |
 | `oh-my-bbff-hub-admin` | 可选且可移除的本地管理 MCP 插件，仅用于 Hub 的纯净逃生舱 profile。 |
 
 `oh-my-bbff`（`1.1.0`）是整套插件的总包，安装它会一次装好 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory` 和 `oh-my-bbff-superpowers`。`oh-my-bbff-sdk` 仅供第三方插件开发者使用，普通用户无需安装。`oh-my-bbff-hub` 与 `oh-my-bbff-hub-admin` 是总包之外的独立可选包。`oh-my-bbff-scope` 已在 `1.1.0` 退役，从 `1.0.4` 升级 `oh-my-bbff` 时会自动从当前 profile 移除。
@@ -76,7 +76,7 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 ## Oh-My-BBFF Hub
 
 DeepSeek Harness 按 **profile**（而非按工作区）加载插件、工具与 MCP 服务。
-**Oh-My-BBFF Hub**（`oh-my-bbff-hub`，可选，仅支持 Windows）在同一个 DSH 主目录下把多个 profile 作为独立进程并行托管，并将每个工作区分配给指定的 profile，让每个工作区只加载它需要的工具。
+**Oh-My-BBFF Hub**（`oh-my-bbff-hub`，可选，支持 Windows 与 Linux）在同一个 DSH 主目录下把多个 profile 作为独立进程并行托管，并将每个工作区分配给指定的 profile，让每个工作区只加载它需要的工具。
 其余所有 Oh-My-BBFF 插件都可以**不装 Hub**，直接在单个 profile 里运行，给不想折腾多实例的用户保留省心路线。
 
 ### 一张图看懂 Hub
@@ -101,7 +101,7 @@ Hub 控制台 (默认 http://127.0.0.1:3079)
 | | 不用 Hub（省心路线） | 使用 Hub（`oh-my-bbff-hub`） |
 |---|---|---|
 | **你能获得什么** | Widgets、Team、Memory、Dreaming 和 Superpowers 全部功能，在单个 DSH profile 与单个进程内开箱即用。 | `oh-my-bbff` 全部功能，外加 `profiles × workspaces` 按工作区隔离工具与 MCP、插件变更影响预览与热生效、在 Hub 页面查看并管理只在唯一一个 profile 中运行的 Dreaming、纯净逃生舱，以及手机与多设备配对。 |
-| **代价** | 没有按工作区隔离作用域。所有工作区的所有会话都会加载该 profile 里安装的每一个插件、工具和 MCP 服务，部分工作区的上下文会被毫不相干的工具与 MCP 占用。 | 每个运行中的 profile 都是独立 DSH 进程（同时跑多个 profile 时占用更多内存），且**仅支持 Windows**（`win32`，需 Node.js 22+）。 |
+| **代价** | 没有按工作区隔离作用域。所有工作区的所有会话都会加载该 profile 里安装的每一个插件、工具和 MCP 服务，部分工作区的上下文会被毫不相干的工具与 MCP 占用。 | 每个运行中的 profile 都是独立 DSH 进程（同时跑多个 profile 时占用更多内存），且**仅支持 Windows 与 Linux**（`win32` 与 `linux`，需 Node.js 22+，Linux 需 systemd 254+）。 |
 | **折腾程度** | 直接把 `oh-my-bbff` 装进现有 profile 即可，无需重启 DSH，无需额外后台服务，支持 DSH 运行的所有操作系统。 | 初次接入需先停一次 DSH，运行 `dsh bbff-hub setup`，在 Hub 页面完成 profile 初始化与工作区分配。 |
 
 ## 安装
@@ -144,9 +144,11 @@ dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
 2. 在对话中开启 **Agent Teams**，然后再招募核心岗位成员。
 3. 从对话标签栏的 **BBFF** 标签页（窄窗口下位于 **···** 更多视图菜单）或右侧边栏 **+** 起始页中的 **BBFF** 卡片打开 BBFF 面板，并在左侧边栏打开 **BBFF 设置**。
 
-### 快速上手：使用 Hub（仅限 Windows）
+### 快速上手：使用 Hub（Windows 与 Linux）
 
-需要 **Windows** 和 DeepSeek Harness `0.2.2-rc.2` 或更新版本。请按所用 DSH 版本的要求安装 Node.js。Hub 已在 `0.2.2-rc.2` 和 `0.2.2-rc.5` 上测试。
+需要 **Windows** 或 **Linux**，以及 DeepSeek Harness `0.2.2-rc.2` 或更新版本。请按所用 DSH 版本的要求安装 Node.js（`oh-my-bbff-hub` 自身需要 Node.js 22+）。Hub 已搭配 DeepSeek Harness `0.2.2-rc.2` 和 `0.2.2-rc.5` 测试，包含 Ubuntu 24.04（systemd 255）环境。
+
+在 **Linux** 上，需要通过 npm 安装的 DSH、已启用 lingering（`loginctl enable-linger $USER`）的 **systemd 254 或更新版本**用户级管理器，且 `DSH_HOME` 位于本地 ext4、XFS、Btrfs、ZFS 或 F2FS 文件系统上。`setup` 会在安装任何内容前先检查这些条件。对于旧版 systemd（例如 Ubuntu 22.04 或 Debian 12 的默认版本），请改用上方的不用 Hub 省心路线。在 Linux 上停止某个 profile 时，从该 profile 的 DSH 会话中启动的进程会一并停止。
 
 Hub 0.8.13 在启动或重启 profile 前会检查合并后的模型配置，拒绝会让默认模型或 Dreaming 模型缺少提供方的变更。
 
@@ -164,7 +166,7 @@ https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
    ```bash
    dsh bbff-hub setup
    ```
-   `setup` 会注册当前 Windows 用户的计划任务。如果检测到仍有其他 DSH 进程存活或目标端口被占用，它会拒绝启动。
+   `setup` 会注册当前 Windows 用户的计划任务。在 Linux 上，`setup` 会改为安装 systemd 用户服务。如果检测到仍有其他 DSH 进程存活或目标端口被占用，它会拒绝启动。
 3. 在 **60 秒内**打开终端打印出的一次性完整登录链接（默认本机地址为 `http://127.0.0.1:3079`）。后续在本机访问时，直接打开 `http://127.0.0.1:3079` 点击 **Continue** 即可。切勿把登录链接或配对码粘贴到日志或聊天记录中。
 4. 在 Hub 页面的首次引导中选择三种初始化方案之一：
    - **Keep my current Web**（默认）：原封不动保留现有 `web` profile 并将其设为模板，同时新增一个独立的纯净逃生舱。
@@ -178,7 +180,7 @@ https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
    dsh bbff-hub pair "My phone"
    dsh bbff-hub uninstall
    ```
-   `uninstall` 会停止受管进程并移除 Windows 计划任务，同时完整保留所有 DSH 会话、工作区与配置数据。`$DSH_HOME/hub.config.json` 可选配置、平滑升级与故障恢复说明详见 [Hub 文档](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) 与 [Hub 恢复指南](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md)。
+   `uninstall` 会停止受管进程并移除 Windows 计划任务或 Linux 的 systemd 用户服务，同时完整保留所有 DSH 会话、工作区与配置数据。`$DSH_HOME/hub.config.json` 可选配置、平滑升级与故障恢复说明详见 [Hub 文档](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) 与 [Hub 恢复指南](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md)。
 
 ## 兼容性与已知限制
 最低支持 DSH `0.2.2-rc.2`。已在 `0.2.2-rc.2` 和 `0.2.2-rc.5` 上测试。详见 [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md)。

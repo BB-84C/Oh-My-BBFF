@@ -105,8 +105,14 @@ future release.
 
 ## Oh-My-BBFF Hub
 
-1. **Lifecycle installation is supported on Windows only (`win32`) and requires Node.js 22+.**
-   Other platforms can run `oh-my-bbff` in single-profile mode without the Hub.
+1. **Lifecycle installation is supported on Windows (`win32`) and Linux (`linux`) and requires
+   Node.js 22+.** On Windows, `setup` registers a per-user scheduled task. On Linux, `setup`
+   installs systemd user services and requires an npm-installed DSH, a systemd 254 or newer user
+   manager with lingering enabled (`loginctl enable-linger $USER`), and `DSH_HOME` on a local ext4,
+   XFS, Btrfs, ZFS, or F2FS filesystem (`setup` checks these before installing anything). When a
+   profile stops on Linux, processes started from its DSH sessions stop with it. Other platforms
+   and Linux systems with older systemd (for example the default on Ubuntu 22.04 or Debian 12) can
+   run `oh-my-bbff` in single-profile mode without the Hub.
 2. **The Hub web UI is English-only.** Unlike the BBFF panel inside DSH, the Hub page at
    `http://127.0.0.1:3079` does not switch to Chinese when DSH's language is set to Chinese.
 3. **Initial `dsh bbff-hub setup` requires no other DSH process to be running.** Stop your existing
@@ -125,6 +131,8 @@ future release.
    the **Connections** card and configure forwarding and HTTPS on your own network or proxy. See
    the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md)
    and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md).
+7. **On Linux, the Apply or Undo hand-off can take around 30 seconds** after several automatic
+   service restarts.
 
 ## From DeepSeek Harness itself
 
