@@ -17,6 +17,7 @@ import {isLinuxSetupCarrier} from './linux-process.mjs';
 import {linuxPath,systemdWord,verifyLinuxStorage} from './linux-platform.mjs';
 import {assertDarwinFilesystem,darwinPath,isDarwinSetupCarrier,verifyDarwinStorage} from './darwin-platform.mjs';
 import {plistToken} from './darwin-launchd.mjs';
+import {darwinInvalidRegistration,serviceRefusalMessage} from './darwin-service-exit.mjs';
 function actorLive(adapter,id){
   if(adapter.platform==='linux'||adapter.platform==='darwin')return adapter.active(id.pid,id.creationKey);
   const h=adapter.handles.open(id.pid,{creationKey:id.creationKey});try{return !!h?.active();}finally{h?.close();}
@@ -253,7 +254,9 @@ export async function managedCommand(command,options={},deps={}){
     return {code,expiresAt,pairingUrl};
   });
   if(command==='status'){
-    const saved=await readManagement(home);
+    const invalidRegistration={installed:true,running:false,lastStartupError:serviceRefusalMessage};
+    let saved;
+    try{saved=await readManagement(home);}catch(error){if(mac&&darwinInvalidRegistration(error))return invalidRegistration;throw error;}
     if(!saved){const lastStartupError=await lastServiceError(home);return lastStartupError?{installed:false,lastStartupError}:{installed:false};}
     const doorStartupError=linux?await (await import('./linux-service.mjs')).linuxServiceStartupError(adapter.manager,'door',home).catch(()=>null):mac?await (await import('./darwin-service.mjs')).darwinStartupError(home,'door',adapter).catch(()=>null):null;
     const doorReport=doorStartupError?{door:{running:false,lastStartupError:doorStartupError}}:{};
@@ -264,7 +267,8 @@ export async function managedCommand(command,options={},deps={}){
       const refusal=posix?(await serviceFor(saved)('status').catch(()=>null))?.runtime?.lastStartupError:null;
       return {installed:true,running:false,port:saved.config.hubPort,profile:saved.config.profile,...(refusal?{lastStartupError:refusal}:{}),...doorReport,cutover:{phase:pending.phase,operationId:pending.operation.id,worker:worker?{pid:worker.pid,creationKey:worker.creationKey}:null}};
     }
-    const service=await serviceFor(saved)('status');
+    let service;
+    try{service=await serviceFor(saved)('status');}catch(error){if(mac&&darwinInvalidRegistration(error))return {...invalidRegistration,port:saved.config.hubPort,profile:saved.config.profile,...doorReport};throw error;}
     const view=service.runtime?.running?await useClient(saved).instances():null;
     let cutover;
     if(pending?.accepted&&pending.mutated){

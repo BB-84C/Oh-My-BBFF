@@ -30,10 +30,13 @@ test('Darwin process evidence decodes counted argv only, including literal dolla
   assert.equal(darwinBirthPattern.test('darwin:120000000:128000000'),false);
 });
 
-test('Darwin census reads short records before privileged details, preserving inaccessible candidates',()=>{
-  const inspected=[];
-  const result=darwinInventory({inspect(pid){inspected.push(pid);if(pid===3)throw Error('EPERM');return {ownerId:'uid:502',sessionId:4};},pids:()=>[1,2,3],short:pid=>({pid,uid:pid===1?502:0,ruid:pid===1?502:0,comm:pid===2?'launchd':'node'})},1,502);
-  assert.deepEqual(inspected,[1,3]);assert.deepEqual(result.uninspectablePids,[3]);assert.deepEqual(result.census.uninspectableNames,['node']);assert.equal(result.census.candidates,1);
+test('Darwin census short-reads all users, full-reads matching UIDs only, and keeps unreadable sudo DSH',()=>{
+  const inspected=[], shortRead=[];
+  const rows=[{pid:2,uid:502,ruid:502,comm:'launchd'}, {pid:3,uid:0,ruid:502,comm:'dsh'}, {pid:4,uid:503,ruid:503,comm:'node'}];
+  const result=darwinInventory({inspect(pid){inspected.push(pid);if(pid!==1)throw Error('EPERM');return {ownerId:'uid:502',sessionId:4};},pids:()=>[1,...rows.map(x=>x.pid)],short(pid){shortRead.push(pid);return rows.find(x=>x.pid===pid);}},1,502);
+  assert.deepEqual(shortRead,[2,3,4]);assert.deepEqual(inspected,[1,3]);
+  assert.deepEqual(result.uninspectablePids,[3]);assert.deepEqual(result.census.uninspectableNames,['dsh']);
+  assert.equal(result.census.candidates,1);assert.equal(result.census.skippedOtherUser,1);
 });
 
 test('Darwin ancestry uses the exact parent unique id, not PID or order',()=>{

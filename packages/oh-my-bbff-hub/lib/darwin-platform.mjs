@@ -75,12 +75,13 @@ function mayServe(row){
 export function darwinInventory(native,self=process.pid,uid=process.getuid()){
   const own=native.inspect(self);if(!own)throw Error('Cannot verify the current macOS process');
   const processes=[],parents=new Map(),uninspectablePids=[],names=new Set();
-  const pids=native.pids(), census={listed:pids.length,shortRead:0,shortUnreadable:0,candidates:0,inspected:0,disappeared:0,uninspectable:0,sameUserDsh:0};
+  const pids=native.pids(), census={listed:pids.length,shortRead:0,shortUnreadable:0,skippedOtherUser:0,candidates:0,inspected:0,disappeared:0,uninspectable:0,sameUserDsh:0};
   for(const pid of pids){
     if(pid===self)continue;
     let info;try{info=native.short(pid);}catch(error){if(darwinNativeUnsupported(error))throw error;census.shortUnreadable++;uninspectablePids.push(pid);continue;}
     if(!info){census.disappeared++;continue;}
     census.shortRead++;
+    if(info.uid!==uid&&info.ruid!==uid){census.skippedOtherUser++;continue;}
     if(info.dead||!/^(?:node|dsh|npm|npx)[a-z0-9._-]*$/i.test(info.comm))continue;
     census.candidates++;
     try{

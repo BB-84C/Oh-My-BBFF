@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {darwinLabel,renderLaunchAgent} from './darwin-launchd.mjs';
 import {checkedDarwinRoot,darwinPath,darwinPrivateDirectory,darwinServiceId} from './darwin-platform.mjs';
 import {sameDarwinIdentity} from './darwin-native.mjs';
-import {darwinRefusalRecorded,macRefusal,privateDarwinFile,resetDarwinRefusal,serviceRefusalMessage} from './darwin-service-exit.mjs';
+import {darwinInvalidRegistration,darwinRefusalRecorded,macRefusal,privateDarwinFile,resetDarwinRefusal,serviceRefusalMessage} from './darwin-service-exit.mjs';
 import {hubPaths} from './hub-paths.js';
 import {portIsFree,readServiceReceipt} from './service.mjs';
 import {openAuth} from './auth.mjs';
@@ -63,11 +63,14 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
   const empty={installed:false,enabled:false,runtime:{running:false,port}};
   let plan;
   async function observe({diagnostic=false,verifyOnly=false,checkDisabled=true}={}){
-    const [info,text,approval]=await Promise.all([manager.info(label),privateDarwinFile(file),privateDarwinFile(proofPath)]);
-    if(!info&&text===null&&approval===null)return empty;
-    if(!approval||!text)throw macRefusal();
-    const proof=JSON.parse(approval);
-    if(proof.label!==label||proof.role!==role||proof.home!==home||proof.port!==port||proof.exe!==exe||!Array.isArray(proof.argv)||!proof.argv.every(x=>typeof x==='string')||proof.textSha!==sha(text)||!hash.test(proof.release??'')||info&&(info.path!==file||info.program!==exe))throw macRefusal();
+    let info,text,approval,proof;
+    try{
+      [info,text,approval]=await Promise.all([manager.info(label),privateDarwinFile(file),privateDarwinFile(proofPath)]);
+      if(!info&&text===null&&approval===null)return empty;
+      if(!approval||!text)throw macRefusal();
+      proof=JSON.parse(approval);
+    }catch(error){if(darwinInvalidRegistration(error))throw macRefusal();throw error;}
+    if(proof?.label!==label||proof.role!==role||proof.home!==home||proof.port!==port||proof.exe!==exe||!Array.isArray(proof.argv)||!proof.argv.every(x=>typeof x==='string')||proof.textSha!==sha(text)||!hash.test(proof.release??'')||info&&(info.path!==file||info.program!==exe))throw macRefusal();
     const identity=info?.pid?await adapter.inspect(info.pid):null;
     if(info?.pid&&(!identity||identity.ownerId!==`uid:${manager.uid}`||identity.executable!==proof.exe||identity.argv.length!==proof.argv.length+1||!proof.argv.every((x,i)=>x===identity.argv[i+1])))throw macRefusal();
     const runtime={running:false,port,state:info?.state??'unloaded'};
