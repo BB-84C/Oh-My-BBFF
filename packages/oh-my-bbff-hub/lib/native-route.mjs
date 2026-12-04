@@ -12,7 +12,10 @@ export function nativeRoute({candidate,active,handshake,onRetire=()=>{},now=Date
   // cannot launch a probe, or migrate to a replacement generation.
   async function waitTarget(){
     const ready=target();if(ready)return ready;
-    if(closed||!knownKey||key(candidate())!==knownKey)return null;
+    const r=candidate();if(closed||!knownKey||key(r)!==knownKey)return null;
+    // This is the already-held Windows handle, not a new probe. A dead or
+    // unreadable generation cannot earn a wait or be forwarded.
+    try{if(active(r)!==true)return null;}catch{return null;}
     if(!waiting){
       const w={deadline:performance.now()+3000};waiting=w;
       w.promise=new Promise(resolve=>{w.resolve=resolve;});
