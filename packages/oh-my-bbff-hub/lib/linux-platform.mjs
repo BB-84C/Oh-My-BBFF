@@ -51,15 +51,15 @@ export async function assertLinuxFilesystem(path){
     return mounts[0].type;
   }catch{throw fault('STORAGE_FILESYSTEM_UNSUPPORTED','Hub needs storage on a verified local Linux filesystem (ext4, XFS, Btrfs, ZFS or F2FS).');}
 }
-export async function verifyLinuxStorage(composition,{home,profileDir,expected}){
+export async function verifyLinuxStorage(composition,{home,profileDir,expected,filesystem=assertLinuxFilesystem,token=systemdWord,equivalent=(a,b)=>a===b}){
   const doc=parseDocument(composition,{strict:true});
   const row=isSeq(doc.contents)?doc.contents.items.filter(x=>isMap(x)&&x.get('id')==='storage-json'):[];
   const config=row[0]?.get('config',true), node=isMap(config)?config.get('root',true):null;
   const raw=isScalar(node)&&typeof node.value==='string'?node.value:null;
   const expr=node?.tag==='tag:yaml.org,2002:js'||node?.tag==='!!js';
   const path=expr?raw==="dshHomePath('storages')"?join(home,'storages'):raw==="ctx.get('profileContext').dir + '/storages'"?join(profileDir,'storages'):null:raw;
-  if(doc.errors.length||row.length!==1||row[0].get('disabled')===true||!path||!isAbsolute(path)||resolve(path)!==path||expected&&expected!==path)throw fault('STORAGE_ROOT_UNVERIFIED','Could not verify the actual DSH storage root. Use a supported absolute local storage path.');
-  systemdWord(path);await assertLinuxFilesystem(path);return path;
+  if(doc.errors.length||row.length!==1||row[0].get('disabled')===true||!path||!isAbsolute(path)||resolve(path)!==path||expected&&!equivalent(expected,path))throw fault('STORAGE_ROOT_UNVERIFIED','Could not verify the actual DSH storage root. Use a supported absolute local storage path.');
+  token(path);await filesystem(path);return path;
 }
 export async function linuxPrivateDirectory(path){
   const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==process.getuid()||(st.mode&0o077)!==0||await realpath(path)!==path)throw fault('PRIVATE_DIRECTORY_UNVERIFIED','Hub needs an owner-only directory.');
