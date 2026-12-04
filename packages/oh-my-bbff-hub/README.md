@@ -111,6 +111,8 @@ The scheduled service uses the current Windows user's Task Scheduler logon envir
 
 ## Recover a held profile cutover
 
+On Linux, the Apply or Undo hand-off can take around 30 seconds after several automatic service restarts.
+
 If verification fails before the first write, cancel from the local Hub. After a write, the Hub holds the affected profiles offline. Use the isolated repair assistant and the [recovery guide](docs/RECOVERY.md). Do not start another work DSH or replace newer data with an old backup. A completed switch has a separate **Undo**.
 
 Before downgrading below Hub 0.8.12, resolve all recovery holds in the local Hub. Do not downgrade while an Add or Move is held for recovery. Older Hub versions do not know about every profile a new receipt can hold.

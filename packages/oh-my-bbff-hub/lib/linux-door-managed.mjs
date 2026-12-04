@@ -14,7 +14,7 @@ import {portIsFree} from './service.mjs';
 import {publishDoorRoutes} from './door-routes.mjs';
 const entry='bin/bbff-linux-door.mjs';
 // Deliberately no DSH, Hub management modules, Windows code or native add-ons.
-const closure=[entry,'lib/linux-birth.mjs','lib/linux-door-control.mjs','lib/linux-door-runtime.mjs','lib/linux-door-routes.mjs',
+const closure=[entry,'lib/linux-birth.mjs','lib/linux-service-exit.mjs','lib/linux-door-control.mjs','lib/linux-door-runtime.mjs','lib/linux-door-routes.mjs',
   'lib/door-route-reader.mjs','lib/door-route-reader-v2.mjs','lib/door-contract.mjs','lib/door-paths.js','lib/atomic.mjs','lib/storage-atomic.js',
   'lib/private-snapshot.mjs','lib/native-route.mjs','lib/native-handshake.mjs','lib/remote/door-devices.mjs','lib/remote/door-gate.mjs'];
 async function controlPort(excluded){

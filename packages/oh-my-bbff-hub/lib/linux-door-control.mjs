@@ -7,6 +7,7 @@ import {directLoopback,isPort} from './door-contract.mjs';
 import {writeFileAtomic} from './atomic.mjs';
 import {bootIdentity,parseProcStat} from './linux-birth.mjs';
 import {openLinuxDoor} from './linux-door-runtime.mjs';
+import {linuxManagedRefusal} from './linux-service-exit.mjs';
 const digest=/^[a-f0-9]{64}$/, service=/^[a-f0-9]{32}$/;
 export const linuxDoorRegistration=paths=>join(paths.run,'linux-door-registration.json');
 export const linuxDoorStatus=paths=>join(paths.run,'linux-door-status.json');
@@ -24,7 +25,7 @@ export async function readLinuxDoorStatus(paths){
 }
 export const linuxDoorServiceId=home=>createHash('sha256').update(`door\0${home}`).digest('hex').slice(0,32);
 export async function runLinuxDoor({paths,registration:r,serviceId}){
-  if(serviceId!==linuxDoorServiceId(paths.home))throw Error('Invalid Linux Door service identity');
+  if(serviceId!==linuxDoorServiceId(paths.home))throw linuxManagedRefusal('Invalid Linux Door service identity');
   const birth=`linux:${bootIdentity()}:${parseProcStat(await readFile('/proc/self/stat','utf8')).start}`;
   let door,timer,saving,closing,previous=null,time=0;
   const facts=()=>({schema:1,digest:r.digest,serviceId,port:r.port,pid:process.pid,birth,...door.status()});

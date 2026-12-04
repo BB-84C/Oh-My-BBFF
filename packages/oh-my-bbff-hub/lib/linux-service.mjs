@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import {setTimeout as delay} from 'node:timers/promises';
 import {linuxManagedRefusal,linuxPath,linuxPrivateDirectory,linuxUnitName,renderService} from './linux-platform.mjs';
 import {processCgroup,sameLinuxIdentity} from './linux-process.mjs';
+import {linuxManagedRefusalExit,linuxServiceRefusalMessage} from './linux-service-exit.mjs';
 import {hubPaths} from './hub-paths.js';
 import {portIsFree,readServiceReceipt} from './service.mjs';
 import {openAuth} from './auth.mjs';
@@ -14,7 +15,7 @@ const sha=b=>createHash('sha256').update(b).digest('hex');
 const sources=['lib','bin','web','bridge','docs','admin-dist','package.json','cordis.patch.yml'];
 const root=fileURLToPath(new URL('../',import.meta.url)), require=createRequire(import.meta.url);
 const missing=e=>e.code==='ENOENT';
-const scope=['LoadState','ActiveState','SubState','Result','MainPID','InvocationID','ControlGroup','UnitFileState','FragmentPath','ExecStart','DropInPaths'];
+const scope=['LoadState','ActiveState','SubState','Result','MainPID','InvocationID','ControlGroup','UnitFileState','FragmentPath','ExecStart','ExecMainCode','ExecMainStatus','DropInPaths'];
 // systemctl appends invocation timestamps, PID and exit status to ExecStart.
 const stableExec=value=>{const at=value?.lastIndexOf(' ; start_time=');return at>0?value.slice(0,at):'';};
 export const linuxServiceId=(role,home)=>sha(`${role}\0${home}`).slice(0,32);
@@ -79,8 +80,12 @@ async function pruneRelease(root,retired,keep){
 }
 export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,ready,history}){
   const manager=adapter.manager, paths=hubPaths(home), unit=linuxUnitName(role,home), id=linuxServiceId(role,home), file=unitFile(manager,unit), seal=proofFile(paths,role);let planned;
-  async function observe(){
-    const proofText=await readPrivate(seal), text=await readPrivate(file), now=await manager.info(unit,scope);
+  async function observe(reportRefusal=false){
+    const now=await manager.info(unit,scope), enabled=now.UnitFileState==='enabled';
+    if(reportRefusal&&now.MainPID==='0'&&now.ExecMainCode==='1'&&now.ExecMainStatus===String(linuxManagedRefusalExit)){
+      return {installed:now.LoadState==='loaded',enabled,runtime:{running:false,port,state:now.SubState,result:now.Result,lastStartupError:linuxServiceRefusalMessage}};
+    }
+    const proofText=await readPrivate(seal), text=await readPrivate(file);
     if(!text&&!proofText&&now.LoadState==='not-found')return {installed:false,enabled:false,runtime:{running:false,port}};
     const proof=JSON.parse(proofText??'null');
     if(!proof||proof.unit!==unit||proof.role!==role||proof.home!==home||proof.port!==port||!text||sha(text)!==proof.textSha||now.LoadState!=='loaded'||now.FragmentPath!==file||now.DropInPaths||!proof.execSha||sha(stableExec(now.ExecStart))!==proof.execSha)throw linuxManagedRefusal('Linux user service ownership cannot be verified');
@@ -109,7 +114,7 @@ export function linuxService({role,home,port,exe,entry,adapter,path,stage,args,r
     await writeFileAtomic(seal,JSON.stringify(proof)+'\n');
   }
   return async function control(action){
-    const current=await observe();
+    const current=await observe(action==='status');
     if(action==='status'||action==='check-empty')return current;
     if(action==='install'){
       if(current.installed)return current;
