@@ -4,6 +4,7 @@ export {darwinLabel} from './darwin-binding.mjs';
 import {homedir} from 'node:os';
 import {posix} from 'node:path';
 import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
 import {referencedEnvironment} from './linux-platform.mjs';
 
 const err=(code,message)=>Object.assign(Error(message),{code});
@@ -20,15 +21,15 @@ export function plistToken(value){
   return value.replace(/[&<>"']/g,c=>esc[c]);
 }
 const str=x=>`<string>${plistToken(x)}</string>`, field=(key,value)=>`<key>${key}</key>${value}`;
-export function renderLaunchAgent({label,exe,args,home,cwd,log,env={},generation=false}){
-  if(!labels.test(label)||generation!==label.startsWith('com.oh-my-bbff.dsh.')||![exe,home,cwd,log].every(x=>typeof x==='string'&&posix.isAbsolute(x))||!Array.isArray(args))throw Error('Invalid macOS LaunchAgent descriptor');
+export function renderLaunchAgent({label,exe,args,home,cwd,log,env={},generation=false,background=false}){
+  if(background&&!generation||!labels.test(label)||generation!==label.startsWith('com.oh-my-bbff.dsh.')||![exe,home,cwd,log].every(x=>typeof x==='string'&&posix.isAbsolute(x))||!Array.isArray(args))throw Error('Invalid macOS LaunchAgent descriptor');
   if(Object.keys(env).some(k=>!nonSecret.has(k))||!env.PATH||env.DSH_HOME!==undefined&&env.DSH_HOME!==home)throw Error('LaunchAgent environment must contain only approved non-secret settings');
   const variables={...env,DSH_HOME:home};
   return ['<?xml version="1.0" encoding="UTF-8"?>','<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">','<plist version="1.0"><dict>',
     field('Label',str(label)),field('Program',str(exe)),field('ProgramArguments',`<array>\n${[exe,...args].map(str).join('\n')}\n</array>`),
     field('RunAtLoad','<true/>'),field('KeepAlive',generation?'<false/>':'<dict><key>SuccessfulExit</key><false/></dict>'),
     ...(generation?[field('LaunchOnlyOnce','<true/>')]:[field('ThrottleInterval','<integer>30</integer>')]),
-    field('AbandonProcessGroup','<true/>'),field('Umask','<integer>63</integer>'),field('ExitTimeOut',`<integer>${generation?5:15}</integer>`),
+    field('ProcessType',str(background?'Standard':'Interactive')),field('AbandonProcessGroup','<true/>'),field('Umask','<integer>63</integer>'),field('ExitTimeOut',`<integer>${generation?5:15}</integer>`),
     field('WorkingDirectory',str(cwd)),field('StandardOutPath',str(log)),field('StandardErrorPath',str(log)),
     field('EnvironmentVariables',`<dict>\n${Object.entries(variables).map(([key,value])=>field(key,str(value))).join('\n')}\n</dict>`),'</dict></plist>',''].join('\n');
 }
@@ -93,4 +94,19 @@ export function makeLaunchd({uid=process.getuid?.(),userHome=homedir(),execute=e
     async lint(file){try{await execute('/usr/bin/plutil',['-lint',file],opts(8000));}catch{throw err('LAUNCHD_PLIST_INVALID','The macOS LaunchAgent plist could not be verified.');}},
     bootstrap:file=>control(['bootstrap',domain,file],12000), bootout:label=>control(['bootout',target(label)],20000),
     kickstart:label=>control(['kickstart',target(label)],8000), kill:label=>control(['kill','SIGKILL',target(label)],8000)};
+}
+
+// bootout can return before launchd releases the registration. Only native
+// process/listener evidence is polled; examine the exact label once at the end.
+export async function waitDarwinDrain({manager,label,identity,active,free,timeoutMs=8000,pause=delay}){
+  const end=performance.now()+timeoutMs;
+  for(;;){
+    if((!identity||!await active(identity.pid,identity.creationKey))&&await free()){
+      if(!await manager.exists(label))return;
+      break;
+    }
+    const remaining=end-performance.now();if(remaining<=0)break;
+    await pause(Math.min(100,remaining));
+  }
+  throw err('LAUNCHD_STOP_UNVERIFIED','The exact macOS LaunchAgent or listener did not stop. Check dsh bbff-hub status.');
 }

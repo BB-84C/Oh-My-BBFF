@@ -5,7 +5,8 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {actorReceipt} from './generation-handle.mjs';
 import {writeFileAtomic} from './atomic.mjs';
-import {darwinLabel,renderLaunchAgent,launchNotVerified,launchCleanupUnverified} from './darwin-launchd.mjs';
+import {darwinLabel,renderLaunchAgent,launchNotVerified,launchCleanupUnverified,waitDarwinDrain} from './darwin-launchd.mjs';
+import {DREAMING_PROFILE} from './state.mjs';
 import {portIsFree} from './service.mjs';
 import {darwinPath} from './darwin-platform.mjs';
 import {sameDarwinIdentity} from './darwin-native.mjs';
@@ -58,13 +59,7 @@ export function darwinGenerations({paths,adapter,matches,graceful=requestDshShut
     if(expectedSha&&sha!==expectedSha)throw Error('macOS generation label does not match its process receipt');
     const label=labelFor(gen);
     if(await manager.exists(label))await manager.bootout(label);
-    if(await manager.exists(label))throw Error('macOS generation job survived unload');
-    const end=performance.now()+stopTimeoutMs;
-    do{
-      if((!identity||!await adapter.active(identity.pid,identity.creationKey))&&(port===undefined||await free(port)))return;
-      await pause(100);
-    }while(performance.now()<end);
-    throw Error('The exact macOS generation or listener did not stop');
+    await waitDarwinDrain({manager,label,identity,active:adapter.active,free:()=>port===undefined||free(port),timeoutMs:stopTimeoutMs,pause});
   }
   async function persist(spec,identity,plistSha){
     const watcher=adapter.watch(identity.pid,identity.creationKey);
@@ -83,7 +78,7 @@ export function darwinGenerations({paths,adapter,matches,graceful=requestDshShut
       const gen=spec.generation,label=labelFor(gen),file=plistFile(paths,gen),log=paths.generation(gen).log;
       if(await manager.exists(label))throw Error('macOS generation label is already registered');
       const safe={PATH:darwinPath(spec.exe,env.PATH),HOME:manager.userHome,...(env.BBFF_DREAMING_CONTROL_TOKEN?{BBFF_DREAMING_CONTROL_FILE:'1'}:{}),...Object.fromEntries(Object.entries(env).filter(([k])=>['BBFF_SHUTDOWN_ENDPOINT','npm_config_store_dir','DSH_HUB_NAVIGATION','DSH_BOOTSTRAP_ROLE'].includes(k))),BBFF_HUB_GENERATION:gen,BBFF_LAUNCHD_LABEL:label,BBFF_DARWIN_SPAWN_SLOT:slotFile(paths,gen)};
-      const bytes=renderLaunchAgent({label,exe:spec.exe,args:spec.args,home:paths.home,cwd:paths.cwd,log,env:safe,generation:true}),plistSha=digest(bytes);
+      const bytes=renderLaunchAgent({label,exe:spec.exe,args:spec.args,home:paths.home,cwd:paths.cwd,log,env:safe,generation:true,background:paths.profile===DREAMING_PROFILE}),plistSha=digest(bytes);
       const dir=generationDir(paths,gen), intent=intentFile(paths,gen);
       await mkdir(dir,{mode:0o700});
       let written=false, identity;

@@ -24,6 +24,12 @@ test('LaunchAgents use literal XML tokens and non-restarting, one-shot generatio
   assert.match(service,/<key>SuccessfulExit<\/key><false\/>/);
   assert.match(service,/<key>ThrottleInterval<\/key><integer>30<\/integer>/);
   assert.doesNotMatch(service,/LaunchOnlyOnce/);
+  const processType=text=>/<key>ProcessType<\/key><string>([^<]+)<\/string>/.exec(text)?.[1];
+  assert.equal(processType(text),'Interactive','browser DSH');
+  assert.equal(processType(service),'Interactive','Hub');
+  assert.equal(processType(renderLaunchAgent({...job,label:darwinLabel('door',home),generation:false})),'Interactive','Door');
+  assert.equal(processType(renderLaunchAgent({...job,background:true})),'Standard','Dreaming generation');
+  assert.throws(()=>renderLaunchAgent({...job,label:darwinLabel('hub',home),generation:false,background:true}));
 });
 
 const fixture=name=>JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`,import.meta.url),'utf8'));

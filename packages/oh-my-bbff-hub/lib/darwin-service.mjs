@@ -4,7 +4,7 @@ import {dirname,join} from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {darwinLabel,renderLaunchAgent,launchNotVerified,launchCleanupUnverified} from './darwin-launchd.mjs';
+import {darwinLabel,renderLaunchAgent,launchNotVerified,launchCleanupUnverified,waitDarwinDrain} from './darwin-launchd.mjs';
 import {checkedDarwinRoot,darwinPath,darwinPrivateDirectory,darwinServiceId} from './darwin-platform.mjs';
 import {sameDarwinIdentity} from './darwin-native.mjs';
 import {darwinInvalidRegistration,darwinRefusalRecorded,macRefusal,privateDarwinFile,resetDarwinRefusal,serviceRefusalMessage} from './darwin-service-exit.mjs';
@@ -87,13 +87,7 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready,
     // Recheck private file/receipt custody before controlling the exact label.
     const state=await observe({selfPid:null});
     if(state.enabled)await manager.bootout(label);
-    if(await manager.exists(label))throw Error('The exact macOS LaunchAgent survived unload');
-    const end=performance.now()+stopTimeoutMs;
-    do{
-      if((!identity||!await adapter.active(identity.pid,identity.creationKey))&&await free(port))return;
-      await pause(100);
-    }while(performance.now()<end);
-    throw Error('The exact macOS LaunchAgent or listener did not stop');
+    await waitDarwinDrain({manager,label,identity,active:adapter.active,free:()=>free(port),timeoutMs:stopTimeoutMs,pause});
   }
   return async (action,selfPid)=>{
     const state=await observe({diagnostic:action==='status',selfPid:action==='verify'?selfPid:undefined});
