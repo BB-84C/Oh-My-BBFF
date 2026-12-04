@@ -116,7 +116,7 @@ export async function waitForSetup({web,config,attest,interrupted=()=>false,now=
  for(;;){
    const v=await web.status();
    if(!v.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(v.status))throw Error('Managed DSH did not start: '+(v.lastError??v.status));
-   if(v.status==='READY'&&!v.verificationPending)return true;
+   if((v.status==='READY'||v.doorRoutingPending===true)&&!v.verificationPending)return true;
    if(interrupted()||now()>=deadline){
      // An unavailable inventory cannot prove launch failure. Leave the Hub in
      // place to reconcile rather than rolling back a potentially healthy boot.
@@ -555,7 +555,7 @@ async function restartHub(saved,service,adapter,web,task,door){
         // A stopped escape with an occupied public port needs no adoption.
         if(isV2(before)&&name===before.escapeProfile&&!row.process&&row.desired==='stopped'&&view.status==='CONFLICT')continue;
         if(!view.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(view.status))throw Error(`The new Hub could not adopt DSH (${name}): ${view.status}`);
-        if(view.verificationPending||view.status!==(row.process?'READY':'STOPPED'))return null;
+        if(view.verificationPending||view.status!==(row.process?'READY':'STOPPED')&&!(row.process&&view.doorRoutingPending===true))return null;
       }
       return {hubVersion:data.version,pid:primary.process?.pid??null};
     },config.setupTimeoutSeconds*1000);

@@ -21,7 +21,7 @@ async function bind(server,snapshot,port,controlPort){
 /** The Linux Door needs only persisted routes and a signed native HTTP witness. */
 export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes=openLinuxRoutes,isLive}){
   const devices=await openDoorDevices(paths), boot=isLive?null:bootIdentity(), slots=new Map();
-  let snapshot=null,wanted=null,applying=null,closed=false,fastTimer;
+  let snapshot=null,appliedRevision=null,wanted=null,applying=null,closed=false,fastTimer;
   const pending=new Set();
   const source=openRoutes(paths,value=>{wanted=value;reconcile();});
   const active=r=>!!r?.generation&&(isLive?isLive(r.pid,r.birth):liveProcess(r.pid,r.birth,boot));
@@ -94,7 +94,7 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes
   }
   async function drop(slot){disarm(slot);slot.rec=null;await Promise.all([slot.route.close(),slot.gate.close()]);}
   async function apply(value){
-    const changed=bindHost(snapshot)!==bindHost(value), current=new Map(value.routes.map(r=>[r.publicBind,r]));snapshot=value;
+    const changed=bindHost(snapshot)!==bindHost(value), current=new Map(value.routes.map(r=>[r.publicBind,r]));snapshot=value;appliedRevision=null;
     for(const [port,slot] of slots){
       const next=current.get(port), previous=slot.rec;
       if(!next||changed){slots.delete(port);await drop(slot);continue;}
@@ -103,6 +103,7 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes
       if(identity(previous)!==identity(next)){slot.epoch++;slot.token=null;slot.route.pulse();arm(slot);void slot.route.verify();}
     }
     for(const r of value.routes)if(!closed&&!slots.has(r.publicBind))await add(r);
+    if(!closed&&value.routes.every(r=>slots.has(r.publicBind)))appliedRevision=value.revision;
   }
   function reconcile(){
     if(closed||applying||!wanted)return;
@@ -113,7 +114,7 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes
   source.start();devices.start();
   const health=setInterval(()=>{pulse(false);if(!applying&&!wanted&&snapshot&&slots.size!==snapshot.routes.length){wanted=snapshot;reconcile();}},2000), poll=setInterval(()=>pulse(true),15000);
   health.unref();poll.unref();
-  return {status:()=>({routeRevision:snapshot?.revision??null,ports:[...slots.keys()].sort((a,b)=>a-b),lastSeenAt:devices.lastSeen()}),async close(){
+  return {status:()=>({routeRevision:appliedRevision,ports:[...slots.keys()].sort((a,b)=>a-b),lastSeenAt:devices.lastSeen()}),async close(){
     if(closed)return;closed=true;clearInterval(health);clearInterval(poll);await source.close();await applying;await Promise.allSettled([...slots.values()].map(drop));slots.clear();await devices.close();
   }};
 }

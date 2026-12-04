@@ -8,7 +8,7 @@ import {vetPartitionPath} from './migrate-storages.mjs';
 import {createServer as reserveSocket} from 'node:net';
 import {readDoorRegistration} from './door-control.mjs';
 import {readLinuxDoor} from './linux-door-control.mjs';
-import {doorLink} from './door-link.mjs';
+import {doorLink,doorOpenable} from './door-link.mjs';
 import {doorManagement} from './door-managed.mjs';
 import {optionalLaunchRouting,routingOverlay,assertForeignRouting} from './foreign-routing.mjs';
 import {containsPath} from './workspace-routing.js';
@@ -521,17 +521,18 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
   function view(key,local,unmanaged=writerStatus()){
     const r=row(key), v=supervisors.get(key)?.view();if(!r||!v)return null;
     const isEscape=key===snapshot().escapeProfile, p=publishView(key), gate=hasGate(key), busy=pending.has(key)||!!v.operation;
-    const isReady=gate&&!!exactReady(key)&&v.status==='READY'&&!v.verificationPending&&!busy, open=isReady&&(local||p.state==='on');
+    const routePending=v.status==='READY'&&!doorOpenable(options.door,key,r);
+    const isReady=gate&&!routePending&&!!exactReady(key)&&v.status==='READY'&&!v.verificationPending&&!busy, open=isReady&&(local||p.state==='on');
     const escrowHeld=profileEscrow?.holds(key), moveHeld=workspaceMoves?.held(key), isolation=needsBinding(key), needsIsolation=isolation||escrowHeld||moveHeld;
     const catalogHeld=recoveryCatalogHold&&!isEscape, portConflict=!gate&&gateConflict(key);
-    const status=catalogHeld?'BLOCKED':needsIsolation?'STOPPED':portConflict&&v.status==='STOPPED'?'CONFLICT':v.status;
-    const unavailable=open?null:!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
+    const status=catalogHeld?'BLOCKED':needsIsolation?'STOPPED':portConflict&&v.status==='STOPPED'?'CONFLICT':routePending?'STARTING':v.status;
+    const unavailable=open?null:routePending?'DOOR_ROUTING_PENDING':!gate?'UNAVAILABLE':isReady?'NOT_PUBLISHED':status==='STOPPED'?'STOPPED':status==='STARTING'?'STARTING':'UNAVAILABLE';
     const {backendPort,competingPids,startIssue,...safe}=v;
     const direct=local?directState(!busy&&exactReady(key),opsByName.get(key)):null;
     const expected=sameIdentity(r.process,scans?.value()?.processes.find(x=>x.pid===r.process?.pid));
     const competing=expected&&writersDetected(unmanaged)?'WARNING: '+competingWritersMessage(unmanaged.rows,unmanaged.pids):null;
-    return {...safe,...(startIssue&&(local||!startIssue.code.startsWith('MODEL_'))?{startIssue}:{}),label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:local&&copyPatchIssues.has(key)?copyPatchIssues.get(key):portConflict?'Assigned public port is unavailable':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
-      role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,...(copy(key)?{dreamingOwner:PROFILE}:{}),...(isolation?{isolationRequired:true}:{}),
+    return {...safe,...(startIssue&&(local||!startIssue.code.startsWith('MODEL_'))?{startIssue}:{}),label:typeof snapshot().profiles[key]?.label==='string'?snapshot().profiles[key].label:null,status,lastError:catalogHeld?(local?catalogReason:'Instance needs local attention'):escrowHeld?'This profile is held for escrow recovery.':moveHeld?'This profile is held for workspace move recovery.':isolation?isolationHelp:local&&copyPatchIssues.has(key)?copyPatchIssues.get(key):portConflict?'Assigned public port is unavailable':routePending?'DSH is ready, but the Door is not routing to it yet.':!gate?'Waiting for the Door to verify this listening port.':local?v.lastError??competing:v.lastError||competing?'Instance needs local attention':null,
+      role:isEscape?'escape':'work',autoStart:r.autoStart,settingsRevision:r.settingsRevision,models:isEscape?'native-default':'hub-managed',publish:p,...(routePending?{doorRoutingPending:true}:{}),...(copy(key)?{dreamingOwner:PROFILE}:{}),...(isolation?{isolationRequired:true}:{}),
       ...(local&&catalogHeld?{manualUrl:recoveryManual}:{}),...(local&&modelNotice(key).length?{modelWarnings:modelNotice(key)}:{}),sessionRisk:isEscape?{sharesSessionList:true,mayHoldOtherWriterLocks:true}:null,
       can:{open,...(direct?{openDirect:direct.openDirect}:{}),start:!busy&&!needsIsolation&&!catalogHeld&&gate&&['STOPPED','FAILED','BACKOFF','CONFLICT','BLOCKED'].includes(status),stop:!busy&&!stopped(key),restart:!busy&&!catalogHeld&&gate&&['READY','UNHEALTHY','BACKOFF','FAILED'].includes(status),autoStart:local&&!busy},openUnavailableReason:unavailable,...(direct?{directOpenUnavailableReason:direct.reason}: {})};
   }
@@ -1045,7 +1046,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       const external=viewer.local?null:declared().routes.instance(key,viewer.authority);
       if(!viewer.local&&!external)return {code:'NOT_PUBLISHED'};
       const r=await exactReady(key);
-      if(!r||!hasGate(key)||pending.has(key)||generation&&generation!==r.launch.generation)return {code:'NOT_READY'};
+      if(!r||!hasGate(key)||!doorOpenable(options.door,key,r)||pending.has(key)||generation&&generation!==r.launch.generation)return {code:'NOT_READY'};
       if(!generation)return {generation:r.launch.generation};
       if(external)return {location:external.origin+'/'};
       if(!localCredential)return {code:'LOCAL_ONLY'};
@@ -1108,7 +1109,10 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=plat
       const result=gatePort?(localCredential?{location:`http://127.0.0.1:${gatePort}/`,cookie:devices.cookie(localCredential)}:null):await ops.openNative(r,()=>legacyProof.current()?.launch.generation===generation);
       return legacyProof.current()?.launch.generation===generation?result:null;
     },
-    ctl:{view:()=>({...supervisor.view(),...(legacyModelWarnings.length?{modelWarnings:legacyModelWarnings}:{})}),logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,verifyNextLaunch:()=>verifyLegacyModels(),action:n=>supervisor.action(n)}});
+    ctl:{view:()=>{
+      const v=supervisor.view(), pending=v.status==='READY'&&!doorOpenable(door,profile,legacyProof?.current());
+      return {...v,...(pending?{status:'STARTING',doorRoutingPending:true,openUnavailableReason:'DOOR_ROUTING_PENDING',lastError:'DSH is ready, but the Door is not routing to it yet.'}:{}),...(legacyModelWarnings.length?{modelWarnings:legacyModelWarnings}:{})};
+    },logs:n=>supervisor.logs(n),isBusy:()=>supervisor?.isActionPending()??true,verifyNextLaunch:()=>verifyLegacyModels(),action:n=>supervisor.action(n)}});
   api.listen({port,host:'127.0.0.1',exclusive:true});
   await once(api,'listening'); // singleton acquired before any directory write
   async function stageBrowser(bind){

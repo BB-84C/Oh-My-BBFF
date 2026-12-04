@@ -11,6 +11,25 @@ import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {doorRoutesPath,parseDoorRoutes,doorRouteLimit as limit,doorRouteSchema as schema,doorIdentityKeys as identityKeys,invalidDoorRoutes as invalid} from './door-route-reader.mjs';
 export {doorRoutesPath,parseDoorRoutes,openDoorRoutes} from './door-route-reader.mjs';
 
+// Only the listener layout can make the frozen Windows apply yield before
+// updating an existing slot. The writable generation view is a second phase
+// after a changed layout has been observed through the bearer endpoint.
+export const doorLayout=s=>JSON.stringify([s.bindHost??'127.0.0.1',s.routes.map(r=>r.publicBind).sort((a,b)=>a-b)]);
+export function planWindowsDoorPublication(prior,next,fence){
+  const layout=doorLayout(next);
+  if(fence.confirmed===layout&&prior&&doorLayout(prior)===layout&&fence.lastRevision===prior.revision)
+    return {layout,phase:'generation',snapshot:next};
+  if(fence.observed?.layout===layout&&fence.observed.revision===prior?.revision)
+    return {layout,phase:'generation',snapshot:next,advance:true};
+  if(prior&&doorLayout(prior)===layout)return {layout,phase:'topology',snapshot:prior};
+  const routes=next.routes.map(r=>{
+    const previous=prior?.routes.find(p=>p.publicBind===r.publicBind&&p.profile===r.profile);
+    if(previous&&identityKeys.every(k=>previous[k]===r[k]))return r;
+    return {...r,...Object.fromEntries(identityKeys.map(k=>[k,null]))};
+  });
+  return {layout,phase:'topology',snapshot:{...next,routes}};
+}
+
 /** Boot or health alone cannot change a route revision. Call with a read-back store snapshot. */
 export async function publishDoorRoutes(paths,state,config={}){
   if(!state||![1,2].includes(state.schemaVersion)||!isPort(state.hubPort))throw invalid();
@@ -50,9 +69,12 @@ export async function publishDoorRoutes(paths,state,config={}){
       routes.push(slot);
     }
     const next={schema:v2?2:schema,revision:(prior?.revision??0)+1,hubPort:bind.port,remoteEntry,routes,...(v2?{bindHost}:{}),...(posix?{platform}:{})};
-    parse(next,paths);
-    const result=prior&&JSON.stringify({...prior,revision:next.revision})===JSON.stringify(next)?prior:next;
-    if(result===next)await writeFileAtomic(file,JSON.stringify(next)+'\n');
-    return pendingBirth?{...result,pendingBirth}:result;
+    const plan=!posix&&config.windowsFence?planWindowsDoorPublication(prior,next,config.windowsFence):null;
+    const candidate=plan?.snapshot??next;
+    parse(candidate,paths);
+    const changed=candidate!==prior&&(plan?.advance||!prior||JSON.stringify({...prior,revision:candidate.revision})!==JSON.stringify(candidate));
+    const result=changed?candidate:prior;
+    if(changed)await writeFileAtomic(file,JSON.stringify(result)+'\n');
+    return {...result,...(pendingBirth?{pendingBirth}:{}),...(plan?{phase:plan.phase,layout:plan.layout}:{})};
   });
 }
