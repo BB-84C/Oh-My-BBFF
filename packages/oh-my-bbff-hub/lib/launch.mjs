@@ -166,6 +166,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   return {
     handshake,handle:row=>lifecycle?.held(row),close:()=>lifecycle?.close(),
     allowRecovery:()=>managedActors?.allowRecovery(),
+    ...(mac?{async abortStartup(row){return managedActors.abortStartup(row,{...await receipt(row),digest:row.launch.specDigest});}}:{}),
     async retire(row){await lifecycle?.retire(row);if(lifecycle)await retireShutdown(paths,row.launch.generation);await retireGeneration?.(row.launch.generation);},
     hasDirectToken:row=>!!row?.launch&&cachedToken?.gen===row.launch.generation&&validDirectToken(cachedToken.token),
     async directUrl(row,verified){
@@ -194,7 +195,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!row?.launch||!sameIdentity(row.process,candidate))return false;
       try{
         if(!matchesSpec(candidate,await receipt(row)))return false;
-        const proof=linux?await managedActors.adopt(row,{...await receipt(row),digest:row.launch.specDigest}):await actors.adopt(row);if(proof.state!=='owned')return false;
+        const proof=posix?await managedActors.adopt(row,{...await receipt(row),digest:row.launch.specDigest}):await actors.adopt(row);if(proof.state!=='owned')return false;
         return !requireListener||paths.profile==='bbff-dreaming'||(await handshake(row)).state==='verified';
       }catch{return false;}
     },
@@ -206,9 +207,12 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const admin=stock?await stockOverlay?.():null;
       const common=stock?(admin?[files.overlay]:[]):overlayFiles;
       if(posix)await adapter.filesystem(partition?.storageRoot??paths.home);
-      const argv=buildArgv({shim:preload,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...common,files.overlay]:common});
+      // A Darwin slot is useful only for the exact, never-reused generation argv.
+       // Even stock escape keeps a private empty patch when it has no admin patch.
+       const launchFiles=mac&&stock&&!admin?[files.overlay]:common;
+       const argv=buildArgv({shim:preload,entry:resolved.entry,overlay:stock||partition?null:files.overlay,port,heapMiB,authorities:typeof authorities==='function'?authorities():authorities,profile,overlayFiles:partition&&!stock?[...launchFiles,files.overlay]:launchFiles});
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
-      if(!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
+      if(mac||!stock||admin)await writeFile(files.overlay,admin??partition?.overlay??'[]\n',{mode:0o600,flag:'wx'});
       const compositionFiles=stock?common:partition?[...common,files.overlay]:[files.overlay,...common];
       const {warnings,providerIds}=await checkComposition(compositionFiles,partition,row.lastModelProviders?.ids??[]);
       spec.providerIds=providerIds;onModelWarnings(warnings);

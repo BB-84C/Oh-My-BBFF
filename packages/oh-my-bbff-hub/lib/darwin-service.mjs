@@ -4,7 +4,7 @@ import {dirname,join} from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {darwinLabel,renderLaunchAgent} from './darwin-launchd.mjs';
+import {darwinLabel,renderLaunchAgent,launchNotVerified,launchCleanupUnverified} from './darwin-launchd.mjs';
 import {checkedDarwinRoot,darwinPath,darwinPrivateDirectory,darwinServiceId} from './darwin-platform.mjs';
 import {sameDarwinIdentity} from './darwin-native.mjs';
 import {darwinInvalidRegistration,darwinRefusalRecorded,macRefusal,privateDarwinFile,resetDarwinRefusal,serviceRefusalMessage} from './darwin-service-exit.mjs';
@@ -40,13 +40,9 @@ export async function stageDarwinRuntime(paths,role,sources,entry,extras=[]){
 const agentFile=(mgr,label)=>join(mgr.userHome,'Library','LaunchAgents',`${label}.plist`);
 const proofFile=(paths,role)=>join(paths.run,`darwin-${role}-job.json`);
 const missingNode='The registered Node path no longer exists — rerun setup from the current Node installation.';
-const disabledLoginItem='The macOS Login Item is disabled — enable it in System Settings > General > Login Items (Allow in Background), then rerun setup.';
-async function startupError({manager,label,paths,role,exe,info,checkDisabled=true}){
+async function startupError({label,paths,role,exe}){
   if(exe&&!await stat(exe).then(()=>true,e=>{if(['ENOENT','ENOTDIR'].includes(e.code))return false;throw e;}))return missingNode;
-  if(checkDisabled&&await manager.disabled?.(label))return disabledLoginItem;
-  if(info?.exitCode===77)return serviceRefusalMessage;
-  if(info?.exitCode===0)return darwinRefusalRecorded(paths,role,label);
-  return null;
+  return darwinRefusalRecorded(paths,role,label);
 }
 async function checkAgents(dir,uid,{create=false}={}){
   if(create){
@@ -57,29 +53,28 @@ async function checkAgents(dir,uid,{create=false}={}){
   const s=await lstat(dir);if(s.uid!==uid||(s.mode&0o022)!==0)throw Error('Unverified macOS LaunchAgents directory');
 }
 
-export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}){
+export function darwinService({role,home,port,exe,adapter,path,stage,args,ready,setupTimeoutSeconds=90,stopTimeoutMs=8000,free=portIsFree,pause=delay,readPrivate=privateDarwinFile}){
   const {manager}=adapter, paths=hubPaths(home), label=darwinLabel(role,home), id=darwinServiceId(role,home);
   const file=agentFile(manager,label), proofPath=proofFile(paths,role);
   const empty={installed:false,enabled:false,runtime:{running:false,port}};
   let plan;
-  async function observe({diagnostic=false,verifyOnly=false,checkDisabled=true}={}){
-    let info,text,approval,proof;
+  async function observe({diagnostic=false,selfPid,registered,timeoutMs}={}){
+    let enabled,text,approval,proof;
     try{
-      [info,text,approval]=await Promise.all([manager.info(label),privateDarwinFile(file),privateDarwinFile(proofPath)]);
-      if(!info&&text===null&&approval===null)return empty;
+      [enabled,text,approval]=await Promise.all([registered??manager.exists(label),readPrivate(file),readPrivate(proofPath)]);
+      if(!enabled&&text===null&&approval===null)return empty;
       if(!approval||!text)throw macRefusal();
       proof=JSON.parse(approval);
     }catch(error){if(darwinInvalidRegistration(error))throw macRefusal();throw error;}
-    if(proof?.label!==label||proof.role!==role||proof.home!==home||proof.port!==port||proof.exe!==exe||!Array.isArray(proof.argv)||!proof.argv.every(x=>typeof x==='string')||proof.textSha!==sha(text)||!hash.test(proof.release??'')||info&&(info.path!==file||info.program!==exe))throw macRefusal();
-    const identity=info?.pid?await adapter.inspect(info.pid):null;
-    if(info?.pid&&(!identity||identity.ownerId!==`uid:${manager.uid}`||identity.executable!==proof.exe||identity.argv.length!==proof.argv.length+1||!proof.argv.every((x,i)=>x===identity.argv[i+1])))throw macRefusal();
-    const runtime={running:false,port,state:info?.state??'unloaded'};
-    if(identity){
-      Object.assign(runtime,{pid:identity.pid,creationKey:identity.creationKey,listenerMissing:true});
-      if(!verifyOnly){const witness=await ready({identity,id});if(witness)Object.assign(runtime,witness,{running:true,listenerMissing:false});}
-    }
-    if(diagnostic){const error=await startupError({manager,label,paths,role,exe,info,checkDisabled});if(error)runtime.lastStartupError=error;}
-    return {installed:true,enabled:!!info,serviceId:id,runtime,identity,proof,info};
+    if(proof?.label!==label||proof.role!==role||proof.home!==home||proof.port!==port||proof.exe!==exe||!Array.isArray(proof.argv)||!proof.argv.every(x=>typeof x==='string')||proof.textSha!==sha(text)||!hash.test(proof.release??''))throw macRefusal();
+    const witness=enabled&&selfPid===undefined?await ready({id,timeoutMs}):null;
+    const pid=enabled?(selfPid??witness?.pid):null;
+    const identity=pid?await adapter.inspect(pid):null;
+    if(identity&&(!Array.isArray(identity.argv)||identity.parentPid!==1||identity.ownerId!==`uid:${manager.uid}`||identity.executable!==proof.exe||identity.argv[0]!==proof.exe||identity.argv.length!==proof.argv.length+1||!proof.argv.every((x,i)=>x===identity.argv[i+1])))throw macRefusal();
+    const running=!!(witness?.ready&&identity&&identity.creationKey===witness.creationKey&&await adapter.active(identity.pid,identity.creationKey));
+    const runtime={running,port,state:running?'running':enabled?'starting':'unloaded',...(running?{pid:identity.pid,creationKey:identity.creationKey,...(witness.ports?{ports:witness.ports,routeRevision:witness.routeRevision}:{})}: {})};
+    if(diagnostic&&!running){const error=await startupError({label,paths,role,exe});if(error)runtime.lastStartupError=error;}
+    return {installed:true,enabled,serviceId:id,runtime,identity,proof};
   }
   async function install(next){
     const argv=args(next,id), bytes=renderLaunchAgent({label,exe,args:argv,home,cwd:paths.run,log:join(paths.logs,`darwin-${role}.log`),env:{HOME:manager.userHome,PATH:path??darwinPath(exe),BBFF_LAUNCHD_LABEL:label}});
@@ -88,8 +83,20 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
     await writeFileAtomic(file,bytes);await manager.lint(file);
     await writeFileAtomic(proofPath,JSON.stringify({label,role,home,port,exe,argv,textSha:sha(bytes),release:next.digest})+'\n');
   }
-  return async action=>{
-    const state=await observe({diagnostic:action==='status',verifyOnly:action==='verify'});
+  async function unload(identity){
+    // Recheck private file/receipt custody before controlling the exact label.
+    const state=await observe({selfPid:null});
+    if(state.enabled)await manager.bootout(label);
+    if(await manager.exists(label))throw Error('The exact macOS LaunchAgent survived unload');
+    const end=performance.now()+stopTimeoutMs;
+    do{
+      if((!identity||!await adapter.active(identity.pid,identity.creationKey))&&await free(port))return;
+      await pause(100);
+    }while(performance.now()<end);
+    throw Error('The exact macOS LaunchAgent or listener did not stop');
+  }
+  return async (action,selfPid)=>{
+    const state=await observe({diagnostic:action==='status',selfPid:action==='verify'?selfPid:undefined});
     if(['check-empty','status','verify'].includes(action))return state;
     if(action==='install'){
       if(state.installed)return state;
@@ -103,24 +110,30 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
         if(state.enabled||!await portIsFree(port))throw Error('Stop the old macOS LaunchAgent before replacing it');
         await install(next);
       }
-      if(await manager.disabled?.(label))throw Error(disabledLoginItem);
-      if(!state.enabled)await manager.bootstrap(file);
-      else if(state.info?.exitCode===0&&await darwinRefusalRecorded(paths,role,label))await manager.kickstart(label);
-      const end=performance.now()+60000;
-      while(performance.now()<end){
-        const here=await observe({diagnostic:true,checkDisabled:false});
-        if(here.runtime.lastStartupError)throw Error(here.runtime.lastStartupError);
-        if(here.runtime.running)return here.runtime;
-        await delay(250);
+      let lastIdentity=state.identity;
+      try{
+        if(!state.enabled){await resetDarwinRefusal(paths,role);await manager.bootstrap(file);}
+        else if(await darwinRefusalRecorded(paths,role,label)){await resetDarwinRefusal(paths,role);await manager.kickstart(label);}
+        const end=performance.now()+setupTimeoutSeconds*1000;
+        do{
+          const remain=Math.floor(end-performance.now());
+          if(remain<1)break;
+          const here=await observe({diagnostic:true,registered:true,timeoutMs:remain});
+          lastIdentity=here.identity??lastIdentity;
+          if(here.runtime.lastStartupError)throw Error(here.runtime.lastStartupError);
+          if(here.runtime.running&&performance.now()<=end&&await manager.exists(label))return here.runtime;
+          await pause(Math.min(250,Math.max(0,end-performance.now())));
+        }while(performance.now()<end);
+        throw launchNotVerified();
+      }catch(error){
+        try{await unload(lastIdentity);}catch{throw launchCleanupUnverified(error);}
+        throw error;
       }
-      throw Error('The macOS LaunchAgent listener could not be verified before its deadline');
     }
     if(['disable','stop','uninstall'].includes(action)){
       if(!state.installed)return {installed:false,enabled:false,running:false};
-      // bootout removes the exact service registration. No global disabled
-      // override, PID signal, or process-group sweep is needed.
-      if(state.enabled)await manager.bootout(label);
-      if(await manager.info(label)||!await portIsFree(port))throw Error('The exact macOS LaunchAgent or listener did not stop');
+      // No owner-disabled override, PID signal, or process-group sweep.
+      await unload(state.identity);
       if(action==='uninstall'){
         await checkAgents(dirname(file),manager.uid);await unlink(file);await unlink(proofPath);await resetDarwinRefusal(paths,role);
         return {installed:false,enabled:false,running:false};
@@ -132,28 +145,35 @@ export function darwinService({role,home,port,exe,adapter,path,stage,args,ready}
 }
 export function darwinHubService(reg,adapter){
   const {home,config:{hubPort:port},exe,entry,path}=reg, paths=hubPaths(home), cli='bin/oh-my-bbff-hub.mjs';
-  return darwinService({role:'hub',home,port,exe,adapter,path,
+  return darwinService({role:'hub',home,port,exe,adapter,path,setupTimeoutSeconds:reg.config.setupTimeoutSeconds,
     stage:()=>stageDarwinRuntime(paths,'hub',['lib','bin','web','bridge','docs','admin-dist','package.json','cordis.patch.yml'],cli),
     args:(r,id)=>[r.entry,'serve','--port',String(port),'--dsh-entry',entry,'--managed-config',adapter.hubRegistrationPath(home),'--service-id',id],
-    ready:async({identity,id})=>{
+    ready:async({id,timeoutMs=1200})=>{
       try{
-        const r=await readServiceReceipt(home);if(r?.port!==port||r.serviceId!==id||!sameDarwinIdentity(r.id,identity))return null;
-        const origin=`http://127.0.0.1:${port}`, auth=await openAuth(paths,origin.slice(7),{initialize:false});
-        const reply=await fetch(origin+'/api/v1/instances',{redirect:'manual',headers:{Origin:origin,Cookie:await auth.serviceCookie()},signal:AbortSignal.timeout(1200)});
-        return reply.ok&&Array.isArray((await reply.json()).instances)&&adapter.active(identity.pid,identity.creationKey)?{}:null;
+        const r=await readServiceReceipt(home);if(r?.port!==port||r.serviceId!==id||!r.id)return null;
+        const identity=await adapter.inspect(r.id.pid);if(!sameDarwinIdentity(r.id,identity))return null;
+        const candidate={pid:identity.pid,creationKey:identity.creationKey,ready:false};
+        try{
+          const origin=`http://127.0.0.1:${port}`, auth=await openAuth(paths,origin.slice(7),{initialize:false});
+          const reply=await fetch(origin+'/api/v1/hub/native-status',{redirect:'manual',headers:{Origin:origin,Cookie:await auth.serviceCookie(),'x-bbff-hub-service':id},signal:AbortSignal.timeout(Math.min(1200,timeoutMs))});
+          if(!reply.ok){await reply.body?.cancel();return candidate;}
+          const s=await reply.json();
+          return {...candidate,ready:s.pid===identity.pid&&s.creationKey===identity.creationKey};
+        }catch{return candidate;}
       }catch{return null;}
     }});
 }
 export async function verifyDarwinHubInstance(reg,adapter,{port,serviceId,pid=process.pid,env=process.env}={}){
-  const job=await darwinHubService(reg,adapter)('verify');
-  if(!job.installed||!job.enabled||job.serviceId!==serviceId||job.identity?.pid!==pid||reg.config.hubPort!==port||env.BBFF_LAUNCHD_LABEL!==job.proof.label)throw macRefusal();
+  if(env.BBFF_LAUNCHD_LABEL!==darwinLabel('hub',reg.home)||reg.config.hubPort!==port)throw macRefusal();
+  const job=await darwinHubService(reg,adapter)('verify',pid);
+  if(!job.installed||!job.enabled||job.serviceId!==serviceId||job.identity?.pid!==pid)throw macRefusal();
   if(!await portIsFree(port))throw Object.assign(Error('The registered Hub port is busy'),{code:'EADDRINUSE',port});
   return job.identity;
 }
 export async function darwinStartupError(home,role,adapter){
   const {manager}=adapter, label=darwinLabel(role,home), paths=hubPaths(home);
-  const [info,raw]=await Promise.all([manager.info(label),privateDarwinFile(proofFile(paths,role))]);
+  const [raw,text]=await Promise.all([privateDarwinFile(proofFile(paths,role)),privateDarwinFile(agentFile(manager,label))]);
   const proof=JSON.parse(raw);
-  if(proof?.label!==label||proof.home!==home||proof.role!==role||typeof proof.exe!=='string'||info&&(info.path!==agentFile(manager,label)||info.program!==proof.exe))return null;
-  return startupError({manager,label,paths,role,exe:proof.exe,info});
+  if(!text||proof?.label!==label||proof.home!==home||proof.role!==role||typeof proof.exe!=='string'||proof.textSha!==sha(text))return null;
+  return startupError({label,paths,role,exe:proof.exe});
 }

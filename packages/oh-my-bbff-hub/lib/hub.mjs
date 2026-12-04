@@ -396,6 +396,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       if(row(key)?.launch&&!pending.has(key))await checkNextModel(key,{advisory:true});
     }
   }
+  const startupBudget=adapter.platform==='darwin'?{startupMs:(options.registration?.config.setupTimeoutSeconds??90)*1000}:{};
   async function attach(key){
     if(supervisors.has(key))return;
     if(copy(key))try{await ensureCopyPatch(key);}catch(e){copyPatchIssues.set(key,actionReasons[e.code]??actionReasons.COPY_STORAGE_UNVERIFIED);onError(e);}
@@ -418,7 +419,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       return base.probe(r,identity);
     }};
     opsByName.set(key,ops);
-    supervisors.set(key,makeSupervisor({store,ops:{...ops,verifyNextLaunch:()=>checkNextModel(key)},profile:key,exclusive,memoryLimit:options.memoryLimit}));
+    supervisors.set(key,makeSupervisor({store,ops:{...ops,verifyNextLaunch:()=>checkNextModel(key)},profile:key,exclusive,memoryLimit:options.memoryLimit,...startupBudget}));
   }
   async function attachWorker(){
     if(options.dreamingControl){workerControl=options.dreamingControl;return;}
@@ -459,7 +460,7 @@ async function makeFleet({paths,store,adapter,devices,port,connectionConfig,onEr
       return result;
     }};
     const ops={...base,verifyNextLaunch:()=>checkNextModel(DREAMING_PROFILE),preflight:async r=>{await authorized(DREAMING_PROFILE,{start:true});await assertConcurrency(DREAMING_PROFILE);return base.preflight(r);}};
-    workerSupervisor=makeSupervisor({store:workerStore,ops,profile:DREAMING_PROFILE,exclusive,memoryLimit:options.memoryLimit});
+    workerSupervisor=makeSupervisor({store:workerStore,ops,profile:DREAMING_PROFILE,exclusive,memoryLimit:options.memoryLimit,...startupBudget});
   }
   async function dreaming(viewer){
     const runtime=workerSupervisor?.view(), status=runtime?.status??(workerControl?'READY':'STOPPED');
@@ -1092,7 +1093,7 @@ export async function serveHub({home=resolveDshHome(),port=HUB_PORT,adapter=plat
       }catch{return null;}
     }});
   let browserServer=null,browser={host:'127.0.0.1',port,separate:false}, httpReady=false,legacyModelAudit,legacyModelWarnings=[];
-  const api=makeHttpServer({mcp,ready:()=>httpReady,port:()=>port,browserPort:()=>browser.port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,drain:()=>close(),
+  const api=makeHttpServer({mcp,ready:()=>httpReady,port:()=>port,browserPort:()=>browser.port,profile:()=>profile,auth:()=>auth,revision:()=>store?.snapshot().revision??null,onError,serviceId,nativeStatus:options.nativeStatus,drain:()=>close(),
     devices:()=>devices,remote:()=>fleet?.remote()??({pairingUrl:pairingUrls()[0]??null,pairingUrls:pairingUrls(),connections:store?{...effectiveConnections(connectionConfig,store.snapshot()),revision:String(store.snapshot().revision),ports:{hub:port,instances:[{profile,port:gatePort??null}]}}:null}),
     multi:()=>fleet,cutover:()=>cutover,profileSetup:()=>profileSetup,
     published:host=>fleet?fleet.published(host):(()=>{const web=controlRoutes.get(host);return web&&{authority:host,scheme:web.scheme};})(),

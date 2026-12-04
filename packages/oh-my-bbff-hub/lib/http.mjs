@@ -13,7 +13,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,onError=()=>{}}){
+export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,nativeStatus,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,onError=()=>{}}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -98,6 +98,10 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
         const revoke=method==='POST'&&/^\/api\/v1\/devices\/[\da-f-]{36}\/revoke$/.test(path);
         const stop=method==='POST'&&/^\/api\/v1\/(?:instances|profiles)\/[\w.-]{1,64}\/actions$/.test(path)&&(await body())?.action==='stop';
         if(!revoke&&!stop)return send(res,409,{code:'ACTION_PENDING',message:'Profile setup is still being verified.'});
+      }
+      if(method==='GET'&&path==='/api/v1/hub/native-status'&&nativeStatus){
+        if(!control||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
+        return send(res,200,nativeStatus());
       }
       if(method==='POST'&&path==='/api/v1/hub/shutdown'){
         if(!control||!drain||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});

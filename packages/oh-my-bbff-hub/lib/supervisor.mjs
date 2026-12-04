@@ -20,6 +20,9 @@ const startCauses={
   ACTION_PENDING:'Another profile action has not finished.',START_PROFILE_UNAVAILABLE:'The profile directory could not be verified.',
   START_RUNTIME_UNSUPPORTED:'The installed DSH version could not be verified.',START_LAUNCH_UNVERIFIED:'The new generation is awaiting exact identity verification.',
   START_ENDPOINT_UNVERIFIED:'The process is present but its endpoint did not become ready.',
+  LAUNCHD_START_UNVERIFIED:'The macOS LaunchAgent is not yet verified. Check dsh bbff-hub status.',
+  LAUNCHD_START_REFUSED:'macOS did not start the LaunchAgent. Check System Settings → General → Login Items & Extensions (Allow in Background), then retry.',
+  LAUNCHD_CLEANUP_UNVERIFIED:'The macOS LaunchAgent cleanup could not be verified. Check dsh bbff-hub status.',
   START_UNVERIFIED:'Hub could not verify this instance start.',
   MODEL_PROVIDER_UNAVAILABLE:'A required model provider is missing from this profile.',
   MODEL_OVERLAY_DUPLICATE:'A user overlay replaces a provider configuration in the same file.',
@@ -38,7 +41,7 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
-  let blocked=null;
+  let blocked=null, awaitingEndpoint=null;
   async function issue(raw,phase,{recheck=false,detail}={}){
     const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row(), generation=r.launch?.generation??null;
     const attempts=blocked?.generation===generation?blocked.attempts+1:1;
@@ -64,12 +67,15 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
       await update(r=>{r.backendPort=spec.port;r.launch={generation:gen,preparedAtUtc:iso(now()),specDigest:spec.digest,...(Array.isArray(spec.providerIds)?{modelProviderIds:spec.providerIds}:{}),...(spec.activationDigest?{activationDigest:spec.activationDigest,storageRoot:spec.storageRoot}:{})};r.retry.nextAttemptAtUtc=null;delete r.startIssue;});
       blocked=null;status='STARTING';lastError=null;resetObservations();
       const observed=await ops.spawn(spec);
-      if(observed)await update(r=>{r.process=observed;});
+      if(observed){
+        await update(r=>{r.process=observed;});
+        if(ops.abortStartup)awaitingEndpoint={gen,deadline:now()+startupMs};
+      }
       return true;
     }catch(e){
       // Preserve the intent until an exact later check identifies this actor
       // or proves it exited. A timeout alone does not permit a replacement.
-      if(row().launch){await issue('START_LAUNCH_UNVERIFIED','reconcile');status='STARTING';}
+      if(row().launch){await issue(e.code?.startsWith('LAUNCHD_')?e.code:'START_LAUNCH_UNVERIFIED','reconcile');status='STARTING';}
       else if(e.code?.startsWith('MODEL_')){await issue(e.code,'prepare',{recheck:true,detail:e.startDetail});status='BLOCKED';}
       else{const r=await issue(e.code,'prepare');await fail(r.message);}
       return false;
@@ -114,6 +120,16 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
     if(r.desired==='stopped'){await stopGeneration('stop');return;}
     firstProbe??=now();
     let sample;try{sample=await ops.probe(r,found.identity);}catch{sample={healthy:false,rss:null};}
+    if(awaitingEndpoint?.gen===r.launch.generation){
+      if(!sample.healthy&&now()>=awaitingEndpoint.deadline){
+        const issueCode='LAUNCHD_START_UNVERIFIED';
+        try{await ops.abortStartup(r);}
+        catch{await issue('LAUNCHD_CLEANUP_UNVERIFIED','endpoint',{recheck:true});status='BLOCKED';return;}
+        awaitingEndpoint=null;
+        const result=await issue(issueCode,'endpoint');await fail(result.message);return;
+      }
+      if(sample.healthy)awaitingEndpoint=null;
+    }
     rss=sample.rss??null;
     if(memoryLimit&&rss!==null){if(rss>memoryLimit){if(++over>=3)memoryAlert=true;}else if(rss<memoryLimit*0.9){over=0;memoryAlert=false;}}
     if(sample.healthy){

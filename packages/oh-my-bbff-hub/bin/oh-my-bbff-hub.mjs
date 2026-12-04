@@ -14,6 +14,7 @@ import {realpath} from 'node:fs/promises';
 import {platformAdapter,sameIdentity} from '../lib/platform.mjs';
 import {linuxManagedRefusal,linuxManagedRefusalExit} from '../lib/linux-platform.mjs';
 import {darwinLabel} from '../lib/darwin-binding.mjs';
+import {darwinLaunchctlSpawns} from '../lib/darwin-launchd.mjs';
 import {darwinInvalidRegistration,darwinRefusalExit,darwinRefusalText,darwinRefused,macRefusal,resetDarwinRefusal} from '../lib/darwin-service-exit.mjs';
 const commands=['setup','uninstall','status','pair'];
 const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
@@ -75,7 +76,8 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   }:undefined;
   const startup=registration?await (await import('../lib/cutover-native.mjs')).runCutoverWorker({home,port:cfg.hubPort,registration,serviceId,managedIdentity}):null;
   const overlays=startup?.phase==='applied'?startup.exact.input.overlayFiles:cfg?.overlayFiles;
-  const hub=await serveHub({home,registration,approvedRecycle,approvedBootstrapRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
+  const nativeStatus=mac&&managedIdentity?()=>({pid:managedIdentity.pid,creationKey:managedIdentity.creationKey,launchctlSpawns:darwinLaunchctlSpawns()}):undefined;
+  const hub=await serveHub({home,registration,nativeStatus,approvedRecycle,approvedBootstrapRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
   process.once('SIGINT',()=>void hub.close());process.once('SIGTERM',()=>void hub.close());
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }

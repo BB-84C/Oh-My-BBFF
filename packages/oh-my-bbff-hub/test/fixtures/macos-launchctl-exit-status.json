@@ -1,0 +1,67 @@
+{
+  "provenance": {
+    "macos26": "macOS 26.5.2 ARM64 Aqua, sanitised lifecycle captures",
+    "macos15": "macOS 15.8.2 (24H232) ARM64 Aqua, GitHub Actions run 47423091557"
+  },
+  "macos26": {
+    "jobs": [
+      {
+        "code": 0,
+        "stdout": "gui/502/com.oh-my-bbff.door.1234567890abcdef = {\n\tpath = /Users/fixture/bbff-hub-xplat/mac-kit/.bbff-mac-run-fixture/keep-Web % $ 中文 &/Library/LaunchAgents/com.oh-my-bbff.door.1234567890abcdef.plist\n\ttype = LaunchAgent\n\tstate = xpcproxy\n\tprogram = /opt/homebrew/Cellar/node/25.2.1/bin/node\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n}",
+        "stderr": ""
+      },
+      {
+        "code": 0,
+        "stdout": "gui/502/com.oh-my-bbff.door.1234567890abcdef = {\n\tpath = /Users/fixture/bbff-hub-xplat/mac-kit/.bbff-mac-run-fixture/keep-Web % $ 中文 &/Library/LaunchAgents/com.oh-my-bbff.door.1234567890abcdef.plist\n\ttype = LaunchAgent\n\tstate = running\n\tprogram = /opt/homebrew/Cellar/node/25.2.1/bin/node\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n}",
+        "stderr": ""
+      },
+      {
+        "code": 0,
+        "stdout": "gui/502/com.oh-my-bbff.door.1234567890abcdef = {\n\tpath = /Users/fixture/bbff-hub-xplat/mac-kit/.bbff-mac-run-fixture/copy-reset-Web % $ 中文 &/Library/LaunchAgents/com.oh-my-bbff.door.1234567890abcdef.plist\n\ttype = LaunchAgent\n\tstate = SIGTERMed\n\tprogram = /opt/homebrew/Cellar/node/25.2.1/bin/node\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n}",
+        "stderr": ""
+      }
+    ]
+  },
+  "macos15": {
+    "printGui": {
+      "code": 0,
+      "stdout": "gui/502 = {\n\t}\n\n\n\t}\n\n\t}\n\n\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\t\t}\n\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\t\t}\n\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\n\t}\n\n\t}\n\n\t}\n\n\t}\n\n}\n",
+      "stderr": ""
+    },
+    "printRunningJob": {
+      "code": 0,
+      "stdout": "gui/502/com.oh-my-bbff.ci-format.fixture = {\n\tpath = /path/to/fixture.plist\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /bin/sh\n\t}\n\n\t}\n\n\t}\n\n\t}\n\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n\n\t}\n\n}\n",
+      "stderr": ""
+    },
+    "printExitedJob": {
+      "code": 0,
+      "stdout": "gui/502/com.oh-my-bbff.ci-format.fixture = {\n\tpath = /path/to/fixture.plist\n\ttype = LaunchAgent\n\tstate = not running\n\n\tprogram = /bin/sh\n\t}\n\n\t}\n\n\t}\n\n\t}\n\n\truns = 1\n\tlast exit code = 77: EX_NOPERM\n\n\t}\n\n}\n",
+      "stderr": ""
+    },
+    "printAbsentJob": {
+      "code": 113,
+      "stdout": "",
+      "stderr": "Bad request.\nCould not find service \"com.oh-my-bbff.ci-format-missing.fixture\" in domain for user gui: 502\n"
+    },
+    "printDisabled": {
+      "code": 0,
+      "stdout": "\n\tdisabled services = {\n\t\t\"com.example.redacted.1\" => disabled\n\t\t\"com.example.redacted.2\" => disabled\n\t\t\"com.example.redacted.3\" => disabled\n\t\t\"com.example.redacted.4\" => disabled\n\t\t\"com.example.redacted.5\" => disabled\n\t}\n",
+      "stderr": ""
+    },
+    "getenvAbsent": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "bootstrapStatus": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "bootoutStatus": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  }
+}

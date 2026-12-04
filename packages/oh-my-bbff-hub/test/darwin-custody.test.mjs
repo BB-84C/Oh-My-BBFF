@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,realpath,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {join} from 'node:path';
+import {readFileSync,constants} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {basename,join,posix} from 'node:path';
 import {decodeBSDInfo,decodeProcargs2,decodeShortBSDInfo,decodeUniqueInfo,darwinBirthPattern} from '../lib/darwin-native.mjs';
 import {darwinInvalidRegistration,darwinRefusalExit} from '../lib/darwin-service-exit.mjs';
 import {assertDarwinFilesystem,darwinPathKey,darwinInventory} from '../lib/darwin-platform.mjs';
 import {ownedDescendants} from '../lib/cutover.mjs';
 import {darwinGenerations} from '../lib/darwin-generation.mjs';
+import {darwinService,verifyDarwinHubInstance} from '../lib/darwin-service.mjs';
+import {makeSupervisor} from '../lib/supervisor.mjs';
 import {darwinLabel} from '../lib/darwin-binding.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 
@@ -70,22 +74,113 @@ test('Darwin storage classifies the verified parent using a local APFS/HFS name'
   }finally{await rm(root,{recursive:true});}
 });
 
-test('Darwin stop will signal only the exact verified generation label, never a reused PID',async()=>{
-  const home='/Users/fixture/sandbox', paths={...hubPaths(home),home}, gen='956f7f85-d71e-4489-90ba-22d85311dd2d', exe='/usr/local/bin/node';
-  const spec={generation:gen,exe,args:['/fixture/bin.js'],digest:'f'.repeat(64)};
-  const identity={pid:17,platform:'darwin',creationKey:'darwin:94cb6083-1c14-45d3-9f26-70013952dcea:128000000',ownerId:'uid:502',sessionId:19,executable:exe,argv:[exe,...spec.args],commandLine:JSON.stringify([exe,...spec.args])};
-  const row={launch:{generation:gen,specDigest:spec.digest},process:identity};
-  const label=darwinLabel('dsh',paths.home,gen), file=paths.generation(gen).receipt.replace(/\.json$/,'.launchd.plist'), bytes='same private plist';
-  const actor={label,identity,plistSha:createHash('sha256').update(bytes).digest('hex')};
-  for(const mode of ['owned','reused','missing-custody','changed-label','gone','kill-race','kill-failed']){
-    const stops=[];let live=mode==='reused'?{...identity,creationKey:identity.creationKey.replace(/128000000$/,'129000000')}:mode==='gone'?null:identity;
-    const adapter={active:(pid,key)=>live?.pid===pid&&live.creationKey===key,watch:()=>({active:()=>live?.creationKey===identity.creationKey,close(){}}),inspect:()=>live,
-      manager:{uid:502,info:async()=>mode==='gone'?null:{pid:17,runs:mode==='changed-label'?2:1,path:file,program:exe,state:'running'},kill:async label=>{stops.push(label);if(mode!=='kill-failed')live=null;if(mode.startsWith('kill-'))throw Error('macOS launchctl kill rejected');}}};
-    const impl=darwinGenerations({paths,adapter,graceful:async()=>({ack:false}),matches:r=>r?.executable===exe,readActor:async()=>mode==='missing-custody'?null:actor,readBytes:async()=>bytes});
-    const stop=()=>impl.stop(row,spec);
+const home='/Users/fixture/sandbox', paths={...hubPaths(home),home}, gen='956f7f85-d71e-4489-90ba-22d85311dd2d', exe='/usr/local/bin/node';
+const spec={generation:gen,exe,args:['/fixture/bin.js'],digest:'f'.repeat(64),port:54321};
+const identity={pid:17,parentPid:1,platform:'darwin',creationKey:'darwin:94cb6083-1c14-45d3-9f26-70013952dcea:128000000',ownerId:'uid:502',sessionId:19,executable:exe,argv:[exe,...spec.args],commandLine:JSON.stringify([exe,...spec.args])};
+const row={launch:{generation:gen,specDigest:spec.digest},backendPort:spec.port,process:identity};
+const label=darwinLabel('dsh',paths.home,gen), bytes='same private plist';
+const plistSha=createHash('sha256').update(bytes).digest('hex');
+const intent={label,generation:gen,specDigest:spec.digest,plistSha};
+const slot={label,generation:gen,ppid:1,pid:identity.pid};
+const actor={version:2,platform:'darwin',...intent,identity};
+const fixture=(mode='owned')=>{
+  const events=[];
+  let exists=true, live=mode==='reused'?{...identity,creationKey:identity.creationKey.replace(/128000000$/,'129000000')}:mode==='cross-boot'?{...identity,creationKey:identity.creationKey.replace('94cb','aacc')}:mode==='gone'?null:identity;
+  const active=(pid,key)=>{events.push(['active',pid,key]);return live?.pid===pid&&live.creationKey===key;};
+  const adapter={active,privateDirectory:async()=>{},watch:(pid,key)=>active(pid,key)?{active:()=>active(pid,key),close(){}}:null,inspect:()=>live,
+    manager:{uid:502,exists:async x=>{assert.equal(x,label);events.push(['exists']);return exists;},bootout:async x=>{assert.equal(x,label);events.push(['bootout',x]);if(mode==='bootout-failed')throw Error('macOS launchctl bootout rejected');exists=false;if(mode!=='lingering-birth')live=null;},kill:()=>assert.fail('Never send a bare signal')}};
+  const readBytes=async f=>f.endsWith('.plist')?bytes:basename(f)==='intent.json'?JSON.stringify({...intent,...(['changed-label','unproved-intent'].includes(mode)?{plistSha:'bad'}:{})}):mode==='missing-slot'?null:mode==='partial-slot'?'{':JSON.stringify(slot);
+  const impl=darwinGenerations({paths,adapter,graceful:async()=>({ack:false}),matches:r=>r?.executable===exe,readActor:async()=>['missing-custody','missing-slot','partial-slot','unproved-intent'].includes(mode)?null:actor,readBytes,stopTimeoutMs:0,pause:async()=>{},free:async p=>{assert.equal(p,spec.port);events.push(['port-free']);return mode!=='occupied-port';}});
+  return {impl,events};
+};
+
+test('Darwin force-stop drains only its proved label, native birth, and listener',async()=>{
+  for(const mode of ['owned','reused','cross-boot','missing-custody','changed-label','gone','bootout-failed','lingering-birth','occupied-port']){
+    const {impl,events}=fixture(mode), stop=()=>impl.stop(row,spec);
     if(mode==='owned')assert.equal((await stop()).mode,'forced');
-    else if(['gone','kill-race'].includes(mode))assert.equal((await stop()).mode,'gone');
+    else if(mode==='gone')assert.equal((await stop()).mode,'gone');
     else await assert.rejects(stop(),/macOS/);
-    assert.deepEqual(stops,mode==='owned'||mode.startsWith('kill-')?[label]:[]);
+    const boot=events.filter(([task])=>task==='bootout');
+    assert.deepEqual(boot,['owned','gone','bootout-failed','lingering-birth','occupied-port'].includes(mode)?[['bootout',label]]:[],mode);
+    if(['owned','gone'].includes(mode))assert.deepEqual(events.slice(-3),[['exists'],['active',identity.pid,identity.creationKey],['port-free']],mode);
+  }
+});
+
+test('Darwin recovery without process custody can drain a hash-bound generation once',async()=>{
+  for(const mode of ['missing-slot','partial-slot','unproved-intent']){
+    const {impl,events}=fixture(mode), saved={...row,process:null};
+    const result=await impl.adopt(saved,spec);
+    assert.equal(result.state,mode==='unproved-intent'?'unknown':'gone');
+    assert.equal(events.some(([kind])=>kind==='bootout'),mode!=='unproved-intent');
+    const before=events.length;
+    assert.equal((await impl.adopt(saved,spec)).state,'unknown');
+    assert.equal(events.length,before,'No correctness poll on an already checked generation');
+  }
+  for(const mode of ['reused','cross-boot']){
+    const {impl,events}=fixture(mode);
+    assert.equal((await impl.adopt(row,spec)).state,'gone');
+    assert.ok(events.every(([kind])=>kind==='active'),'A dead saved birth is not the live replacement');
+  }
+});
+
+test('Darwin preload writes only an exclusive root generation slot and never breaks startup',()=>{
+  const source=readFileSync(new URL('../lib/linux-dsh-shutdown.cjs',import.meta.url),'utf8');
+  const pathname=`/Users/fixture/.darwin-launch-${gen}/slot.json`;
+  for(const mode of ['root','fork','dump-config','existing','slot-symlink','dir-symlink','ancestor-symlink','missing-dir','wrong-label','linux']){
+    const env={BBFF_DARWIN_SPAWN_SLOT:pathname,BBFF_HUB_GENERATION:gen,BBFF_LAUNCHD_LABEL:mode==='wrong-label'?'com.example.foreign':label};
+    const calls=[];
+    const fs={constants,lstatSync(dir){assert.equal(dir,posix.dirname(pathname));if(mode==='missing-dir')throw Error('ENOENT');return {isDirectory:()=>true,isSymbolicLink:()=>mode==='dir-symlink',uid:502,mode:0o700};},
+      realpathSync:{native:dir=>mode==='ancestor-symlink'?'/elsewhere':dir},openSync(file,flags,perm){
+        assert.equal(file,pathname);assert.equal(flags,constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW|constants.O_WRONLY);assert.equal(perm,0o600);
+        calls.push('open');if(['existing','slot-symlink'].includes(mode))throw Error('EEXIST');return 42;
+      },writeFileSync(fd,text){assert.equal(fd,42);assert.deepEqual(JSON.parse(text),slot);calls.push('write');},closeSync(fd){assert.equal(fd,42);calls.push('close');}};
+    runInNewContext(source,{require:id=>id==='node:fs'?fs:posix,process:{env,pid:17,ppid:['fork','dump-config'].includes(mode)?2:1,getuid:()=>502,platform:mode==='linux'?'linux':'darwin'}});
+    assert.equal(env.BBFF_DARWIN_SPAWN_SLOT,undefined);
+    assert.deepEqual(calls,mode==='root'?['open','write','close']:['existing','slot-symlink'].includes(mode)?['open']:[],mode);
+  }
+});
+
+
+test('Darwin services prove readiness by witness and clean up the exact label on timeout or bootstrap refusal',async()=>{
+  const role='hub', serviceLabel=darwinLabel(role,home), exe=process.execPath, argv=['/fixture/entry.mjs'], release='e'.repeat(64);
+  const proof={label:serviceLabel,role,home,exe,argv,port:spec.port,textSha:plistSha,release};
+  for(const mode of ['verified','timeout','bootstrap-refused','bad-proof','wrong-parent','wrong-birth']){
+    let enabled=mode!=='bootstrap-refused', alive=true;const events=[];
+    const expected={...identity,executable:exe,argv:[exe,...argv]};
+    const adapter={inspect:()=>({...expected,parentPid:mode==='wrong-parent'?2:1}),active:()=>alive,manager:{uid:502,userHome:home,
+      exists:async x=>{events.push('exists');assert.equal(x,serviceLabel);return enabled;},
+      bootstrap:async()=>{events.push('bootstrap');enabled=true;throw Object.assign(Error('Login Items & Extensions'),{code:'LAUNCHD_START_REFUSED'});},
+      bootout:async x=>{events.push('bootout');assert.equal(x,serviceLabel);enabled=false;alive=false;}}};
+    const run=darwinService({role,home,port:spec.port,exe,adapter,stage:async()=>({digest:release}),setupTimeoutSeconds:0.018,pause:()=>new Promise(r=>setTimeout(r,4)),free:async()=>{events.push('port');return !alive;},
+      readPrivate:async f=>f.endsWith('.plist')?bytes:JSON.stringify({...proof,...(mode==='bad-proof'?{textSha:release}:{})}),
+      ready:async({timeoutMs})=>{events.push('witness');if(timeoutMs!==undefined)assert.ok(timeoutMs<=18);return {pid:identity.pid,creationKey:mode==='wrong-birth'?'foreign':identity.creationKey,ready:!['timeout','bootstrap-refused'].includes(mode)};}});
+    if(mode==='verified'){
+      assert.equal((await run('start')).creationKey,identity.creationKey);
+      assert.deepEqual(events,['exists','witness']);
+    }else{
+      const code=mode==='bootstrap-refused'?'LAUNCHD_START_REFUSED':['bad-proof','wrong-parent'].includes(mode)?'LAUNCHD_MANAGED_INSTANCE_UNVERIFIED':'LAUNCHD_START_UNVERIFIED';
+      await assert.rejects(run('start'),{code});
+      const cleaned=!['bad-proof','wrong-parent'].includes(mode);
+      assert.equal(events.includes('bootout'),cleaned);
+      if(cleaned){assert.equal(enabled,false);assert.equal(events.at(-1),'port');assert.equal(events.filter(x=>x==='exists').length,3);}
+    }
+  }
+  await assert.rejects(verifyDarwinHubInstance({home,config:{hubPort:spec.port}},{manager:{exists:()=>assert.fail('Wrong environment label must be rejected before launchctl')}},{port:spec.port,env:{}}),{code:'LAUNCHD_MANAGED_INSTANCE_UNVERIFIED'});
+});
+
+test('Darwin DSH readiness timeout drains before retiring and retains a typed status',async()=>{
+  for(const blocked of [false,true]){
+    const state={instances:{web:{desired:'stopped',process:null,launch:null,retry:{consecutiveFailures:0}}}};
+    let now=0;const events=[];
+    const ctl=makeSupervisor({startupMs:5000,now:()=>now,store:{snapshot:()=>state,update:async fn=>fn(state.instances.web)},ops:{
+      preflight:async()=>{},prepare:async()=>spec,spawn:async()=>identity,reconcile:async()=>({state:'owned',identity}),probe:async()=>({healthy:false}),
+      abortStartup:async()=>{events.push('drain');if(blocked)throw Error('still alive');},retire:async()=>events.push('retire')}});
+    assert.equal(await ctl.action('start'),true);
+    now=4999;await ctl.tick();assert.equal(ctl.view().status,'STARTING');assert.deepEqual(events,[]);
+    now=5000;await ctl.tick();assert.equal(ctl.view().status,blocked?'BLOCKED':'BACKOFF');
+    assert.equal(ctl.view().startIssue.code,blocked?'LAUNCHD_CLEANUP_UNVERIFIED':'LAUNCHD_START_UNVERIFIED');
+    assert.equal(!!state.instances.web.launch,blocked);
+    assert.deepEqual(events,blocked?['drain']:['drain','retire']);
+    await ctl.close();
   }
 });

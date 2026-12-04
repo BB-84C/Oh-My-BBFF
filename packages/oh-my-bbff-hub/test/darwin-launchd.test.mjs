@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {darwinLabel,renderLaunchAgent,parseLaunchctlJob,makeLaunchd} from '../lib/darwin-launchd.mjs';
+import {darwinLabel,renderLaunchAgent,makeLaunchd,darwinLaunchctlSpawns} from '../lib/darwin-launchd.mjs';
 
 const home='/Users/fixture/Isolated % $ 中文 & <';
 const label=darwinLabel('dsh',home,'9b19d2b1-f8cb-4146-832d-5a58ab1d8bbb');
@@ -26,83 +26,52 @@ test('LaunchAgents use literal XML tokens and non-restarting, one-shot generatio
   assert.doesNotMatch(service,/LaunchOnlyOnce/);
 });
 
-// Field/indentation pattern from macOS launchctl print captures in LaunchMon's
-// launchctl-print-output-explained guide, adapted to synthetic paths and PID.
-const running=`${target} = {\n\tactive count = 1\n\tpath = ${home}/${label}.plist\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /usr/local/bin/node\n\targuments = {\n\t\t/usr/local/bin/node\n\t\t${home}/entry.mjs\n\t}\n\tinherited environment = {\n\t\tIGNORED => fixture-only\n\t}\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n\tproperties = runatload | abandon process group\n}\n`;
-
-test('launchctl print decoder ignores env and refuses ambiguity or wrong target',()=>{
-  const expected={target,path:`${home}/${label}.plist`,program:'/usr/local/bin/node',type:'LaunchAgent',state:'running',runs:1,pid:1907,exitCode:null};
-  assert.deepEqual(parseLaunchctlJob(running,target),expected);
-  assert.deepEqual(parseLaunchctlJob(running.replace('\tpid = 1907\n','').replace('running','not running').replace('(never exited)','77: EX_NOPERM'),target),{...expected,state:'not running',pid:null,exitCode:77});
-  assert.throws(()=>parseLaunchctlJob(running.replace('\tpid = 1907','\tpid = 1907\n\tpid = 1908'),target),/ambiguous/i);
-  assert.throws(()=>parseLaunchctlJob(running,`gui/503/${label}`),/unverified/i);
-  assert.throws(()=>parseLaunchctlJob(running.replace('\tpid = 1907\n',''),target),/unverified/i);
-});
-
-test('launchd distinguishes verified absence, unavailable domain, and missing referenced vars',async()=>{
-  let denied=false;const called=[];
-  const execute=async(file,args)=>{
-    called.push([file,args]);const [op,item]=args;
-    if(op==='print-disabled')return {stdout:`disabled services = {\n\t"${label}" => ${denied?'disabled':'enabled'}\n\t"com.apple.unrelated" => disabled\n}\n`};
-    if(op==='getenv')return {stdout:item==='FIX_AVAILABLE'?'never expose fixture value\n':''};
-    if(op==='print'&&item==='gui/502'&&!denied)return {stdout:'gui/502 = {\n}\n'};
-    throw Object.assign(Error('private command details'),{code:113,stderr:`Could not find service "${label}" in domain for user gui: 502\n`});
-  };
-  const mgr=makeLaunchd({uid:502,userHome:'/Users/fixture',execute});
-  assert.equal(await mgr.info(label),null);assert.equal(await mgr.disabled(label),false);
-  denied=true;assert.equal(await mgr.disabled(label),true);await assert.rejects(mgr.info(label),{code:'LAUNCHD_GUI_REQUIRED'});
-  const config='- id: model\n  config:\n    apiKey: "${env:FIX_REQUIRED}"\n    optional: !!js process.env.FIX_OPTIONAL ?? "fallback"\n    altKey: "${env:FIX_AVAILABLE}"\n    path: "${env:PATH}"\n';
-  await assert.rejects(mgr.checkEnvironment(config,{PATH:'/bin'}),e=>e.code==='LAUNCHD_ENVIRONMENT_MISSING'&&e.message.includes('FIX_REQUIRED')&&!e.message.includes('fixture value'));
-  assert.deepEqual(await mgr.checkEnvironment(config.replace('FIX_REQUIRED','FIX_AVAILABLE'),{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_UNVERIFIED',message:'macOS LaunchAgent environment could not verify: FIX_OPTIONAL'});
-  assert.ok(called.every(([file])=>file==='/bin/launchctl'));
-});
-
 const fixture=name=>JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`,import.meta.url),'utf8'));
-const observed=fixture('macos-26.5.2-command-formats'), observedRetry=fixture('macos-26.5.2-retry-format');
-const observedLabel='com.oh-my-bbff.hub.1234567890abcdef', missingLabel='com.oh-my-bbff.hub.fedcba0987654321';
-const observedTarget='gui/502/'+observedLabel;
+const capture=fixture('macos-launchctl-exit-status');
+const old=fixture('macos-26.5.2-command-formats');
+const scheduled=fixture('macos-26.5.2-retry-format');
+const goneLabel='com.oh-my-bbff.hub.fedcba0987654321';
+const opaque=code=>Object.defineProperties({code},{stdout:{get(){throw Error('stdout read');}},stderr:{get(){throw Error('stderr read');}}});
+const result=x=>{if(x.code!==0)throw x;return x;};
 
-async function verifyObservedContext(context){
-  const sample=observed[context];
-  let disabled=sample.disabled.stdout;
-  const commands={
-    [`print gui/502`]:sample.domain,
-    [`print ${observedTarget}`]:sample.job,
-    [`print gui/502/${missingLabel}`]:sample.missingJob,
-    'getenv FIX_MISSING':sample.getenvMissing,
-    'bootstrap gui/502 /fixture/job.plist':observed.ssh.bootstrap,
-    [`bootout ${observedTarget}`]:observed.ssh.bootout,
-    [`kickstart gui/502/${missingLabel}`]:observed.ssh.kickstartMissing,
-    [`kill SIGKILL gui/502/${missingLabel}`]:observed.ssh.killMissing,
-  };
-  const execute=async(file,args)=>{
-    const key=args.join(' '), entry=file==='/usr/bin/plutil'?sample.lint:key==='print-disabled gui/502'?{...sample.disabled,stdout:disabled}:commands[key];
-    assert.ok(entry,'Unspecified fixture command: '+key);
-    if(entry.code)throw Object.assign(Error('private launchctl error'),entry);
-    return entry;
-  };
-  const mgr=makeLaunchd({uid:502,userHome:'/Users/fixture',execute});
-  await mgr.preflight();
-  assert.deepEqual(await mgr.info(observedLabel),{target:observedTarget,path:'/Users/fixture/bbff-hub-xplat/format-fixture.plist',program:'/opt/homebrew/Cellar/node/25.2.1/bin/node',type:'LaunchAgent',state:'running',runs:1,pid:1907,exitCode:null});
-  assert.equal(await mgr.info(missingLabel),null);
-  assert.equal(parseLaunchctlJob(observed.ssh.jobExited.stdout,observedTarget).exitCode,77);
-  const throttled=parseLaunchctlJob(observedRetry.ssh.jobExited.stdout,observedTarget);
-  assert.equal(throttled.state,'spawn scheduled');assert.equal(throttled.pid,null);
-  assert.throws(()=>parseLaunchctlJob(sample.job.stdout.replace('state = running','state = unknown'),observedTarget),{code:'LAUNCHD_JOB_UNVERIFIED'});
-  assert.throws(()=>parseLaunchctlJob(sample.job.stdout.replace('state = running','state = running\n\tstate = not running'),observedTarget),{code:'LAUNCHD_JOB_UNVERIFIED'});
-  await mgr.lint('/fixture/job.plist');await mgr.bootstrap('/fixture/job.plist');await mgr.bootout(observedLabel);
-  await assert.rejects(mgr.kickstart(missingLabel),{code:'LAUNCHD_CONTROL_FAILED'});
-  await assert.rejects(mgr.kill(missingLabel),{code:'LAUNCHD_CONTROL_FAILED'});
-  await assert.rejects(mgr.checkEnvironment('key: "${env:FIX_MISSING}"'),{code:'LAUNCHD_ENVIRONMENT_MISSING'});
-  assert.equal(await mgr.disabled(observedLabel),false);
-  disabled=disabled.replace('com.example.redacted.6',observedLabel);
-  assert.equal(await mgr.disabled(observedLabel),true);
-  const captured=disabled;
-  for(const unsupported of [captured.replace('=> disabled','=> uncertain'),captured.replace('com.example.redacted.8',observedLabel),captured.replace('disabled services','unexpected services'),captured.replace(/\t}\n$/,'\t}\n  extra {\n  }\n')]){
-    disabled=unsupported;
-    await assert.rejects(mgr.disabled(observedLabel),{code:'LAUNCHD_JOB_UNVERIFIED'});
+test('real macOS 26.5.2 and macOS 15.8.2 bodies do not affect launchd registration',async()=>{
+  const {macos26,macos15}=capture;
+  for(const suite of [
+    {domain:old.aqua.domain,jobs:[old.aqua.job,...macos26.jobs,scheduled.ssh.jobExited],absent:old.aqua.missingJob},
+    {domain:macos15.printGui,jobs:[macos15.printRunningJob,macos15.printExitedJob],absent:macos15.printAbsentJob},
+  ]){
+    for(const job of suite.jobs){
+      for(const transform of [x=>x,x=>opaque(x.code),...Array.from({length:16},(_,i)=>x=>({code:x.code,stdout:String.fromCodePoint(i,0xfffd,0x1f600).repeat(i+1),stderr:`Error ${i}: arbitrary`}))]){
+        const calls=[], before=darwinLaunchctlSpawns();
+        const mgr=makeLaunchd({uid:502,execute:async(file,args)=>{
+          assert.equal(file,'/bin/launchctl');calls.push(args);const key=args.join(' ');
+          return result(transform(key===`print ${target}`?job:key===`print gui/502/${goneLabel}`?suite.absent:key==='print gui/502'?suite.domain:assert.fail(key)));
+        }});
+        assert.equal(await mgr.exists(label),true);
+        assert.equal(await mgr.exists(goneLabel),false);
+        assert.deepEqual(calls,[['print',target],['print',`gui/502/${goneLabel}`],['print','gui/502']]);
+        assert.equal(darwinLaunchctlSpawns()-before,3);
+      }
+    }
   }
-}
+});
 
-test('Darwin 26.5.2 SSH launchctl samples preserve GUI job custody',()=>verifyObservedContext('ssh'));
-test('Darwin 26.5.2 Aqua launchctl samples preserve GUI job custody',()=>verifyObservedContext('aqua'));
+test('launchd preserves typed absence, true control refusal, and environment checks',async()=>{
+  let code=113, domain=0;const calls=[];
+  const mgr=makeLaunchd({uid:502,execute:async(file,args)=>{
+    calls.push([file,...args]);const [op,item]=args;
+    if(op==='getenv')return item==='FIX_AVAILABLE'?{stdout:'fixture-only\n'}:result(opaque(1));
+    if(op==='print')return result(opaque(item==='gui/502'?domain:code));
+    return result(opaque(op==='bootout'||file==='/usr/bin/plutil'?0:5));
+  }});
+  assert.equal(await mgr.exists(label),false);domain=113;
+  await assert.rejects(mgr.exists(label),{code:'LAUNCHD_GUI_REQUIRED'});
+  code=5;await assert.rejects(mgr.exists(label),{code:'LAUNCHD_CONTROL_FAILED'});
+  await mgr.lint('/fixture/job.plist');await mgr.bootout(label);
+  for(const operation of [()=>mgr.bootstrap('/fixture/job.plist'),()=>mgr.kickstart(label)])await assert.rejects(operation,e=>e.code==='LAUNCHD_START_REFUSED'&&e.message.includes('System Settings → General → Login Items & Extensions'));
+  await assert.rejects(mgr.kill(label),{code:'LAUNCHD_CONTROL_FAILED'});
+  const config='key: "${env:FIX_REQUIRED}"\noptional: !!js process.env.FIX_OPTIONAL ?? "fallback"\npath: "${env:PATH}"\n';
+  await assert.rejects(mgr.checkEnvironment(config,{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_MISSING'});
+  assert.deepEqual(await mgr.checkEnvironment(config.replace('FIX_REQUIRED','FIX_AVAILABLE'),{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_UNVERIFIED',message:'macOS LaunchAgent environment could not verify: FIX_OPTIONAL'});
+  assert.ok(calls.every(([file,op])=>file==='/usr/bin/plutil'||['print','getenv','bootstrap','kickstart','bootout','kill'].includes(op)));
+});

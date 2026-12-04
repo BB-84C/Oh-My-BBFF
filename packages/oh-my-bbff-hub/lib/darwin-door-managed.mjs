@@ -20,11 +20,11 @@ const closure=[entry,'lib/darwin-native.mjs','lib/darwin-binding.mjs','lib/darwi
 export function darwinDoorManagement(home,adapter){
   const paths=hubPaths(home), file=darwinDoorRegistration(paths);
   const stage=()=>stageDarwinRuntime(paths,'door',closure,entry,[['package.json',fileURLToPath(new URL('./linux-door-package.json',import.meta.url))]]);
-  const service=(r,next)=>darwinService({role:'door',home,port:r.port,exe:r.exe,adapter,path:r.path,stage:()=>next??stage(),args:(staged,id)=>[staged.entry,id],ready:async({identity,id})=>{
+  const service=(r,next,setupTimeoutSeconds)=>darwinService({role:'door',home,port:r.port,exe:r.exe,adapter,path:r.path,setupTimeoutSeconds,stage:()=>next??stage(),args:(staged,id)=>[staged.entry,id],ready:async({id,timeoutMs=1200})=>{
     try{
-      const reply=await fetch(`http://127.0.0.1:${r.port}/status`,{headers:{Authorization:`Bearer ${r.token}`},redirect:'manual',signal:AbortSignal.timeout(1200)});
+      const reply=await fetch(`http://127.0.0.1:${r.port}/status`,{headers:{Authorization:`Bearer ${r.token}`},redirect:'manual',signal:AbortSignal.timeout(Math.min(1200,timeoutMs))});
       if(reply.status!==200){await reply.body?.cancel();return null;}
-      const s=await reply.json();return s.pid===identity.pid&&s.birth===identity.creationKey&&s.digest===r.digest&&s.serviceId===id&&s.port===r.port&&adapter.active(identity.pid,identity.creationKey)?{ports:s.ports,routeRevision:s.routeRevision}:null;
+      const s=await reply.json();return Number.isSafeInteger(s.pid)&&s.pid>1&&typeof s.birth==='string'&&s.digest===r.digest&&s.serviceId===id&&s.port===r.port?{pid:s.pid,creationKey:s.birth,ready:true,ports:s.ports,routeRevision:s.routeRevision}:null;
     }catch{return null;}
   }});
   return {
@@ -36,7 +36,7 @@ export function darwinDoorManagement(home,adapter){
       const next=current&&current.digest===staged.digest&&current.exe===saved.exe&&current.path===saved.path?current:
         {schema:1,platform:'darwin',home,port:current?.port??await reserveDoorControlPort([saved.config.hubPort,saved.config.instancePort,...BACKEND_RESERVED_PORTS,...Object.values(state?.instances??{}).flatMap(x=>[x.publicPort,x.backendPort]),state?.worker?.backendPort]),
           exe:saved.exe,path:saved.path,digest:staged.digest,runtime:2,token:current?.token??randomBytes(32).toString('base64url')};
-      const ctl=service(next,staged);
+      const ctl=service(next,staged,saved.config.setupTimeoutSeconds);
       if(!current&&(await ctl('check-empty')).installed)throw Error('macOS Door service name is occupied');
       if(state)await publishDoorRoutes(paths,state,cfg);
       return {async activate(){
