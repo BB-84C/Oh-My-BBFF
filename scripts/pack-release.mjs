@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, copyFileSync, createReadStream, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { constants, copyFileSync, createReadStream, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repo = realpathSync(fileURLToPath(new URL('..', import.meta.url)))
@@ -35,7 +36,53 @@ function committedTree(commit, directory) {
     return [match[4].slice(prefix.length), { mode: match[1], kind: match[2], oid: match[3] }]
   }))
 }
-async function verify(archive, tree, scratch) {
+// npm's portable gzip and tar wire format, with regular modes taken from Git
+// instead of the extraction umask or the working filesystem. Preserve npm's
+// member order, names and payloads, including its optional PAX path records.
+function canonicalArchive(archive, files, tree, normalize) {
+  const compressed = readFileSync(archive)
+  const tar = gunzipSync(compressed, { maxOutputLength: 64 * 1024 * 1024 })
+  const fixedTime = 499162500 // npm's portable epoch: 1985-10-26T08:15:00Z
+  const octal = bytes => {
+    const digits = bytes.toString('ascii').replace(/[\x00 ]+$/g, '')
+    assert.match(digits, /^[0-7]+$/, 'unexpected npm tar numeric field')
+    return Number.parseInt(digits, 8)
+  }
+  const zero = bytes => bytes.every(byte => byte === 0)
+  const padded = n => Math.ceil(n / 512) * 512
+  let offset = 0, member = 0
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512)
+    if (zero(header)) break
+    const size = octal(header.subarray(124, 136))
+    const next = offset + 512 + padded(size)
+    assert.ok(next <= tar.length && zero(tar.subarray(offset + 512 + size, next)), 'invalid npm tar member padding')
+    const type = header[156]
+    if (type === 0x30 || type === 0) {
+      const file = files[member++], entry = tree.get(file)
+      assert.ok(entry, 'npm tar member layout differs from the verified file list')
+      const mode = entry.mode === '100755' ? '000755 \0' : '000644 \0'
+      if (!header.subarray(100,108).equals(Buffer.from(mode))) {
+        assert.ok(normalize, 'noncanonical npm tar member mode: '+file)
+        header.write(mode, 100, 8, 'ascii')
+        header.fill(0x20, 148, 156)
+        const checksum = header.reduce((sum, byte) => sum + byte, 0)
+        header.write(checksum.toString(8).padStart(6, '0')+' \0', 148, 8, 'ascii')
+      }
+      assert.equal(octal(header.subarray(136,148)), fixedTime, 'noncanonical npm tar member timestamp')
+      assert.ok(zero(header.subarray(108,124)) && zero(header.subarray(265,329)), 'noncanonical npm tar member owner')
+    } else {
+      assert.equal(type, 0x78, 'unexpected npm tar metadata type')
+    }
+    offset = next
+  }
+  assert.ok(member === files.length && tar.length-offset === 1024 && zero(tar.subarray(offset)), 'noncanonical npm tar archive terminator')
+  const canonical = gzipSync(tar, { level: 9 })
+  canonical[9] = 255 // RFC 1952: unknown OS, matching npm portable gzip
+  if (normalize) return canonical
+  assert.ok(compressed.equals(canonical), 'noncanonical npm archive compression or gzip metadata')
+}
+async function verify(archive, tree, scratch, { normalize = false } = {}) {
   const sealed = join(scratch, 'checked.tgz'), members = join(scratch, 'members')
   copyFileSync(archive,sealed,constants.COPYFILE_EXCL)
   const names = lines(run('tar',['-tzf',sealed])), long = lines(run('tar',['-tvzf',sealed]))
@@ -52,13 +99,22 @@ async function verify(archive, tree, scratch) {
   mkdirSync(members)
   run('tar',['-xzf',sealed,'-C',members])
   const files = [...decoded.keys()]
+  // npm-packlist's portable order: extension, basename, then relative path.
+  const compareName = (a,b) => extname(a).toLowerCase().localeCompare(extname(b).toLowerCase(),'en') ||
+    basename(a).toLowerCase().localeCompare(basename(b).toLowerCase(),'en') || a.localeCompare(b,'en')
+  assert.ok(files.every((file,index) => index === 0 || compareName(files[index-1],file) <= 0), 'noncanonical npm tar member order')
   // Hash raw archive bytes without Git path filters. --stdin-paths batches them in one process.
   const hashes = lines(git(['hash-object','--no-filters','--stdin-paths'], { input: files.map(f => join(members,'package',f)+'\n').join('') }))
   assert.equal(hashes.length,files.length,'Git did not hash the complete package')
   const mismatches = files.filter((f,i) => hashes[i] !== decoded.get(f))
   assert.equal(mismatches.length,0,`Packaged bytes differ from committed blobs (${mismatches.length}): ${mismatches.slice(0,8).join(', ')}`)
-  const sha256 = await digest(sealed)
-  assert.equal(await digest(archive),sha256,'Archive changed during verification')
+  assert.equal(await digest(archive),await digest(sealed),'Archive changed during verification')
+  const canonical = canonicalArchive(sealed, files, tree, normalize)
+  if (canonical) {
+    // The writable input in pack mode is the original npm pack in our scratch.
+    writeFileSync(archive, canonical)
+  }
+  const sha256 = await digest(archive)
   const manifest = JSON.parse(readFileSync(join(members,'package','package.json'),'utf8'))
   return { name:manifest.name, version:manifest.version, files:files.length, sha256 }
 }
@@ -87,11 +143,13 @@ async function main([mode, selection, ref, destination, ...extra]) {
     run('tar',['-xf',arc,'-C',source])
     const location=join(source,directory), npm=process.env.npm_execpath
     assert.ok(npm&&isAbsolute(npm),'Use npm run release:pack so npm provides its exact CLI path')
-    const metadata=JSON.parse(run(process.execPath,[npm,'pack','--ignore-scripts','--offline','--json','--pack-destination',scratch],{cwd:location,env:{...process.env,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_cache:cache,NO_UPDATE_NOTIFIER:'1'}}).toString('utf8'))
+    const packEnv = {...process.env,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_cache:cache,NO_UPDATE_NOTIFIER:'1'}
+    assert.equal(run(process.execPath,[npm,'--version'],{cwd:location,env:packEnv}).toString('utf8').trim(),'11.19.1','Use npm 11.19.1 for reproducible npm package selection')
+    const metadata=JSON.parse(run(process.execPath,[npm,'pack','--ignore-scripts','--offline','--json','--pack-destination',scratch],{cwd:location,env:packEnv}).toString('utf8'))
     assert.equal(metadata.length,1)
     const { filename }=metadata[0]
     assert.ok(typeof filename==='string'&&filename===basename(filename)&&filename.endsWith('.tgz'))
-    const packed=join(scratch,filename), result=await verify(packed,tree,scratch), archive=join(output,filename)
+    const packed=join(scratch,filename), result=await verify(packed,tree,scratch,{normalize:true}), archive=join(output,filename)
     copyFileSync(packed,archive,constants.COPYFILE_EXCL)
     assert.equal(await digest(archive),result.sha256)
     console.log(JSON.stringify({...result,commit,package:selection,archive}))
