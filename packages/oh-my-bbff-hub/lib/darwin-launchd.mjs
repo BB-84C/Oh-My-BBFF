@@ -30,10 +30,11 @@ export function renderLaunchAgent({label,exe,args,home,cwd,log,env={},generation
 
 // `launchctl print` is not a stable API. Accept only the selected top-level
 // fields of the exact expected target. Never persist/echo its environment blocks.
+const jobStates=new Set(['running','not running','spawn scheduled']);
 export function parseLaunchctlJob(output,target){
-  const lines=output.trimEnd().split('\n');
+  const lines=output.trim().split(/\r?\n/);
   const bad=()=>err('LAUNCHD_JOB_UNVERIFIED','The macOS LaunchAgent description is unverified.');
-  if(lines[0]!==`${target} = {`||lines.at(-1)!=='}')throw bad();
+  if(lines[0].trimEnd()!==`${target} = {`||lines.at(-1).trim()!=='}')throw bad();
   const fields=new Map(), selected=new Set(['path','program','type','state','runs','pid','last exit code']);
   for(const line of lines){
     const m=/^\t([a-z ]+) = (.*)$/.exec(line);
@@ -45,7 +46,7 @@ export function parseLaunchctlJob(output,target){
   const path=fields.get('path'),program=fields.get('program'),type=fields.get('type'),state=fields.get('state');
   const runs=decimal(fields.get('runs'),0),pid=decimal(fields.get('pid'),1), rawExit=fields.get('last exit code');
   const exitCode=decimal(/^([0-9]+)(?:: [A-Z_0-9]+)?$/.exec(rawExit??'')?.[1],0);
-  if(type!=='LaunchAgent'||!path||!posix.isAbsolute(path)||!program||!posix.isAbsolute(program)||!state||runs===null||fields.has('pid')&&pid===null||state==='running'&&pid===null||rawExit!==undefined&&rawExit!=='(never exited)'&&exitCode===null)throw bad();
+  if(type!=='LaunchAgent'||!path||!posix.isAbsolute(path)||!program||!posix.isAbsolute(program)||!jobStates.has(state)||runs===null||fields.has('pid')&&pid===null||state==='running'&&pid===null||rawExit!==undefined&&rawExit!=='(never exited)'&&exitCode===null)throw bad();
   return {target,path,program,type,state,runs,pid,exitCode};
 }
 
@@ -55,7 +56,10 @@ export function makeLaunchd({uid=process.getuid?.(),userHome=homedir(),execute=p
   const target=label=>{if(!Number.isSafeInteger(uid)||uid<=0||!labels.test(label))throw Error('Invalid macOS LaunchAgent target');return `${domain}/${label}`;};
   async function preflight(){
     if(!Number.isSafeInteger(uid)||uid<=0)throw err('LAUNCHD_GUI_REQUIRED','Run Hub setup as a non-root user in a macOS GUI login session.');
-    try{const {stdout}=await call(['print',domain]);if(!stdout.startsWith(domain+' = {'))throw Error();}
+    try{
+      const {stdout}=await call(['print',domain]), lines=stdout.trim().split(/\r?\n/);
+      if(lines[0].trimEnd()!==domain+' = {'||lines.at(-1).trim()!=='}')throw Error();
+    }
     catch{throw err('LAUNCHD_GUI_REQUIRED','Hub needs a reachable macOS GUI login session (launchd gui domain).');}
   }
   async function info(label){
@@ -73,10 +77,21 @@ export function makeLaunchd({uid=process.getuid?.(),userHome=homedir(),execute=p
     let stdout;
     try{({stdout}=await call(['print-disabled',domain]));}
     catch{throw err('LAUNCHD_CONTROL_FAILED','The macOS disabled LaunchAgents could not be inspected.');}
-    if(!/^disabled services = \{\r?\n/.test(stdout)||!stdout.trimEnd().endsWith('}'))throw err('LAUNCHD_JOB_UNVERIFIED','The macOS disabled LaunchAgents description is unverified.');
-    const values=[...stdout.matchAll(new RegExp(`^\\s*"${label.replaceAll('.','\\.')}"\\s*=>\\s*(disabled|enabled|true|false)\\s*$`,'gm'))];
-    if(values.length>1)throw err('LAUNCHD_JOB_UNVERIFIED','Ambiguous disabled state for the macOS LaunchAgent.');
-    return ['disabled','true'].includes(values[0]?.[1]);
+    // Tahoe emits a leading blank line and indents the entire block. Match
+    // the actual envelope without allowing a second block or silently treating
+    // an unrecognized entry for our exact label as enabled.
+    const [header,...rows]=stdout.trim().split(/\r?\n/);
+    const bad=()=>err('LAUNCHD_JOB_UNVERIFIED','The macOS disabled LaunchAgents description is unverified.');
+    if(header.trimEnd()!=='disabled services = {'||rows.pop()?.trim()!=='}')throw bad();
+    const entries=new Map();
+    for(const line of rows){
+      if(!line.trim())continue;
+      const value=/^[\t ]*"([^"\p{Cc}]+)"[\t ]*=>[\t ]*(disabled|enabled|true|false)[\t ]*$/u.exec(line);
+      if(!value)throw bad();
+      if(entries.has(value[1]))throw err('LAUNCHD_JOB_UNVERIFIED','Ambiguous disabled state for the macOS LaunchAgent.');
+      entries.set(value[1],value[2]);
+    }
+    return ['disabled','true'].includes(entries.get(label));
   }
   async function control(args,timeout){
     try{await call(args,timeout);}catch{throw err('LAUNCHD_CONTROL_FAILED',`The macOS user manager could not complete ${args[0]}.`);}

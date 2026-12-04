@@ -2,6 +2,7 @@
 
 ## 0.9.0
 
+- Support Linux with a systemd 254+ user manager and lingering enabled. Use local ext4, XFS, Btrfs, ZFS, or F2FS storage. Tested on Ubuntu 24.04 / systemd 255.
 - Fix the roughly 2.5-second Windows Door window where Open could return 503 after an instance showed READY. Authorized requests wait up to three seconds for the same generation to verify.
 - Upgrading to 0.9.0 on Windows replaces the Door once. Instance connections briefly disconnect and then reconnect while managed DSH processes stay running. Before downgrading, run `dsh bbff-hub setup --rollback-door` while 0.9.0 is still installed, then downgrade.
 

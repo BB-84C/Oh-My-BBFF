@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {darwinLabel,renderLaunchAgent,parseLaunchctlJob,makeLaunchd} from '../lib/darwin-launchd.mjs';
 
 const home='/Users/fixture/Isolated % $ 中文 & <';
@@ -55,3 +56,53 @@ test('launchd distinguishes verified absence, unavailable domain, and missing re
   assert.deepEqual(await mgr.checkEnvironment(config.replace('FIX_REQUIRED','FIX_AVAILABLE'),{PATH:'/bin'}),{code:'LAUNCHD_ENVIRONMENT_UNVERIFIED',message:'macOS LaunchAgent environment could not verify: FIX_OPTIONAL'});
   assert.ok(called.every(([file])=>file==='/bin/launchctl'));
 });
+
+const fixture=name=>JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`,import.meta.url),'utf8'));
+const observed=fixture('macos-26.5.2-command-formats'), observedRetry=fixture('macos-26.5.2-retry-format');
+const observedLabel='com.oh-my-bbff.hub.1234567890abcdef', missingLabel='com.oh-my-bbff.hub.fedcba0987654321';
+const observedTarget='gui/502/'+observedLabel;
+
+async function verifyObservedContext(context){
+  const sample=observed[context];
+  let disabled=sample.disabled.stdout;
+  const commands={
+    [`print gui/502`]:sample.domain,
+    [`print ${observedTarget}`]:sample.job,
+    [`print gui/502/${missingLabel}`]:sample.missingJob,
+    'getenv FIX_MISSING':sample.getenvMissing,
+    'bootstrap gui/502 /fixture/job.plist':observed.ssh.bootstrap,
+    [`bootout ${observedTarget}`]:observed.ssh.bootout,
+    [`kickstart gui/502/${missingLabel}`]:observed.ssh.kickstartMissing,
+    [`kill SIGKILL gui/502/${missingLabel}`]:observed.ssh.killMissing,
+  };
+  const execute=async(file,args)=>{
+    const key=args.join(' '), entry=file==='/usr/bin/plutil'?sample.lint:key==='print-disabled gui/502'?{...sample.disabled,stdout:disabled}:commands[key];
+    assert.ok(entry,'Unspecified fixture command: '+key);
+    if(entry.code)throw Object.assign(Error('private launchctl error'),entry);
+    return entry;
+  };
+  const mgr=makeLaunchd({uid:502,userHome:'/Users/fixture',execute});
+  await mgr.preflight();
+  assert.deepEqual(await mgr.info(observedLabel),{target:observedTarget,path:'/Users/fixture/bbff-hub-xplat/format-fixture.plist',program:'/opt/homebrew/Cellar/node/25.2.1/bin/node',type:'LaunchAgent',state:'running',runs:1,pid:1907,exitCode:null});
+  assert.equal(await mgr.info(missingLabel),null);
+  assert.equal(parseLaunchctlJob(observed.ssh.jobExited.stdout,observedTarget).exitCode,77);
+  const throttled=parseLaunchctlJob(observedRetry.ssh.jobExited.stdout,observedTarget);
+  assert.equal(throttled.state,'spawn scheduled');assert.equal(throttled.pid,null);
+  assert.throws(()=>parseLaunchctlJob(sample.job.stdout.replace('state = running','state = unknown'),observedTarget),{code:'LAUNCHD_JOB_UNVERIFIED'});
+  assert.throws(()=>parseLaunchctlJob(sample.job.stdout.replace('state = running','state = running\n\tstate = not running'),observedTarget),{code:'LAUNCHD_JOB_UNVERIFIED'});
+  await mgr.lint('/fixture/job.plist');await mgr.bootstrap('/fixture/job.plist');await mgr.bootout(observedLabel);
+  await assert.rejects(mgr.kickstart(missingLabel),{code:'LAUNCHD_CONTROL_FAILED'});
+  await assert.rejects(mgr.kill(missingLabel),{code:'LAUNCHD_CONTROL_FAILED'});
+  await assert.rejects(mgr.checkEnvironment('key: "${env:FIX_MISSING}"'),{code:'LAUNCHD_ENVIRONMENT_MISSING'});
+  assert.equal(await mgr.disabled(observedLabel),false);
+  disabled=disabled.replace('com.example.redacted.6',observedLabel);
+  assert.equal(await mgr.disabled(observedLabel),true);
+  const captured=disabled;
+  for(const unsupported of [captured.replace('=> disabled','=> uncertain'),captured.replace('com.example.redacted.8',observedLabel),captured.replace('disabled services','unexpected services'),captured.replace(/\t}\n$/,'\t}\n  extra {\n  }\n')]){
+    disabled=unsupported;
+    await assert.rejects(mgr.disabled(observedLabel),{code:'LAUNCHD_JOB_UNVERIFIED'});
+  }
+}
+
+test('Darwin 26.5.2 SSH launchctl samples preserve GUI job custody',()=>verifyObservedContext('ssh'));
+test('Darwin 26.5.2 Aqua launchctl samples preserve GUI job custody',()=>verifyObservedContext('aqua'));

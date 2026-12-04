@@ -1,0 +1,138 @@
+{
+  "source": {
+    "macOS": "26.5.2",
+    "architecture": "arm64",
+    "locale": "C",
+    "redaction": "account, fixture labels, PID and private fields removed or mapped to test values"
+  },
+  "ssh": {
+    "manager": {
+      "code": 0,
+      "stdout": "Background\n",
+      "stderr": ""
+    },
+    "domain": {
+      "code": 0,
+      "stdout": "gui/502 = {\n\n\n\n\n\n\n\n\n\n}\n",
+      "stderr": ""
+    },
+    "job": {
+      "code": 0,
+      "stdout": "gui/502/com.oh-my-bbff.hub.1234567890abcdef = {\n\tpath = /Users/fixture/bbff-hub-xplat/format-fixture.plist\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /opt/homebrew/Cellar/node/25.2.1/bin/node\n\n\n\n\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n\n\n\n\n}\n",
+      "stderr": ""
+    },
+    "missingJob": {
+      "code": 113,
+      "stdout": "",
+      "stderr": "Bad request.\nCould not find service \"com.oh-my-bbff.hub.fedcba0987654321\" in domain for user gui: 502\n"
+    },
+    "disabled": {
+      "code": 0,
+      "stdout": "\n\tdisabled services = {\n\t\t\"com.example.redacted.1\" => enabled\n\t\t\"com.example.redacted.2\" => enabled\n\t\t\"com.example.redacted.3\" => enabled\n\t\t\"com.example.redacted.4\" => enabled\n\t\t\"com.example.redacted.5\" => enabled\n\t\t\"com.example.redacted.6\" => disabled\n\t\t\"com.example.redacted.7\" => enabled\n\t\t\"com.example.redacted.8\" => disabled\n\t\t\"com.example.redacted.9\" => enabled\n\t\t\"com.example.redacted.10\" => enabled\n\t\t\"com.example.redacted.11\" => enabled\n\t\t\"com.example.redacted.12\" => enabled\n\t\t\"com.example.redacted.13\" => enabled\n\t\t\"com.example.redacted.14\" => disabled\n\t\t\"com.example.redacted.15\" => enabled\n\t\t\"com.example.redacted.16\" => enabled\n\t\t\"com.example.redacted.17\" => enabled\n\t\t\"com.example.redacted.18\" => enabled\n\t\t\"com.example.redacted.19\" => enabled\n\t\t\"com.example.redacted.20\" => enabled\n\t\t\"com.example.redacted.21\" => enabled\n\t\t\"com.example.redacted.22\" => disabled\n\t\t\"com.example.redacted.23\" => disabled\n\t}\n",
+      "stderr": ""
+    },
+    "list": {
+      "code": 0,
+      "stdout": "PID\tStatus\tLabel\n1907\t0\tcom.oh-my-bbff.hub.1234567890abcdef\n",
+      "stderr": ""
+    },
+    "getenvMissing": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "lint": {
+      "code": 0,
+      "stdout": "/Users/fixture/bbff-hub-xplat/format-fixture.plist: OK\n",
+      "stderr": ""
+    },
+    "macOSVersion": {
+      "code": 0,
+      "stdout": "26.5.2\n",
+      "stderr": ""
+    },
+    "jobExited": {
+      "code": 0,
+      "stdout": "gui/502/com.oh-my-bbff.hub.1234567890abcdef = {\n\tpath = /Users/fixture/bbff-hub-xplat/format-fixture.plist\n\ttype = LaunchAgent\n\tstate = not running\n\n\tprogram = /opt/homebrew/Cellar/node/25.2.1/bin/node\n\n\n\n\n\truns = 1\n\tlast exit code = 77: EX_NOPERM\n\n\n\n\n}\n",
+      "stderr": ""
+    },
+    "bootstrap": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "bootout": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "bootstrapMissing": {
+      "code": 5,
+      "stdout": "",
+      "stderr": "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n"
+    },
+    "bootoutMissing": {
+      "code": 3,
+      "stdout": "",
+      "stderr": "Boot-out failed: 3: No such process\n"
+    },
+    "kickstartMissing": {
+      "code": 113,
+      "stdout": "",
+      "stderr": "Could not find service \"com.oh-my-bbff.hub.fedcba0987654321\" in domain for user gui: 502\n"
+    },
+    "killMissing": {
+      "code": 113,
+      "stdout": "",
+      "stderr": "Could not find service \"com.oh-my-bbff.hub.fedcba0987654321\" in domain for user gui: 502\n"
+    }
+  },
+  "aqua": {
+    "manager": {
+      "code": 0,
+      "stdout": "Aqua\n",
+      "stderr": ""
+    },
+    "domain": {
+      "code": 0,
+      "stdout": "gui/502 = {\n\n\n\n\n\n\n\n\n\n}\n",
+      "stderr": ""
+    },
+    "job": {
+      "code": 0,
+      "stdout": "gui/502/com.oh-my-bbff.hub.1234567890abcdef = {\n\tpath = /Users/fixture/bbff-hub-xplat/format-fixture.plist\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = /opt/homebrew/Cellar/node/25.2.1/bin/node\n\n\n\n\n\truns = 1\n\tpid = 1907\n\tlast exit code = (never exited)\n\n\n\n\n}\n",
+      "stderr": ""
+    },
+    "missingJob": {
+      "code": 113,
+      "stdout": "",
+      "stderr": "Bad request.\nCould not find service \"com.oh-my-bbff.hub.fedcba0987654321\" in domain for user gui: 502\n"
+    },
+    "disabled": {
+      "code": 0,
+      "stdout": "\n\tdisabled services = {\n\t\t\"com.example.redacted.1\" => enabled\n\t\t\"com.example.redacted.2\" => enabled\n\t\t\"com.example.redacted.3\" => enabled\n\t\t\"com.example.redacted.4\" => enabled\n\t\t\"com.example.redacted.5\" => enabled\n\t\t\"com.example.redacted.6\" => disabled\n\t\t\"com.example.redacted.7\" => enabled\n\t\t\"com.example.redacted.8\" => disabled\n\t\t\"com.example.redacted.9\" => enabled\n\t\t\"com.example.redacted.10\" => enabled\n\t\t\"com.example.redacted.11\" => enabled\n\t\t\"com.example.redacted.12\" => enabled\n\t\t\"com.example.redacted.13\" => enabled\n\t\t\"com.example.redacted.14\" => disabled\n\t\t\"com.example.redacted.15\" => enabled\n\t\t\"com.example.redacted.16\" => enabled\n\t\t\"com.example.redacted.17\" => enabled\n\t\t\"com.example.redacted.18\" => enabled\n\t\t\"com.example.redacted.19\" => enabled\n\t\t\"com.example.redacted.20\" => enabled\n\t\t\"com.example.redacted.21\" => enabled\n\t\t\"com.example.redacted.22\" => disabled\n\t\t\"com.example.redacted.23\" => disabled\n\t}\n",
+      "stderr": ""
+    },
+    "list": {
+      "code": 0,
+      "stdout": "PID\tStatus\tLabel\n1907\t0\tcom.oh-my-bbff.hub.1234567890abcdef\n",
+      "stderr": ""
+    },
+    "getenvMissing": {
+      "code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "lint": {
+      "code": 0,
+      "stdout": "/Users/fixture/bbff-hub-xplat/format-fixture.plist: OK\n",
+      "stderr": ""
+    },
+    "macOSVersion": {
+      "code": 0,
+      "stdout": "26.5.2\n",
+      "stderr": ""
+    }
+  },
+  "fixtureLabelRemoved": true
+}
