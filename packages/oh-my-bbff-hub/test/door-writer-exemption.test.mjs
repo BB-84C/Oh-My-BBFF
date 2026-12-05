@@ -1,12 +1,12 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {doorReleasePaths} from '../lib/door-control.mjs';
 import {excludeVerifiedDoor} from '../lib/door-writer-exemption.mjs';
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const area=testScratch('door-writer-exemption');
 
 test('only verified door PID and FILETIME can be removed from a writer snapshot',async()=>{
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'door-writer-'))), paths=hubPaths(home);

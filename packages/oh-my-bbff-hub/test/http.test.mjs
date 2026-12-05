@@ -1,15 +1,15 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {get,request} from 'node:http';
 import {mkdir,mkdtemp} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openState} from '../lib/state.mjs';
 const load=async p=>import(p).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(p,import.meta.url).href)return {};throw e;});
 const {openAuth}=await load('../lib/auth.mjs'),{makeHttpServer}=await load('../lib/http.mjs');
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const root=testScratch('http');
 async function fixture(t,{profileSetup,mcp,multi,ready}={}){
   await mkdir(root,{recursive:true});const paths=hubPaths(await mkdtemp(join(root,'unit-http-')));await openState(paths,44988);
   let now=Date.now(),port;const calls=[];

@@ -1,12 +1,13 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import {compositionDigest,compositionEnvironment} from '../lib/composition-seal.mjs';
 const entry=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
-const scratch=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/native-chain'));
+const scratch=testScratch('composition-seal');
 assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 const facts={profile:'web',storageRoot:null,bundles:[{id:'@deepseek-ai/dsh-base',version:'0.2.2'}],versions:{'@deepseek-ai/dsh-schedule':'0.2.2'},layers:['original-overlay']};
 test('native Prepare and Scheduler dump seals ignore only comment paths and normalize probe env',{skip:!entry},async()=>{

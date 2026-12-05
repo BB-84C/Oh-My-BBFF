@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -17,7 +18,7 @@ const enabled=process.platform==='win32'&&process.env.DSH_HUB_NATIVE_TEST_ENTRY&
 const wait=async fn=>{const end=Date.now()+120_000;while(Date.now()<end){const result=await fn();if(result)return result;await delay(300);}throw Error('Native direct-open readiness deadline');};
 
 test('protected native startup log enables Direct Open after Hub restart, but the old token fails after DSH restart',{skip:!enabled,timeout:360_000},async()=>{
-  const target=process.env.DSH_HUB_NATIVE_TEST_SCRATCH;await mkdir(target,{recursive:true});
+  const target=testScratch('direct-open-native');await mkdir(target,{recursive:true});
   const scratch=await realpath(target);assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
   const root=await mkdtemp(join(scratch,'direct-')),home=join(root,'home'),tmp=join(root,'tmp');
   const entry=await realpath(process.env.DSH_HUB_NATIVE_TEST_ENTRY), exec=promisify(execFile);

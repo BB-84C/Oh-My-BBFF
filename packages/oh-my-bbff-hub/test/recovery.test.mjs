@@ -1,8 +1,8 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,writeFile,readFile,realpath,lstat,readdir,symlink} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
@@ -14,7 +14,7 @@ import {createLaunchOps} from '../lib/launch.mjs';
 import {makeSupervisor} from '../lib/supervisor.mjs';
 import * as m from '../lib/managed.mjs';
 import * as s from '../lib/service.mjs';
-const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/productize/',import.meta.url));
+const base=testScratch('recovery');
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const birth=creationKey=>(BigInt(creationKey)-504911232000000000n).toString();
 function fixtureHandles(lookup,stop=()=>assert.fail('Unexpected signal')){

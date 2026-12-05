@@ -1,15 +1,15 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {randomInt,randomUUID} from 'node:crypto';
 import {serveHub} from '../lib/hub.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {newInstance} from '../lib/state.mjs';
-const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p2/',import.meta.url));
+const scratch=testScratch('recovery-catalog');
 async function port(){for(let i=0;i<64;i++){const p=randomInt(42000,49000),s=createServer();s.listen(p,'127.0.0.1');try{await once(s,'listening');}catch(e){if(e.code==='EADDRINUSE'||e.code==='EACCES')continue;throw e;}await new Promise(r=>s.close(r));return p;}throw Error('No browser-safe fixture port');}
 for(const kind of ['workspace-moves','profile-escrow'])test(`an unreadable ${kind} receipt holds new work launches and returns the recovery guide`,async t=>{
   await mkdir(scratch,{recursive:true});const home=await realpath(await mkdtemp(join(scratch,'catalog-'))), paths=hubPaths(home);

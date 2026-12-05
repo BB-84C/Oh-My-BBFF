@@ -1,11 +1,12 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,realpath} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import {inlineArchiveOverlay,assertArchiveOverlay,archivePolicyFor} from '../lib/dreaming-archive-policy.mjs';
 import {overlayFor} from '../lib/partition-launch.mjs';
 
-const scratch=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/archive-policy'));
+const scratch=testScratch('dreaming-archive-policy');
 assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 
 test('legacy Memory and a failed optional capability probe keep the worker overlay unchanged',async()=>{

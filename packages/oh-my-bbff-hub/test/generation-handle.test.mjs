@@ -1,14 +1,14 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {actorReceipt,generationHandles} from '../lib/generation-handle.mjs';
 import {legacyTicks} from '../lib/native-handle.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openState,runtimeStamp} from '../lib/state.mjs';
-const dir=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const dir=testScratch('generation-handle');
 const filetime='133841952001234567';
 const processIdentity={pid:77,creationKey:legacyTicks(filetime),ownerId:'fixture',sessionId:1,executable:'node.exe',commandLine:'node bin'};
 async function fixture(){await mkdir(dir,{recursive:true});const paths=hubPaths(await mkdtemp(join(dir,'generation-')));await mkdir(paths.run,{recursive:true});return paths;}

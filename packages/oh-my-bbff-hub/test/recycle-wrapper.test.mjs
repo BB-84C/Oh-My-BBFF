@@ -1,8 +1,9 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,writeFile,realpath} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {approvedRecycleExit,pendingRecycleApproval,successorEnvironment} from '../lib/cutover.mjs';
@@ -18,7 +19,7 @@ test('only a fresh durable confirmed operation can signal a managed recycle',()=
 });
 
 test('native managed wrapper relays only the reserved clean exit, with a bounded sequential handoff',{skip:process.platform!=='win32'},async()=>{
-  const area=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/recycle'));
+  const area=testScratch('recycle-wrapper');
   assert.match(area,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
   await mkdir(area,{recursive:true});
   const root=await realpath(await mkdtemp(join(area,'wrapper-'))), stub=join(root,'child.cjs');

@@ -1,12 +1,13 @@
+import {testScratch} from './scratch.mjs';
 import assert from 'node:assert/strict';
 import {existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
-import {dirname,join,relative,resolve,sep} from 'node:path';
+import {dirname,join,relative,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 const pkg=fileURLToPath(new URL('../',import.meta.url));
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/pairing/',import.meta.url));
+const artifact=testScratch('verify-release');
 mkdirSync(artifact,{recursive:true});
 const root=mkdtempSync(join(realpathSync(artifact),'release-verify-')), temp=join(root,'tmp'), home=join(root,'home-never-created'), install=join(root,'prefix');
 for(const d of [temp,install])mkdirSync(d);

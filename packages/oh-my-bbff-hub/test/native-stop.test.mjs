@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -11,7 +12,7 @@ import {hubPaths} from '../lib/hub-paths.js';
 import {createLaunchOps} from '../lib/launch.mjs';
 import {makeHandleAdapter,waitProcessExit} from '../lib/native-handle.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from '../lib/native-stop.mjs';
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const area=testScratch('native-stop');
 const preload=fileURLToPath(new URL('../lib/no-console-window.cjs',import.meta.url));
 const opts={skip:process.platform!=='win32',timeout:20000};
 async function instance(t,kind){

@@ -1,13 +1,14 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,writeFile,symlink,realpath,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {pathToFileURL,fileURLToPath} from 'node:url';
+import {pathToFileURL} from 'node:url';
 const mod=await import('../lib/bootstrap-copy.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/bootstrap-copy.mjs',import.meta.url).href)return {readBootstrapSource:async()=>null};throw e;
 });
 const {readBootstrapSource}=mod;
-const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootstrap-ui/backend/',import.meta.url));
+const base=testScratch('bootstrap-copy');
 async function fixture(){
   await mkdir(base,{recursive:true});const root=await realpath(await mkdtemp(join(base,'source-'))), dir=join(root,'web');await mkdir(dir);
   const manifest=join(dir,'package.json'), patch=join(dir,'cordis.patch.yml');

@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
@@ -7,7 +8,6 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {writeFileAtomic} from '../lib/atomic.mjs';
 import {mkdir,mkdtemp,rename,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openDevices} from '../lib/remote/devices.mjs';
 import {doorRoutesPath} from '../lib/door-routes.mjs';
@@ -15,7 +15,7 @@ import {openInstanceDoor as openDoorV2} from '../lib/door-runtime-v2.mjs';
 const mod=await import('../lib/door-runtime.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/door-runtime.mjs',import.meta.url).href)return {openInstanceDoor:async()=>null};throw e;
 });
-const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const base=testScratch('door-runtime');
 async function listen(server){server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port;}
 async function free(){const s=createServer(), p=await listen(s);await new Promise(done=>s.close(done));return p;}
 const hit=(port,path,headers,agent)=>new Promise((yes,no)=>{const r=request({hostname:'127.0.0.1',port,path,headers,agent},res=>{res.resume();res.on('end',()=>yes({status:res.statusCode,headers:res.headers,socket:res.socket??r.socket}));});r.on('error',no);r.end();});

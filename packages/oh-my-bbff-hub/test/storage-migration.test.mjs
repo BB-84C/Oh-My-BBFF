@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -5,9 +6,8 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdir,mkdtemp,readFile,writeFile,rename,symlink,lstat,readdir} from 'node:fs/promises';
 import {basename,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {zstdCompressSync} from 'node:zlib';
-const artifact=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/legacy-session-cutover/',import.meta.url));
+const artifact=testScratch('storage-migration');
 const load=async name=>import(name).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(name,import.meta.url).href)return {};throw e;});
 const svc=await load('../lib/migrate-storages.mjs');
 const ownership=await load('../../oh-my-bbff-sdk/storage-ownership.js');

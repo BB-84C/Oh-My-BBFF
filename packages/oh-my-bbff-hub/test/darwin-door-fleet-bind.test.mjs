@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -5,7 +6,7 @@ import {createServer} from 'node:net';
 import {setTimeout as delay,setImmediate as tick} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {join} from 'node:path';
 import {openInstanceDoor as openV1} from '../lib/door-runtime.mjs';
 import {openInstanceDoor as openV2} from '../lib/door-runtime-v2.mjs';
 import {openLinuxDoor as openPosix} from '../lib/linux-door-runtime.mjs';
@@ -22,7 +23,7 @@ const release=s=>new Promise((ok,no)=>s.close(e=>e?no(e):ok()));
 async function free(){const s=await bind(),n=s.address().port;await release(s);return n;}
 const filetime='134405989396434421', birth='darwin:1a000000-a000-4000-8000-a00000000001:354', digest='a'.repeat(64);
 async function partialFleet(open,runtime,platform){
-  const area=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../..','.test-artifacts'));
+  const area=testScratch('darwin-door-fleet-bind');
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'door-partial-'))), paths=hubPaths(home);
   const held=await bind(), blocked=held.address().port;
   let door,devices;

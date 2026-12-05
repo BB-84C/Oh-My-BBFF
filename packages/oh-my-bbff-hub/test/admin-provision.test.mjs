@@ -1,13 +1,13 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,realpath} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {adminGrant,adminPortOverride,adminSetupWarning,ensureAdminGrant,provisionAdminEscape,refreshAdminOptOut,uninstallEscapeAdmin} from '../lib/admin-provision.mjs';
 import {ADMIN_CREDENTIAL,authenticateAdminGrant} from '../lib/mcp/index.mjs';
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin/',import.meta.url));
+const root=testScratch('admin-provision');
 
 test('admin setup is exact and idempotent, and opt-out removes only its native credential',async()=>{
   await mkdir(root,{recursive:true});const paths=hubPaths(await realpath(await mkdtemp(join(root,'setup-'))));

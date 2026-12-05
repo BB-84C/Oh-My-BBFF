@@ -1,15 +1,15 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,rename,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openDevices} from '../lib/remote/devices.mjs';
 const {openDoorDevices}=await import('../lib/remote/door-devices.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/remote/door-devices.mjs',import.meta.url).href)return {openDoorDevices:openDevices};throw e;
 });
-const base=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const base=testScratch('door-devices');
 async function fixture(options){
   await mkdir(base,{recursive:true});const paths=hubPaths(await mkdtemp(join(base,'ledger-')));await mkdir(paths.auth,{recursive:true});
   const writer=await openDevices(paths,options), grant=async name=>writer.pair((await writer.issue({name,access:'operator'})).code);

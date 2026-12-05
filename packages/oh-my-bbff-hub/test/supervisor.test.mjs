@@ -1,6 +1,6 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {mkdir,mkdtemp} from 'node:fs/promises';
 import {hubPaths} from '../lib/hub-paths.js';
@@ -8,7 +8,7 @@ import {openState} from '../lib/state.mjs';
 const absent=async p=>import(p).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(p,import.meta.url).href)return {};throw e;});
 const {makeSupervisor}=await absent('../lib/supervisor.mjs');
 const {buildArgv,parseLaunchToken,redactLog,matchesSpec}=await absent('../lib/launch.mjs');
-const dir=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const dir=testScratch('supervisor');
 const digest='a'.repeat(64);
 function identity(pid) {return {pid,creationKey:`time-${pid}`,executable:'node.exe',commandLine:`node bin ${pid}`,sessionId:1,ownerId:'s-1'};}
 async function fixture(options={}) {

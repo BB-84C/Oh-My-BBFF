@@ -1,11 +1,11 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {access,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {newInstance} from '../lib/state.mjs';
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase2/delete-profile/',import.meta.url));
+const area=testScratch('profile-escrow');
 async function fixture({fail=false}={}){
   const {openProfileEscrow}=await import('../lib/profile-escrow.mjs');
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'escrow-'))), paths=hubPaths(home), profile='unused', dir=join(home,'profiles',profile);

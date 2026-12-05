@@ -1,6 +1,6 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fileURLToPath} from 'node:url';
 import {mkdir,mkdtemp,readFile,writeFile,symlink,lstat,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -9,7 +9,7 @@ import {applyMigration,planMigration,partitionPaths} from '../lib/migrate-storag
 import * as api from '../lib/partition-launch.mjs';
 import {newInstance} from '../lib/state.mjs';
 import {randomUUID} from 'node:crypto';
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/cutover-retry/',import.meta.url));
+const root=testScratch('partition-launch');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const text=v=>JSON.stringify(v)+'\n';
 const bundles=['@deepseek-ai/dsh-base','@deepseek-ai/dsh-web-app','oh-my-bbff-memory'];

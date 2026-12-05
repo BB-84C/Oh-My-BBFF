@@ -1,16 +1,16 @@
+import {testScratch} from './scratch.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {lstat,mkdir,mkdtemp,readFile,readdir,readlink,rm,symlink,unlink,writeFile} from 'node:fs/promises';
-import {basename,dirname,join,relative,resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {basename,join,relative} from 'node:path';
 import {test} from 'node:test';
 import {createDecisionStore} from '../../oh-my-bbff-team/lib/decision-store.js';
 import {entryPath} from '../lib/launch.mjs';
 import {fingerprint} from '../lib/migrate-storages.mjs';
 
 const moduleUnderTest=new URL('../lib/profile-state.mjs',import.meta.url);
-const scratch=resolve(dirname(fileURLToPath(import.meta.url)),'../../../../.dsh/artifacts/next-gen-hub/multi-profile/profile-state');
+const scratch=testScratch('profile-state');
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const patchName='cordis.patch.yml';
 const decisionDir=dir=>join(dir,'oh-my-bbff-team','decision-inbox');

@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -9,7 +10,7 @@ import {createHash} from 'node:crypto';
 import {nativeProfileRunner} from '../lib/profiles.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 const native=process.env.DSH_HUB_NATIVE_TEST_ENTRY, exec=promisify(execFile);
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin-hardlink/',import.meta.url));
+const area=testScratch('admin-hardlink-native');
 const source=fileURLToPath(new URL('../',import.meta.url));
 const physicalSpec=path=>'file:'+path.replaceAll('\\','/');
 

@@ -1,8 +1,8 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,realpath,rm} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
 import {readFileSync,constants} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {basename,join,posix} from 'node:path';
@@ -66,7 +66,7 @@ test('Darwin ABI refusal stays distinct from retryable registration I/O',async()
 });
 
 test('Darwin storage classifies the verified parent using a local APFS/HFS name',async()=>{
-  const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/hub-cross-platform/',import.meta.url));await mkdir(scratch,{recursive:true});
+  const scratch=testScratch('darwin-custody');await mkdir(scratch,{recursive:true});
   const root=await realpath(await mkdtemp(join(scratch,'darwin-statfs-')));
   try{
     const missing=join(root,'missing','descendant');

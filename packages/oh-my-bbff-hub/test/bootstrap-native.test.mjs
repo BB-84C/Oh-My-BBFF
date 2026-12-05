@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -21,7 +22,7 @@ import {windowsAdapter} from '../lib/windows.mjs';
 import {nativeFixtureActors} from './native-fixture-actors.mjs';
 
 const exec=promisify(execFile),native=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootstrap-ui/backend/',import.meta.url));
+const area=testScratch('bootstrap-native');
 const settings={skip:!native||process.platform!=='win32',timeout:120_000};
 const read=async p=>JSON.parse(await readFile(p,'utf8'));
 async function port(){

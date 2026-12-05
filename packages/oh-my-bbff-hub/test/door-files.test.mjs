@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {cp,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {promisify} from 'node:util';
 import {hubPaths} from '../lib/hub-paths.js';
 import {stageDoorFiles,verifyDoorFiles} from '../lib/door-files.mjs';
 import {stageDoorV2} from '../lib/door-files-v2.mjs';
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const area=testScratch('door-files');
 
 test('the versioned door runtime is self-contained, stable, and refuses changed bytes',{skip:process.platform!=='win32',timeout:12000},async()=>{
   await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'stage-')));await mkdir(paths.root,{recursive:true});

@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join,resolve} from 'node:path';
@@ -5,7 +6,6 @@ import {mkdir,mkdtemp,realpath,readFile,rm,writeFile} from 'node:fs/promises';
 import {platformAdapter} from '../lib/platform.mjs';
 import {linuxServiceRefusalMessage} from '../lib/linux-service-exit.mjs';
 import {runLinuxDoor} from '../lib/linux-door-control.mjs';
-import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {managedCommand,managementPath,validateHubConfig,refuseForeignDsh,attestUpgradeEndpoint,setupProofBudget} from '../lib/managed.mjs';
 import {buildArgv} from '../lib/launch.mjs';
@@ -77,7 +77,7 @@ test('Linux Door rejects a wrong service ID with the deterministic startup refus
 });
 
 test('Linux CLI status reports a Door refusal without misreporting the Hub',async()=>{
-  const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/hub-cross-platform/',import.meta.url));
+  const scratch=testScratch('managed');
   await mkdir(scratch,{recursive:true});
   const home=await realpath(await mkdtemp(join(scratch,'door-status-')));
   try{
@@ -103,7 +103,7 @@ test('Linux CLI status reports a Door refusal without misreporting the Hub',asyn
 });
 
 test('setup makes a verified admin installation a read-only no-op even when another DSH is running',async()=>{
-  const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/admin/',import.meta.url));
+  const scratch=testScratch('managed');
   for(const healthy of [true,false]){
     await mkdir(scratch,{recursive:true});const home=await realpath(await mkdtemp(join(scratch,'idempotent-'))), paths=hubPaths(home), exe=resolve(home,'node.exe'), entry=resolve(home,'bin.js');
     const config=validateHubConfig({hubPort:42979},home), taskName='Oh-My-BBFF-Hub-'+createHash('sha256').update(home.toLowerCase()).digest('hex').slice(0,16);

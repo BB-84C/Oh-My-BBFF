@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 // Windows spike harness. This file never targets production for writes or signals.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -13,7 +14,7 @@ import {hubPaths} from '../lib/hub-paths.js';
 import {nativeFixtureActors} from './native-fixture-actors.mjs';
 import {windowsAdapter,sameIdentity} from '../lib/windows.mjs';
 import {parseLaunchToken} from '../lib/launch.mjs';
-const cap=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const cap=testScratch('e2e');
 const under=(parent,child)=>{const r=relative(parent,child);return !r.startsWith('..')&&!isAbsolute(r);};
 const parent=await realpath(resolve(process.argv[2]??cap));
 assert.ok(under(await realpath(cap),parent),'E2E path must be under dedicated artifact root');

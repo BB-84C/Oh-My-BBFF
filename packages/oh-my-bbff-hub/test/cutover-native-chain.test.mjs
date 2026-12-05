@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -34,7 +35,7 @@ test('cutover refuses a parent PID with a birth newer than the worker',()=>{
 import {serveHub} from '../lib/hub.mjs';
 import {windowsAdapter} from '../lib/windows.mjs';
 
-const scratch=resolve(process.env.DSH_HUB_NATIVE_TEST_SCRATCH??resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/native-chain'));
+const scratch=testScratch('cutover-native-chain');
 assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 const entry=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
 const gated={skip:!entry?'Set DSH_HUB_NATIVE_TEST_ENTRY to installed DSH native entry':false};

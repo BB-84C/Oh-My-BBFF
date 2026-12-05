@@ -1,8 +1,8 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {newInstance} from '../lib/state.mjs';
 import {WORKSPACE_FILE,SCHEDULE_FILE} from '../lib/storage-domains.mjs';
@@ -11,7 +11,7 @@ import {openWorkspaceMoves} from '../lib/workspace-move-controller.mjs';
 import {readWorkspaceMoveSessionCwds,literalNativeSessionId} from '../lib/cutover-native.mjs';
 import {requireWorkspaceArchiveCapability} from '../lib/workspace-archive-capability.mjs';
 import {DREAMING_PROFILE} from '../lib/state.mjs';
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase2/workspace-move/',import.meta.url));
+const area=testScratch('workspace-move-controller');
 const work=(root,items)=>({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:Object.keys(items)},tables:{workspaces:items}});
 const sched=tasks=>({unit:{name:'schedule',version:2},global:null,tables:{tasks}});
 

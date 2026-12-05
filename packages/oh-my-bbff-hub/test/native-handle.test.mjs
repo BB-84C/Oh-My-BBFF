@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn,execFile} from 'node:child_process';
@@ -5,7 +6,6 @@ import {promisify} from 'node:util';
 import {once} from 'node:events';
 import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 const exec=promisify(execFile);
 async function wmiBirth(pid){
   assert.ok(Number.isInteger(pid)&&pid>0);
@@ -16,7 +16,7 @@ const native=await import('../lib/native-handle.mjs').catch(e=>{if(e.code==='ERR
 const {legacyTicks,legacyBirthMatches,makeHandleAdapter}=native;
 
 test('private ACL propagates to existing inheriting directories and files',{skip:process.platform!=='win32',timeout:20000},async()=>{
-  const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+  const area=testScratch('native-handle');
   await mkdir(area,{recursive:true});const root=await mkdtemp(join(area,'native-acl-')), dir=join(root,'existing'), file=join(dir,'fixture.txt');
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toLowerCase()!=='psmodulepath'));
   const ps=async script=> (await exec('powershell.exe',['-NoProfile','-NonInteractive','-Command',`$ErrorActionPreference='Stop';${script}`],{env,windowsHide:true,timeout:8000})).stdout.trim();

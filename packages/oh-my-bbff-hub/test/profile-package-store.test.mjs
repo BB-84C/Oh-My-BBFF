@@ -1,14 +1,14 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {access,mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {parse} from 'yaml';
 import {profilePackageEnv,pnpmFailure} from '../lib/profile-package-store.mjs';
 import {nativeProfileRunner} from '../lib/profiles.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {ensureAdminGrant,provisionAdminEscape,ADMIN_BUNDLE} from '../lib/admin-provision.mjs';
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p4-phase1/package-store/',import.meta.url));
+const root=testScratch('profile-package-store');
 const fresh=async()=>{await mkdir(root,{recursive:true});return realpath(await mkdtemp(join(root,'case-')));};
 
 test('profile-store binding ignores caller case variants and declines unsupported metadata',async()=>{

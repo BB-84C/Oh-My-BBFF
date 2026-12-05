@@ -1,8 +1,8 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {advisoryScan} from '../lib/advisory-scan.mjs';
 import {servingDsh} from '../lib/native-inventory.mjs';
-import {fileURLToPath} from 'node:url';
 import {createLaunchOps} from '../lib/launch.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {fleetWriterStatus} from '../lib/hub.mjs';
@@ -13,7 +13,7 @@ import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 
-const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const scratch=testScratch('native-budget');
 test('third transient handshake failure marks health down without revoking the admitted route',async t=>{
   let status=303;const key=randomBytes(32), token=randomBytes(32).toString('base64url');
   const server=createServer((req,res)=>{

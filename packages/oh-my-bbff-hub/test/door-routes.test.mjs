@@ -1,15 +1,15 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {actorReceipt} from '../lib/generation-handle.mjs';
 const {publishDoorRoutes,openDoorRoutes,doorRoutesPath}=await import('../lib/door-routes.mjs').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/door-routes.mjs',import.meta.url).href)return {publishDoorRoutes:async()=>null};throw e;
 });
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const area=testScratch('door-routes');
 const pk='a'.repeat(64), birth='134405989396434421';
 async function fixture(){
   await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'routes-')));await mkdir(paths.run,{recursive:true});

@@ -1,11 +1,11 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, writeFile, readdir} from 'node:fs/promises';
 import {isAbsolute, join, basename, dirname, resolve} from 'node:path';
-import { fileURLToPath } from 'node:url';
 async function load(spec) {return import(spec).catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL(spec,import.meta.url).href)return {};throw e;});}
 const paths=await load('../lib/hub-paths.js'), state=await load('../lib/state.mjs'), atomic=await load('../lib/atomic.mjs');
-const artifactRoot=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p1-e2e/',import.meta.url));
+const artifactRoot=testScratch('state');
 async function fixture(){await mkdir(artifactRoot,{recursive:true});const home=await mkdtemp(join(artifactRoot,'unit-state-')); assert.ok(isAbsolute(home)); return home;}
 const port=41379;
 test('home matches DSH tilde, unset and relative semantics',()=>{

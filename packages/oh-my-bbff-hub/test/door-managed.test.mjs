@@ -1,13 +1,13 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {doorReleasePaths} from '../lib/door-control.mjs';
 import {doorManagement} from '../lib/door-managed.mjs';
 import {openDevices} from '../lib/remote/devices.mjs';
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/door050/',import.meta.url));
+const area=testScratch('door-managed');
 
 test('the existing device ledger must validate before any staging or Scheduler actions',async()=>{
   await mkdir(area,{recursive:true});const home=await mkdtemp(join(area,'preflight-')),paths=hubPaths(home);await mkdir(paths.auth,{recursive:true});

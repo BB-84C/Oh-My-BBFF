@@ -1,3 +1,4 @@
+import {testScratch} from './scratch.mjs';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -34,7 +35,7 @@ test('only verified terminal Undo offers ordinary Switch again',async()=>{
   }
 });
 
-const scratch=resolve(import.meta.dirname,'../../../../.dsh/artifacts/next-gen-hub/multi-profile/rehearsal/unit');
+const scratch=testScratch('cutover-flow');
 const makeHome=async()=>{await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'cutover-'));await mkdir(join(home,'hub'));return home;};
 const callApi=(c,op='',input,session='owner')=>c.call({method:op?'POST':'GET',path:'/api/v1/cutover'+(op?'/'+op:''),session,body:async()=>input});
 const api=async(c,op='',input,session='owner')=>{

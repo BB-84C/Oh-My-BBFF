@@ -1,13 +1,13 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
 import {hubPaths} from '../lib/hub-paths.js';
 import {makeProfileSetup} from '../lib/profile-setup.mjs';
 
-const area=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/bootstrap-ui/backend/',import.meta.url));
+const area=testScratch('bootstrap-operations');
 
 test('a partial Create quarantines only that profile, not bootstrap readiness',async()=>{
   await mkdir(area,{recursive:true});const paths=hubPaths(await mkdtemp(join(area,'partial-create-')));await mkdir(paths.run,{recursive:true});

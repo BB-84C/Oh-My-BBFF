@@ -1,8 +1,8 @@
+import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openState} from '../lib/state.mjs';
 import {serveHub} from '../lib/hub.mjs';
@@ -10,7 +10,7 @@ import {createServer} from 'node:net';
 import {request} from 'node:http';
 import {once} from 'node:events';
 const {openDevices}=await import('../lib/remote/devices.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e;});
-const root=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p2-e2e/',import.meta.url));
+const root=testScratch('remote');
 async function setup(){await mkdir(root,{recursive:true});const p=hubPaths(await mkdtemp(join(root,'devices-')));await openState(p,41817);let now=Date.now();return{p,now:()=>now,advance:n=>now+=n};}
 test('codes redeem exactly once across concurrent callers; browser sessions survive Hub restart',async()=>{
   const f=await setup(), a=await openDevices(f.p,{now:f.now});const code=await a.issue({name:'Phone',access:'web'});
