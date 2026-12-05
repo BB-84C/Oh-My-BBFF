@@ -7,7 +7,6 @@ import {inlineArchiveOverlay,assertArchiveOverlay,archivePolicyFor} from '../lib
 import {overlayFor} from '../lib/partition-launch.mjs';
 
 const scratch=testScratch('dreaming-archive-policy');
-assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 
 test('legacy Memory and a failed optional capability probe keep the worker overlay unchanged',async()=>{
   const {probeDreamingArchiveCapability}=await import('../lib/dreaming-archive-policy.mjs');

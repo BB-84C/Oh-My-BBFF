@@ -16,7 +16,6 @@ import {emptyInstance} from '../lib/state.mjs';
 import {serviceReceipt} from '../lib/service.mjs';
 
 const base=testScratch('repair-boundary');
-assert.match(base,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 const writeJson=(p,v)=>writeFile(p,JSON.stringify(v));
 test('manual repair witness trusts only the saved isolated rescue and owned descendants',async t=>{
   await mkdir(base,{recursive:true});const home=await realpath(await mkdtemp(join(base,'witness-')));

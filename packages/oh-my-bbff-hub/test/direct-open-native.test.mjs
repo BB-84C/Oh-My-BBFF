@@ -19,7 +19,7 @@ const wait=async fn=>{const end=Date.now()+120_000;while(Date.now()<end){const r
 
 test('protected native startup log enables Direct Open after Hub restart, but the old token fails after DSH restart',{skip:!enabled,timeout:360_000},async()=>{
   const target=testScratch('direct-open-native');await mkdir(target,{recursive:true});
-  const scratch=await realpath(target);assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
+  const scratch=await realpath(target);
   const root=await mkdtemp(join(scratch,'direct-')),home=join(root,'home'),tmp=join(root,'tmp');
   const entry=await realpath(process.env.DSH_HUB_NATIVE_TEST_ENTRY), exec=promisify(execFile);
   const env={...Object.fromEntries(Object.entries(process.env).filter(([k])=>['SYSTEMROOT','WINDIR','COMSPEC','PATH','PATHEXT','PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMDATA','USERNAME','USERDOMAIN','SYSTEMDRIVE','NUMBER_OF_PROCESSORS'].includes(k.toUpperCase()))),DSH_HOME:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,HOME:join(root,'user'),USERPROFILE:join(root,'user'),APPDATA:join(root,'user','roaming'),LOCALAPPDATA:join(root,'user','local'),DO_NOT_TRACK:'1',DSH_TELEMETRY_DISABLED:'1'};

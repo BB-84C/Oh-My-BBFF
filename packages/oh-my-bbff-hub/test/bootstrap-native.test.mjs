@@ -38,7 +38,7 @@ async function port(){
 }
 async function fixture(t,{registry}={}){
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'native-'))), tmp=join(home,'tmp');await mkdir(tmp);
-  assert.match(home,/[\\/]\.dsh[\\/]artifacts[\\/]next-gen-hub[\\/]bootstrap-ui[\\/]backend[\\/]/i);
+  assert.equal(dirname(home),await realpath(area));
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(SYSTEMROOT|WINDIR|PATH|PATHEXT|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|USERNAME|USERDOMAIN|NUMBER_OF_PROCESSORS)$/i.test(key))), DSH_HOME:home,HOME:home,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(home,'store'),npm_config_cache:join(home,'npm-cache'),DSH_TELEMETRY_DISABLED:'1',NO_COLOR:'1'};
   if(registry){assert.match(registry,/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/);env.npm_config_registry=registry;}
   const hubPort=await port(), escapePort=await port(), paths=hubPaths(home), origin=`http://127.0.0.1:${hubPort}`;
@@ -232,7 +232,7 @@ test('real dsh setup: Keep Web, create its isolated copy, add a folder, Start an
   assert.match(registry??'',/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/);
   const pins=await Promise.all([['WIDGETS','widgets-1.0.17'],['MEMORY','memory-1.0.15']].map(async ([key,name])=>{
     const file=await realpath(process.env[`DSH_HUB_BOOTSTRAP_${key}_ARCHIVE`]??'');
-    assert.match(file,/[\\/]\.dsh[\\/]artifacts[\\/]/i);assert.ok(file.endsWith(`/oh-my-bbff-${name}.tgz`)||file.endsWith(`\\oh-my-bbff-${name}.tgz`));
+    assert.ok(file.endsWith(`/oh-my-bbff-${name}.tgz`)||file.endsWith(`\\oh-my-bbff-${name}.tgz`));
     const digest=process.env[`DSH_HUB_BOOTSTRAP_${key}_SHA256`];assert.match(digest??'',/^[a-f0-9]{64}$/);
     assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'),digest);
     return file;

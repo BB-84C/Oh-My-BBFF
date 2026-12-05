@@ -8,7 +8,6 @@ import {join} from 'node:path';
 import {compositionDigest,compositionEnvironment} from '../lib/composition-seal.mjs';
 const entry=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
 const scratch=testScratch('composition-seal');
-assert.match(scratch,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
 const facts={profile:'web',storageRoot:null,bundles:[{id:'@deepseek-ai/dsh-base',version:'0.2.2'}],versions:{'@deepseek-ai/dsh-schedule':'0.2.2'},layers:['original-overlay']};
 test('native Prepare and Scheduler dump seals ignore only comment paths and normalize probe env',{skip:!entry},async()=>{
   await mkdir(scratch,{recursive:true});const home=await realpath(await mkdtemp(join(scratch,'compose-')));

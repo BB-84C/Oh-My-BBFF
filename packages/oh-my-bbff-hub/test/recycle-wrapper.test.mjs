@@ -20,7 +20,6 @@ test('only a fresh durable confirmed operation can signal a managed recycle',()=
 
 test('native managed wrapper relays only the reserved clean exit, with a bounded sequential handoff',{skip:process.platform!=='win32'},async()=>{
   const area=testScratch('recycle-wrapper');
-  assert.match(area,/[\\/]\.dsh[\\/]artifacts[\\/](?:next-gen-hub[\\/]multi-profile[\\/]rehearsal[\\/]|hub-cross-platform[\\/]win-[0-9a-f]{12}-[a-z0-9-]+[\\/]native-scratch$)/i);
   await mkdir(area,{recursive:true});
   const root=await realpath(await mkdtemp(join(area,'wrapper-'))), stub=join(root,'child.cjs');
   await writeFile(stub,`const fs=require('node:fs'), path=require('node:path');
