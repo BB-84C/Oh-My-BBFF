@@ -12,8 +12,11 @@ import {doorRoutesPath,parseDoorRoutes,doorRouteLimit as limit,doorRouteSchema a
 export {doorRoutesPath,parseDoorRoutes,openDoorRoutes} from './door-route-reader.mjs';
 
 // Only the listener layout can make the frozen Windows apply yield before
-// updating an existing slot. The writable generation view is a second phase
-// after a changed layout has been observed through the bearer endpoint.
+// updating an existing slot. Same-layout apply updates all existing slots
+// synchronously before attempting missing binds. The frozen Windows v1/v2
+// reconcile serializes apply calls: observing topology revision R1 start
+// makes R2 wait for R1 to finish. R2 keeps the layout, so R2 plus a bound
+// target port witnesses that target generation, even when another bind fails.
 export const doorLayout=s=>JSON.stringify([s.bindHost??'127.0.0.1',s.routes.map(r=>r.publicBind).sort((a,b)=>a-b)]);
 export function planWindowsDoorPublication(prior,next,fence){
   const layout=doorLayout(next);

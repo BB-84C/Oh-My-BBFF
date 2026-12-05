@@ -21,7 +21,8 @@ const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstal
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
 export function setupOutput(result){
   const headline=result.upgrade?`Hub ${result.upgrade.hubVersion} is running${result.upgrade.dshPid?` and retained DSH PID ${result.upgrade.dshPid}`:''}. Browser connections may have briefly disconnected while the gate reloaded.`:result.alreadyInstalled?'Hub is already installed.':result.bootstrapFirstRun?'Hub is running. Existing Web was kept stopped and unchanged. Open the Hub page and choose Keep Web.':result.startNotSent?'Hub is running; DSH Start was not sent. Use the Hub page to start DSH.':result.starting?`Hub is running; DSH profile ${result.profile} is still starting or verification is pending. Check the Hub page or run dsh bbff-hub status.`:`Hub is ready and managing DSH profile ${result.profile}.`;
-  return `${headline}${result.warning?`\n${result.warning}`:''}\nOpen the complete one-time sign-in link (expires in 60 seconds):\n${result.url}`;
+  const door=result.doorRoutingPending?'\nDSH is ready, but the Door is not routing to it yet. Check the Hub page or run dsh bbff-hub status.':'';
+  return `${headline}${door}${result.warning?`\n${result.warning}`:''}\nOpen the complete one-time sign-in link (expires in 60 seconds):\n${result.url}`;
 }
 export async function main(argv=process.argv.slice(2),{carrier=false,adminCredentials}={}){
   const [command,...args]=argv;

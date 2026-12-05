@@ -32,7 +32,7 @@ export function doorLink(paths,{registration,connectionConfig,devices,onError=()
       }catch{/* absence of authenticated evidence does not stop DSH */}
       if(epoch!==version)return;
       ack=answer;
-      if(ack&&expected?.phase==='generation'&&ack.routeRevision===expected.revision&&expected.ports.every(p=>ack.ports.includes(p)))confirmed=expected.layout;
+      if(ack&&expected?.phase==='generation'&&ack.routeRevision===expected.revision)confirmed=expected.layout;
     })();
     confirming=flight;
     void flight.finally(()=>{if(confirming===flight)confirming=null;});
@@ -42,7 +42,7 @@ export function doorLink(paths,{registration,connectionConfig,devices,onError=()
       const key=JSON.stringify([state.homeId,state.revision]), value=seen(), version=epoch;
       if(publishedState!==key||expected?.phase==='topology'){
         try{
-          const prior=expected, acknowledged=prior&&value?.routeRevision===prior.revision&&prior.ports.every(p=>value.ports.includes(p));
+          const prior=expected, acknowledged=prior&&value?.routeRevision===prior.revision;
           const result=await publish(paths,state,{...connectionConfig,doorVersion:registration.runtime??1,platform:registration.platform,
             windowsFence:{confirmed,lastRevision:prior?.revision,observed:acknowledged?{layout:prior.layout,revision:prior.revision}:null}});
           if(epoch!==version)return null;

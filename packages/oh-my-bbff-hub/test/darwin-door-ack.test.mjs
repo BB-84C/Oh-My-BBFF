@@ -60,9 +60,9 @@ for(const platform of [undefined,'darwin']){
     const moved=row(platform,second,26002);await f.sync(moved,2,'0.0.0.0');assert.equal(f.can(moved),false);
     const staged=f.current().revision;
     f.report(staged,[26001]);await f.sync(moved,2,'0.0.0.0');await f.sync(moved,2,'0.0.0.0');
-    assert.equal(f.can(moved),false);assert.equal(f.current().revision,staged,'failed bind cannot advance a topology phase');
-    f.report(staged,[26002]);await f.sync(moved,2,'0.0.0.0');await f.sync(moved,2,'0.0.0.0');
-    if(!platform){assert.ok(f.current().revision>staged);assert.equal(f.can(moved),false);}
+    assert.equal(f.can(moved),false,'a reported revision is not proof that this port bound');
+    if(!platform)assert.equal(f.current().revision,staged+1,'one failed bind must not wedge topology publication');
+    else assert.equal(f.current().revision,staged);
     f.report(f.current().revision,[26002]);await f.sync(moved,2,'0.0.0.0');assert.equal(f.can(moved),true);
     assert.equal(f.can({...moved,launch:null}),false,'revocation does not wait for Door status');
     f.link.use({platform,digest,port:26600,token});assert.equal(f.can(moved),false);

@@ -111,10 +111,10 @@ function client(reg,request=fetch){
 }
 async function wait(label,fn,ms=90000){const end=Date.now()+ms;while(Date.now()<end){const result=await fn();if(result)return result;await sleep(550);}throw Error(label);}
 const waitWarning='Do not start DSH another way until `dsh bbff-hub status` shows installed:false.';
-export async function waitForSetup({web,config,attest,interrupted=()=>false,now=Date.now,sleep:delay=sleep}){
+export async function waitForSetup({web,config,attest,interrupted=()=>false,now=Date.now,sleep:delay=sleep,onView=()=>{}}){
  const deadline=now()+config.setupTimeoutSeconds*1000;
  for(;;){
-   const v=await web.status();
+   const v=await web.status();onView(v);
    if(!v.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(v.status))throw Error('Managed DSH did not start: '+(v.lastError??v.status));
    if((v.status==='READY'||v.doorRoutingPending===true)&&!v.verificationPending)return true;
    if(interrupted()||now()>=deadline){
@@ -369,11 +369,11 @@ export async function managedCommand(command,options={},deps={}){
       if(view?.hubVersion===manifest.version){
         if(door)await (await door.configure(saved,await readSettings(home))).activate();
         const warning=await optionalAdmin(saved,()=>readSettings(home));
-        return {profile:view.profile,url:await web.open(),alreadyInstalled:true,warning};
+        return {profile:view.profile,url:await web.open(),alreadyInstalled:true,doorRoutingPending:view.doorRoutingPending,warning};
       }
       const upgrade=await restartHub(saved,service,adapter,web,live,door);
       const warning=await optionalAdmin(saved,()=>readSettings(home));
-      return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade,warning};
+      return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade,doorRoutingPending:upgrade.doorRoutingPending,warning};
     }
     const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await ownActor(adapter);
     if(!caller?.ownerId||!caller.sessionId||!caller.creationKey||!caller.commandLine)throw Error('Cannot verify the interactive Hub command process');
@@ -428,6 +428,7 @@ export async function managedCommand(command,options={},deps={}){
       const started=await service('start');
       const id=(await readServiceReceipt(home))?.id;
       if(!started?.running||started.pid!==id?.pid||started.creationKey!==id.creationKey||!await actorLive(adapter,id))throw Error('Hub task does not own its listener');
+      let doorRoutingPending=false;const onView=v=>{doorRoutingPending=v.doorRoutingPending===true;};
       const v2Boot=factoryFresh||isV2(prior);
       const bootState=v2Boot?await readSettings(home):null;
       await refuseForeignDsh(adapter,[caller,id,...(v2Boot?await confirmedProcesses(bootState,home,adapter):[])]);
@@ -435,8 +436,8 @@ export async function managedCommand(command,options={},deps={}){
         const v=await web.status();
         if(bootState.instances[config.profile].autoStart){
           const attest=async()=>{const r=(await readSettings(home)).instances[config.profile];return !!r.launch&&(await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(r)).state==='owned';};
-          const ready=await waitForSetup({web,config,attest,interrupted:()=>interrupted});
-          return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,warning:adminWarning};
+          const ready=await waitForSetup({web,config,attest,interrupted:()=>interrupted,onView});
+          return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,doorRoutingPending,warning:adminWarning};
         }
         return {profile:v.profile,url:await web.open(),alreadyInstalled:false,warning:adminWarning};
       }
@@ -445,8 +446,8 @@ export async function managedCommand(command,options={},deps={}){
      if(interrupted)return {profile:config.profile,url:await web.open(),startNotSent:true,warning:`Setup interrupted. ${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
       await web.action('start');
       const attested=async()=>{const row=(await readSettings(home)).instances[config.profile];return (await createLaunchOps({paths:hubPaths(home,config.profile),adapter}).reconcile(row)).state==='owned';};
-      const ready=await waitForSetup({web,config,attest:attested,interrupted:()=>interrupted});
-      return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,warning:ready?undefined:`${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
+      const ready=await waitForSetup({web,config,attest:attested,interrupted:()=>interrupted,onView});
+      return {profile:config.profile,url:await web.open(),alreadyInstalled:false,starting:!ready,doorRoutingPending,warning:ready?undefined:`${await currentProcesses(home,adapter,config.profile)} ${waitWarning}`};
     }catch(e){
       if(mac&&e.code==='LAUNCHD_START_UNVERIFIED'&&e.preserveLaunchd)throw e;
       try{await removeManaged(saved,service,adapter,web,door);await unlink(path);}
@@ -557,10 +558,10 @@ async function restartHub(saved,service,adapter,web,task,door){
         if(!view.verificationPending&&['CONFLICT','FAILED','BACKOFF'].includes(view.status))throw Error(`The new Hub could not adopt DSH (${name}): ${view.status}`);
         if(view.verificationPending||view.status!==(row.process?'READY':'STOPPED')&&!(row.process&&view.doorRoutingPending===true))return null;
       }
-      return {hubVersion:data.version,pid:primary.process?.pid??null};
+      return {hubVersion:data.version,pid:primary.process?.pid??null,doorRoutingPending:data.instances?.some(x=>x.doorRoutingPending===true)};
     },config.setupTimeoutSeconds*1000);
     await attest(await readRow());
-    return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid,doorPid:activeDoor?.pid??null};
+    return {profile,hubVersion:result.hubVersion,hubPid:started.pid,dshPid:result.pid,doorPid:activeDoor?.pid??null,doorRoutingPending:result.doorRoutingPending};
   }catch(error){
     let recovery='';
     if(stopAttempted&&!startAttempted){

@@ -103,7 +103,9 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes
       if(identity(previous)!==identity(next)){slot.epoch++;slot.token=null;slot.route.pulse();arm(slot);void slot.route.verify();}
     }
     for(const r of value.routes)if(!closed&&!slots.has(r.publicBind))await add(r);
-    if(!closed&&value.routes.every(r=>slots.has(r.publicBind)))appliedRevision=value.revision;
+    // The revision acknowledges the completed attempt, not every bind. Each
+    // individual listener is still attested by its port in status().
+    if(!closed)appliedRevision=value.revision;
   }
   function reconcile(){
     if(closed||applying||!wanted)return;
