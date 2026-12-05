@@ -66,7 +66,7 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
 | `oh-my-bbff-superpowers` | Eight method-based skills for teams. |
 | `oh-my-bbff-sdk` | Public plugin contract library for third-party extensions. |
-| `oh-my-bbff-hub` | Optional Windows and Linux supervisor for multiple DSH profiles, workspace assignment, and device pairing. |
+| `oh-my-bbff-hub` | Optional Windows, Linux, and macOS supervisor for multiple DSH profiles, workspace assignment, and device pairing. |
 | `oh-my-bbff-hub-admin` | Optional removable local MCP bundle for the Hub's clean escape hatch profile. |
 
 `oh-my-bbff` (`1.1.0`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is retired in `1.1.0` and is removed from the profile when upgrading `oh-my-bbff` from `1.0.4`.
@@ -76,7 +76,7 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 ## Oh-My-BBFF Hub
 
 DeepSeek Harness loads plugins, tools, and MCP servers per **profile**, not per workspace.
-**Oh-My-BBFF Hub** (`oh-my-bbff-hub`, optional, Windows and Linux) runs multiple DSH profiles as separate processes from one DSH home and assigns each workspace to one profile, so each workspace loads only that profile's tools.
+**Oh-My-BBFF Hub** (`oh-my-bbff-hub`, optional, Windows, Linux, and macOS) runs multiple DSH profiles as separate processes from one DSH home and assigns each workspace to one profile, so each workspace loads only that profile's tools.
 Every other Oh-My-BBFF plugin runs **without** the Hub inside a single profile if you prefer a zero-setup route.
 
 ### Hub in one picture
@@ -101,7 +101,7 @@ Hub page (default http://127.0.0.1:3079)
 | | Without Hub (low-effort route) | With Hub (`oh-my-bbff-hub`) |
 |---|---|---|
 | **What you get** | Widgets, Team, Memory, Dreaming, and Superpowers running together inside one DSH profile and one process. | Everything in `oh-my-bbff`, plus `profiles × workspaces` tool isolation, live plugin impact previews, Dreaming status and settings on the Hub page (running in a single profile), a clean escape hatch, and phone/browser pairing. |
-| **What it costs** | No per-workspace scoping. Every session in every workspace loads every installed plugin, tool, and MCP server, so unrelated tools and MCP definitions take up context in workspaces that do not use them. | One DSH process per running profile (more memory when several profiles run at once) and **Windows and Linux only** (`win32` and `linux`, Node.js 22+, systemd 254+ on Linux). |
+| **What it costs** | No per-workspace scoping. Every session in every workspace loads every installed plugin, tool, and MCP server, so unrelated tools and MCP definitions take up context in workspaces that do not use them. | One DSH process per running profile (more memory when several profiles run at once) and requires **Windows, Linux, or macOS**. See the system requirements below. |
 | **Effort** | Install `oh-my-bbff` into your profile. No DSH restart and no extra service. Works on every OS that DSH supports. | Stop DSH once, run `dsh bbff-hub setup`, set up profiles on the Hub page, and assign workspaces. |
 
 ## Install
@@ -144,11 +144,13 @@ Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BB
 2. Turn on **Agent Teams** in the conversation before hiring core seats.
 3. Open the BBFF panel from the conversation's **BBFF** tab (under **···** on narrow windows) or from **+** → Start page → **BBFF** in the right sidebar, and open **BBFF settings** in the left sidebar.
 
-### Quick start: With Hub (Windows and Linux)
+### Quick start: With Hub (Windows, Linux, and macOS)
 
-Requires **Windows** or **Linux** and DeepSeek Harness `0.2.2-rc.2` or newer. Follow the Node.js requirements for your DSH release (`oh-my-bbff-hub` itself requires Node.js 22+). The Hub was tested with DeepSeek Harness `0.2.2-rc.2` and `0.2.2-rc.5`, including on Ubuntu 24.04 with systemd 255.
+Requires **Windows**, **Linux**, or **macOS** and DeepSeek Harness `0.2.2-rc.2` or newer. Follow the Node.js requirements for your DSH release (`oh-my-bbff-hub` itself requires Node.js 22+). The Hub was tested with DeepSeek Harness `0.2.2-rc.2` and `0.2.2-rc.5`, including on Ubuntu 24.04 with systemd 255.
 
 On **Linux**, use an npm-installed DSH, a **systemd 254 or newer** user manager with lingering enabled (`loginctl enable-linger $USER`), and `DSH_HOME` on a local ext4, XFS, Btrfs, ZFS, or F2FS filesystem. `setup` checks these requirements before installing anything. For an older systemd (for example the default on Ubuntu 22.04 or Debian 12), use the route without Hub above. When a profile stops on Linux, processes started from its DSH sessions stop with it.
+
+On **macOS**, use macOS 15 or newer on Apple silicon and Node.js 24.9 or newer. Tested on macOS 15.8 and 26.5 with Node 24 and 25 and DeepSeek Harness `0.2.2-rc.5`. Intel Macs are untested. Run `setup` from Terminal while signed in to the desktop.
 
 Hub 0.8.13 checks the composed model configuration before restarting or starting a profile and refuses changes that would leave the default or Dreaming model without its provider.
 
@@ -166,7 +168,7 @@ https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
    ```bash
    dsh bbff-hub setup
    ```
-   `setup` registers a per-user Windows scheduled task. On Linux, `setup` installs systemd user services instead. It refuses to start if another DSH process is running or an expected port is occupied.
+   `setup` registers a per-user Windows scheduled task. On Linux, it installs systemd user services. On macOS, it installs services for your user account. It refuses to start if another DSH process is running or an expected port is occupied.
 3. Open the complete one-time sign-in link printed in the terminal within **60 seconds** (default local Hub address: `http://127.0.0.1:3079`). On later local visits, open `http://127.0.0.1:3079` directly and click **Continue**. Never paste a sign-in link or pairing code into logs or chat.
 4. Pick one of the three bootstrap options on the Hub page:
    - **Keep my current Web** (default): keeps your existing `web` profile as it is, marks it as the template, and adds a separate clean escape hatch.
@@ -180,7 +182,7 @@ https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
    dsh bbff-hub pair "My phone"
    dsh bbff-hub uninstall
    ```
-   `uninstall` stops the Hub-managed processes and removes the Windows scheduled task or Linux systemd user services while keeping your DSH sessions, workspaces, and configuration intact. See the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md) for optional `$DSH_HOME/hub.config.json` settings, upgrades, and recovery.
+   `uninstall` stops the Hub-managed processes and removes the scheduled task or user services while keeping your DSH sessions, workspaces, and configuration intact. See the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md) for optional `$DSH_HOME/hub.config.json` settings, upgrades, and recovery.
 
 ## Compatibility and known limitations
 The minimum supported DSH version is `0.2.2-rc.2`. Tested on `0.2.2-rc.2` and `0.2.2-rc.5`. See [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md).

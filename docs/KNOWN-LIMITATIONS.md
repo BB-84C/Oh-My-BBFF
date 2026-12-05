@@ -105,12 +105,13 @@ future release.
 
 ## Oh-My-BBFF Hub
 
-1. **Lifecycle installation is supported on Windows (`win32`) and Linux (`linux`) and requires
-   Node.js 22+.** On Windows, `setup` registers a per-user scheduled task. On Linux, `setup`
+1. **Hub supports Windows, Linux, and macOS.** The Hub requires Node.js 22 or newer. On Windows, `setup` registers a per-user scheduled task. On Linux, `setup`
    installs systemd user services and requires an npm-installed DSH, a systemd 254 or newer user
    manager with lingering enabled (`loginctl enable-linger $USER`), and `DSH_HOME` on a local ext4,
    XFS, Btrfs, ZFS, or F2FS filesystem (`setup` checks these before installing anything). When a
-   profile stops on Linux, processes started from its DSH sessions stop with it. Other platforms
+   profile stops on Linux, processes started from its DSH sessions stop with it.
+   On macOS, use macOS 15 or newer on Apple silicon and Node.js 24.9 or newer. Tested on macOS
+   15.8 and 26.5 with Node 24 and 25 and DeepSeek Harness `0.2.2-rc.5`. Intel Macs are untested. Other platforms
    and Linux systems with older systemd (for example the default on Ubuntu 22.04 or Debian 12) can
    run `oh-my-bbff` in single-profile mode without the Hub.
 2. **The Hub web UI is English-only.** Unlike the BBFF panel inside DSH, the Hub page at
