@@ -5,7 +5,7 @@
 - Support Linux with a systemd 254+ user manager and lingering enabled. Use local ext4, XFS, Btrfs, ZFS, or F2FS storage. Tested on Ubuntu 24.04 / systemd 255.
 - Support macOS 15 or newer on Apple silicon. Tested on macOS 15.8 and 26.5 with Node 24 and 25 and DeepSeek Harness `0.2.2-rc.5`. Intel Macs are untested.
 - On Windows, Open now waits up to three seconds for the same running instance instead of immediately returning an error while it starts.
-- Hub enables Open only after the browser gateway has received the current instance address. An occupied port no longer prevents other instances from opening.
+- Open becomes available only after the Door is routing the current instance. This removes an occasional error page right after an instance showed READY.
 - Upgrading to 0.9.0 replaces the Windows Door once. Instance connections briefly disconnect and then reconnect while managed DSH processes stay running. Before downgrading, run `dsh bbff-hub setup --rollback-door` while 0.9.0 is still installed, then downgrade.
 
 - Fix repeated **Copy my Web, then reset it** on Windows and Linux: after Undo, park the previous work template at an unused sibling path and Apply again. Hub still verifies the restored Web profile and the completed Undo receipts before a new transfer.
