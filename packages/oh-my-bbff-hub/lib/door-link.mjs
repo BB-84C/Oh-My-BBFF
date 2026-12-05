@@ -4,6 +4,7 @@ import {readDarwinDoorStatus} from './darwin-door-control.mjs';
 import {darwinServiceId} from './darwin-binding.mjs';
 import {publishDoorRoutes} from './door-routes.mjs';
 import {isPort} from './door-contract.mjs';
+import {legacyTicks} from './native-handle.mjs';
 
 // A listening port is a scheduling fact, not permission to open a generation.
 // Both Hub layouts use this predicate. Direct native Open does not use a Door.
@@ -70,7 +71,7 @@ export function doorLink(paths,{registration,connectionConfig,devices,onError=()
     applied(profile,row){
       const a=seen(), heartbeat=current();
       if(!row?.launch||!row.process||!a||!heartbeat||!sameProcess(a,heartbeat)||expected?.phase!=='generation'||a.routeRevision!==expected.revision||!a.ports.includes(row.publicPort))return false;
-      return expected.routes.some(r=>r.profile===profile&&r.publicBind===row.publicPort&&r.backendPort===row.backendPort&&r.generation===row.launch.generation&&r.pid===row.process.pid&&(r.birth??r.filetime)===row.process.creationKey);
+      return expected.routes.some(r=>r.profile===profile&&r.publicBind===row.publicPort&&r.backendPort===row.backendPort&&r.generation===row.launch.generation&&r.pid===row.process.pid&&(r.birth??legacyTicks(r.filetime))===row.process.creationKey);
     },portConflict:port=>{
       const s=current();
       return !!(s&&previous&&expected?.ports.includes(port)&&s.routeRevision===expected.revision&&previous.routeRevision===expected.revision&&!s.ports.includes(port)&&!previous.ports.includes(port));
