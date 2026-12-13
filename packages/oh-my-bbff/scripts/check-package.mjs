@@ -58,14 +58,23 @@ for (const [name, range] of deps) {
   assert.equal(range, sibling.version, name + ' must be pinned exactly to that package own version, like the official dsh bundles pin their packages')
 }
 
-// 4. Every bundle row must match its package-owned declaration in family order.
-const patchRows = rows(read('cordis.patch.yml'), 'cordis.patch.yml')
+// 4. Every inserted row must match its package-owned declaration in family order.
+// Also retain Team's exact native patch: dsh-base supplies the row, and a
+// replacement config must preserve defaultEnabled alongside the cap.
+const TEAM_OVERRIDE = [
+  '- id: agent-team',
+  "  name: '@deepseek-ai/dsh-agent-team'",
+  '  config:',
+  '    defaultEnabled: false',
+  '    maxTasks: 10000',
+]
+const patchRows = rows(read('cordis.patch.yml'), 'cordis.patch.yml', true)
 const ownRows = FAMILY.flatMap(id => {
   const sibling = JSON.parse(read(join('..', id, 'package.json')))
   assert.equal(sibling.name, id)
   assert.equal(sibling.version, manifest.dependencies[id], id + ' must be released at the version the bundle pins')
   assert.equal(sibling.dsh?.bundle?.patch, './cordis.patch.yml', id + ' must itself be a bundle')
-  const own = rows(read(join('..', id, 'cordis.patch.yml')), id + '/cordis.patch.yml')
+  const own = rows(read(join('..', id, 'cordis.patch.yml')), id + '/cordis.patch.yml', id === 'oh-my-bbff-team')
   assert.deepEqual(own.map(row => row.id), id === 'oh-my-bbff-memory' ? ['bbff-memory-ui', id] : [id])
   return own
 })
@@ -75,19 +84,21 @@ assert.deepEqual(patchRows, ownRows, 'meta bundle rows must match the package de
 assert(read('README.md').trim().length > 200, 'README.md must be a real page')
 assert.match(read('CHANGELOG.md'), new RegExp('^## ' + manifest.version.replaceAll('.', '\\.') + ' ', 'm'), 'CHANGELOG.md must open with this release')
 
-console.log('PASS oh-my-bbff meta bundle gate: bundle manifest, four exact pins, five patch rows matching each package own row, docs present at ' + manifest.version)
+console.log('PASS oh-my-bbff meta bundle gate: four exact pins, component rows and native Team task override, docs present at ' + manifest.version)
 
-// A deliberately strict line parser: the patch format here is fixed, and a strict parse fails on
-// any unexpected shape instead of silently accepting it.
-function rows(text, label) {
-  const lines = text.split(/\r?\n/)
+// A deliberately strict line parser: only the insert block and, for Team and
+// the umbrella, the exact trailing native override are allowed.
+function rows(text, label, withTeamOverride = false) {
+  const lines = text.split(/\r?\n/).map(line => line.trimEnd()).filter(line => line.trim() && !line.trimStart().startsWith('#'))
+  if (withTeamOverride) {
+    assert.deepEqual(lines.slice(-TEAM_OVERRIDE.length), TEAM_OVERRIDE, label + ': expected the exact native Team task override')
+    lines.splice(-TEAM_OVERRIDE.length)
+  }
+  assert.equal(lines.shift(), '- insert:', label + ': expected one insert block')
   const result = []
   let current
   let inject
-  for (const raw of lines) {
-    const line = raw.trimEnd()
-    if (line.trim() === '' || line.trim().startsWith('#')) continue
-    if (line === '- insert:') continue
+  for (const line of lines) {
     const id = line.match(/^ {4}- id: (\S+)$/)
     if (id) {
       if (current) result.push(current)

@@ -1,5 +1,10 @@
 # Changelog — oh-my-bbff
 
+## 1.1.1 — Team task archive for DSH 0.2.2
+
+- Pin Team 1.0.15. The bundle now carries the same 10,000-task limit as the standalone Team plugin. Team Leads can move completed tasks off the active board into a queryable archive.
+- Widgets, Memory and Superpowers are unchanged. Hub 0.9.5 is available separately and is not installed by the bundle.
+
 ## 1.1.0 — shared storage across profiles, Hub-split Dreaming, Scope retired
 
 - **Team 1.0.14:** hiring, rebinding and applying a formation update Lead runtime context without rewriting the system prompt. Concurrent profiles preserve shared Team changes, and roster and activity reads reuse a validated snapshot. Strict read-only roles deny verified native tools without an effect classification. Consumers can subscribe to changes to refresh Team views.

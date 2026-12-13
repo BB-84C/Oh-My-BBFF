@@ -36,3 +36,8 @@
       name: 'oh-my-bbff-superpowers'
       inject:
         - skills
+- id: agent-team
+  name: '@deepseek-ai/dsh-agent-team'
+  config:
+    defaultEnabled: false
+    maxTasks: 10000

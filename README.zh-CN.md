@@ -60,7 +60,7 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 
 | 包名 | 功能说明 |
 |---|---|
-| `oh-my-bbff` | 家族总包（`1.1.0`），一步安装 Widgets、Team、Memory 和 Superpowers。 |
+| `oh-my-bbff` | 家族总包（`1.1.1`），一步安装 Widgets、Team、Memory 和 Superpowers。 |
 | `oh-my-bbff-widgets` | 家族根插件，提供 BBFF 状态面板及可停靠卡片、BBFF 设置与笔记功能。 |
 | `oh-my-bbff-team` | 团队管理、角色体系、Lead 工具、团队任务板与待决策收件箱。 |
 | `oh-my-bbff-memory` | 记忆路由与 Dreaming Resident。 |
@@ -69,7 +69,7 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 | `oh-my-bbff-hub` | 可选的 Windows、Linux 与 macOS 多实例托管服务，负责多 profile 进程管理、工作区归属与设备配对。 |
 | `oh-my-bbff-hub-admin` | 可选且可移除的本地管理 MCP 插件，仅用于 Hub 的纯净逃生舱 profile。 |
 
-`oh-my-bbff`（`1.1.0`）是整套插件的总包，安装它会一次装好 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory` 和 `oh-my-bbff-superpowers`。`oh-my-bbff-sdk` 仅供第三方插件开发者使用，普通用户无需安装。`oh-my-bbff-hub` 与 `oh-my-bbff-hub-admin` 是总包之外的独立可选包。`oh-my-bbff-scope` 已在 `1.1.0` 退役，从 `1.0.4` 升级 `oh-my-bbff` 时会自动从当前 profile 移除。
+`oh-my-bbff`（`1.1.1`）是整套插件的总包，安装它会一次装好 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory` 和 `oh-my-bbff-superpowers`。`oh-my-bbff-sdk` 仅供第三方插件开发者使用，普通用户无需安装。`oh-my-bbff-hub` 与 `oh-my-bbff-hub-admin` 是总包之外的独立可选包。`oh-my-bbff-scope` 已在 `1.1.0` 退役，从 `1.0.4` 升级 `oh-my-bbff` 时会自动从当前 profile 移除。
 
 ![Oh-My-BBFF 家族：Widgets 是家族根插件，Team、Memory 与 Superpowers 通过 SDK 契约接入](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/family-diagram.svg)
 

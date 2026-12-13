@@ -60,7 +60,7 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 
 | Package | What it is |
 |---|---|
-| `oh-my-bbff` | Family bundle (`1.1.0`) that installs Widgets, Team, Memory, and Superpowers together. |
+| `oh-my-bbff` | Family bundle (`1.1.1`) that installs Widgets, Team, Memory, and Superpowers together. |
 | `oh-my-bbff-widgets` | Family root, the BBFF status panel and its dockable cards, BBFF settings, and Notes. |
 | `oh-my-bbff-team` | Team management, roles, Lead tools, team task board, and decision inbox. |
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
@@ -69,7 +69,7 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 | `oh-my-bbff-hub` | Optional Windows, Linux, and macOS supervisor for multiple DSH profiles, workspace assignment, and device pairing. |
 | `oh-my-bbff-hub-admin` | Optional removable local MCP bundle for the Hub's clean escape hatch profile. |
 
-`oh-my-bbff` (`1.1.0`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is retired in `1.1.0` and is removed from the profile when upgrading `oh-my-bbff` from `1.0.4`.
+`oh-my-bbff` (`1.1.1`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is retired in `1.1.0` and is removed from the profile when upgrading `oh-my-bbff` from `1.0.4`.
 
 ![Oh-My-BBFF family: Widgets as the family root, Team, Memory and Superpowers, with the SDK contract used by the modules](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/family-diagram.svg)
 
