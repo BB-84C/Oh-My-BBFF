@@ -12,6 +12,7 @@ const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const same=(a,b)=>digest(a)===digest(b);
 const maybe=async p=>{try{return await lstat(p,{bigint:true});}catch(e){if(e.code==='ENOENT')return null;throw e;}};
 const exists=async p=>!!await maybe(p);
+const partial=(s,key)=>!Object.hasOwn(s.instances,key)&&s.profiles[key]?.unverified===true;
 function stopped(r){return !!r&&!r.launch&&!r.process&&!r.operation&&r.desired==='stopped';}
 async function physical(path,{file=false}={}){
   const st=await maybe(path);
@@ -68,14 +69,14 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
     if(key===state.defaultWorkProfile||key===currentTemplate)out.push(blocker('PROFILE_TEMPLATE','Choose another default or template before deleting this profile.'));
     if(state.workspaceRules.some(x=>x.profile===key))out.push(blocker('PROFILE_MAPPED','Move its mapped workspaces to another profile first.'));
     if(pinned(key))out.push(blocker('PROFILE_PINNED',PINNED));
-    if(!stopped(r))out.push(blocker('PROFILE_RUNNING','Stop this profile before deleting it.'));
+    if(!partial(state,key)&&!stopped(r))out.push(blocker('PROFILE_RUNNING','Stop this profile before deleting it.'));
     if(busy(key))out.push(blocker('PROFILE_PENDING','Wait until the current profile action finishes.'));
     if(holds(key))out.push(blocker('PROFILE_ESCROW_REPAIR_REQUIRED','Finish recovering its previous escrow operation first.'));
     return out;
   }
   async function facts(profile,expected){
     if(!isInstanceProfile(profile))throw fail('PROTECTED_PROFILE');
-    if(!Object.hasOwn(store.snapshot().instances,profile))throw fail('NOT_FOUND','Profile is not managed by Hub.',404);
+    if(!Object.hasOwn(store.snapshot().instances,profile)&&!partial(store.snapshot(),profile))throw fail('NOT_FOUND','Profile is not managed by Hub.',404);
     const current=await inspect(profile);if(current.revision!==expected)throw fail('STALE_REVISION','Review the current profile again.');
     const pre=store.snapshot(), selected=await template(), blocks=dependencies(pre,profile,selected);
     let id=null;
@@ -107,7 +108,7 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
       if(!same(birth(await physical(existing)),entry.birth))return failed('The physical directory does not match the original birth.');
       const current=store.snapshot();
       if(!same(s.instances[key]??null,current.instances[key]??null)||!same(s.profiles[key]??null,current.profiles[key]??null))return failed('Profile registration changed during this check.');
-      if(escrow&&(row||Object.hasOwn(s.profiles,key))||live&&(!stopped(row)||!same(s.profiles[key]??{},entry.meta??{})))return failed('The physical directory and stopped profile registration do not agree.');
+      if(escrow&&(row||Object.hasOwn(s.profiles,key))||live&&(!(stopped(row)||partial(s,key)&&entry.instance===null)||!same(s.profiles[key]??{},entry.meta??{})))return failed('The physical directory and stopped profile registration do not agree.');
       return {...base,canResolve:true,outcome:escrow?'archived':'active'};
     }catch{return failed('Could not verify the physical profile and escrow paths.');}
   }
@@ -117,7 +118,7 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
     async resolve(id){
       const entry=receipts.get(id), verdict=await check(id);
       if(!verdict.canResolve||entry!==receipts.get(id))throw fail('REPAIR_NOT_VERIFIED',verdict.reason);
-      if(verdict.outcome==='active')await attach(entry.profile);else await detach(entry.profile);
+      if(verdict.outcome==='active'){if(store.snapshot().instances[entry.profile])await attach(entry.profile);}else await detach(entry.profile);
       await save({...entry,state:'resolved',resolution:verdict.outcome});return verdict;
     },
     async list(){return {entries:[...receipts.values()].filter(r=>interrupted(r)||activeEntry(r)).map(r=>({id:r.id,profile:r.profile,state:activeEntry(r)?'archived':'repair-needed',canRestore:activeEntry(r)}))};},
@@ -141,14 +142,14 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
       if(!same(final.id,plan.disk))throw fail('STALE_PLAN');
       await physical(paths.run);await mkdir(dir,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
       if(String((await physical(dir)).dev)!==final.id[0])throw fail('PROFILE_ESCROW_UNVERIFIED','Recovery storage must be on the same volume.');
-      const id=randomUUID(), entry={schema:1,homeId:s.homeId,profile,id,birth:final.id,state:'removing',instance:s.instances[profile],meta:s.profiles[profile]??null};
+      const id=randomUUID(), entry={schema:1,homeId:s.homeId,profile,id,birth:final.id,state:'removing',instance:s.instances[profile]??null,meta:s.profiles[profile]??null};
       await mkdir(slot(id),{mode:0o700});await save(entry);
       try{
         if(!same(birth(await physical(profileDir(profile))),entry.birth)||await exists(contents(id)))throw fail('STALE_PLAN');
         await move(profileDir(profile),contents(id));
         if(!same(birth(await physical(contents(id))),entry.birth))throw fail('PROFILE_ESCROW_UNVERIFIED');
         await store.mutate(next=>{
-          if(next.homeId!==s.homeId||next.defaultWorkProfile===profile||next.escapeProfile===profile||next.workspaceRules.some(r=>r.profile===profile)||!same(next.instances[profile],entry.instance)||!same(next.profiles[profile]??null,entry.meta))throw fail('STALE_PLAN');
+          if(next.homeId!==s.homeId||next.defaultWorkProfile===profile||next.escapeProfile===profile||next.workspaceRules.some(r=>r.profile===profile)||!same(next.instances[profile]??null,entry.instance)||!same(next.profiles[profile]??null,entry.meta))throw fail('STALE_PLAN');
           delete next.instances[profile];delete next.profiles[profile];
         });
         await detach(profile);
@@ -168,9 +169,9 @@ export async function openProfileEscrow({paths,store,inspect,template=async()=>n
         if(!same(birth(await physical(profileDir(key))),entry.birth))throw fail('PROFILE_ESCROW_UNVERIFIED');
         await store.mutate(next=>{
           if(next.homeId!==s.homeId||next.instances[key]||next.profiles[key])throw fail('PROFILE_NAME_OCCUPIED');
-          next.instances[key]=newInstance();next.profiles[key]=entry.meta??{};
+          if(entry.instance!==null)next.instances[key]=newInstance();next.profiles[key]=entry.meta??{};
         });
-        await attach(key);
+        if(entry.instance!==null)await attach(key);
         await save({...entry,state:'restored'});return {profile:key};
       }catch{throw fail('PROFILE_ESCROW_REPAIR_REQUIRED','Restore stopped. The profile is held for recovery; no later name was overwritten.');}
     },

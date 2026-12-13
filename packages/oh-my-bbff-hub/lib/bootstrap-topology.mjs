@@ -62,7 +62,7 @@ export function bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort,
     });
     return seal(staticState(store.snapshot()));
   }
-  async function created(name,source){
+  async function created(name,source,{requireBinding=false,publicPort=null}={}){
     const s=store.snapshot();if(!isV2(s))return;
     let metadata={createdByHub:true,bootstrapSource:source,awaitingIsolation:true};
     if(s.topology.phase==='partitioned'&&s.defaultWorkProfile){
@@ -72,16 +72,16 @@ export function bootstrapTopology({paths,store,run,adapter,allocateRecoveryPort,
         const memory=JSON.parse(await run(['profiles','memory-role',name]));
         verifyMemoryRole({name,role:'interactive'},memory);
         metadata={...metadata,...recordProfileLineage(base,actual,{trackInheritance:source.kind==='profile'&&source.profile===base.name}),awaitingIsolation:false};
-      }catch{/* A clean or incompatible source remains staged until it has a verified binding. */}
+      }catch(e){if(requireBinding)throw Object.assign(err('PROFILE_READBACK_FAILED','The profile could not be verified for isolated storage.'),{cause:e,step:'partition-binding'});}
     }
     await store.mutate(next=>{
       if(Object.hasOwn(next.instances,name)||name===DREAMING_PROFILE)throw err('PROFILE_EXISTS');
-      next.profiles[name]=metadata;next.instances[name]=newInstance();
+      next.profiles[name]=metadata;next.instances[name]=newInstance({publicPort:metadata.awaitingIsolation&&!keptWebLayout(next)?null:publicPort});
     });
   }
-  async function failedCreate(name){
+  async function failedCreate(name,source){
     if(!isV2(store.snapshot())||typeof name!=='string')return;
-    await store.mutate(s=>{if(!Object.hasOwn(s.instances,name))s.profiles[name]={...s.profiles[name],unverified:true};});
+    await store.mutate(s=>{if(!Object.hasOwn(s.instances,name))s.profiles[name]={...s.profiles[name],unverified:true,...(source?{bootstrapSource:source}:{})};});
   }
   async function undo(receipt,preserve){
     if(!receipt||await preflightEscape(store.snapshot(),receipt))throw err('UNDO_CONFLICT','A profile or launch changed after setup; nothing was replaced.');

@@ -63,6 +63,15 @@
           </div>
         </section>
 
+        <aside id="teamModelNotice" class="team-model-notice" aria-labelledby="teamModelSummary" hidden>
+          <p id="teamModelSummary" role="status"></p>
+          <details id="teamModelDetails">
+            <summary id="teamModelDetailsLabel"></summary>
+            <ul id="teamModelRows" class="model-findings"></ul>
+            <p id="teamModelSettings" class="team-model-settings"></p>
+          </details>
+        </aside>
+
         <section id="processes" class="section" hidden aria-labelledby="processesTitle">
           <header class="section-head">
             <h2 id="processesTitle">Processes</h2>
@@ -303,6 +312,7 @@
                       <option value="">Assign later</option><option id="createWorkAddOption" value="add">Add a folder</option><option id="createWorkBringOption" value="bring">Bring an existing workspace</option>
                     </select></label>
                     <label id="createWorkspaceFolderWrap" class="bootstrap-field" hidden>Folder path<input id="createWorkspaceFolder" class="field" placeholder="Full folder path"></label>
+                     <button id="createWorkspaceUseMove" type="button" class="button" hidden>Use Move instead</button>
                     <label id="createWorkspaceChoiceWrap" class="bootstrap-field" hidden>Existing workspace<select id="createWorkspaceChoice" class="field field-select"></select></label>
                     <p id="createWorkspaceNote" class="shelf-note"></p>
                   </details>
@@ -364,6 +374,11 @@
               <p class="state"><span class="sr-only">Status: </span><span id="dreamState"></span></p>
             </header>
             <p id="dreamLastRun" class="phase-summary" hidden><span>Last review started </span><time id="dreamLastAt"></time><span id="dreamLastOutcome"></span><span id="dreamLastReason"></span></p>
+            <p id="dreamCurrentModel" class="current-model" role="status" hidden></p>
+            <div id="dreamModelNotice" class="unit-error unit-caution" role="status" hidden>
+              <span class="unit-error-label" id="dreamModelLabel"></span>
+              <ul id="dreamModelRows" class="model-findings"></ul>
+            </div>
             <div id="dreamHealth" class="unit-error unit-caution" role="status" hidden>
               <span class="unit-error-label">Attention</span>
               <p id="dreamHealthText"></p>
@@ -551,7 +566,8 @@
           <div class="profile-aux-actions"><button class="button" type="button" data-ref="workspaceAdd">Add a folder</button><button class="button" type="button" data-ref="workspaceBring">Bring an existing workspace</button></div>
         </details>
         <button class="button profile-rename" type="button" data-ref="renameLabel" hidden>Change display name</button>
-        <div class="actions phase-profile-delete" data-ref="deleteActions" hidden><button class="button action-stop" type="button" data-ref="deleteProfile">Review removal</button></div>
+        <div class="actions" data-ref="recoverProfile" hidden><button type="button" class="button button-primary" data-ref="adoptProfile">Verify and adopt</button></div>
+          <div class="actions phase-profile-delete" data-ref="deleteActions" hidden><button class="button action-stop" type="button" data-ref="deleteProfile">Review removal</button></div>
         <p class="unit-flash" data-ref="flash" role="alert" hidden></p>
         <div class="actions" data-ref="syncActions" hidden>
           <button class="button" type="button" data-ref="syncGo">Review the update from base</button>
@@ -605,6 +621,12 @@
       <div class="unit-error unit-caution" data-ref="caution" role="status" hidden>
         <span class="unit-error-label">While this runs</span>
         <p>It reads the same session list as your profiles. A session it has open cannot be used elsewhere, and a scheduled task that needs that session may be skipped. Stop it when you are done.</p>
+      </div>
+
+      <p class="current-model" data-ref="currentModel" role="status" hidden></p>
+      <div class="unit-error unit-caution" data-ref="modelNotice" role="status" hidden>
+        <span class="unit-error-label" data-ref="modelLabel"></span>
+        <ul class="model-findings" data-ref="modelRows"></ul>
       </div>
 
       <div class="unit-error" data-ref="error" role="alert" hidden>

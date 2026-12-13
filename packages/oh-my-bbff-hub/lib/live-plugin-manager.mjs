@@ -105,6 +105,15 @@ export async function installLiveBundle(client,spec,{sharedHome=false,memoryRole
       throw fail('NATIVE_PLUGIN_SAVED_NOT_APPLIED');
     }
     const installed=await verifyLiveBundle(client,target,{active:false});
+    if(result.application==='applied'&&file&&before.some(b=>b.name===target.name&&(b.installed||b.enabled))){
+      // Native HMR can retain a previous activation when an in-place archive
+      // changes assets but no loaded module. Active rows alone cannot tell.
+      try{await verifyLiveBundle(client,target,{memoryRole,settleMs,installed});}
+      catch(error){await onSaved?.(saved);throw error;}
+      saved.application='restart-required';
+      await onSaved?.(saved);
+      return saved;
+    }
     await onSaved?.(saved);
     if(result.application==='applied')await verifyLiveBundle(client,target,{memoryRole,settleMs,installed});
     return saved;

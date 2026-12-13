@@ -1,4 +1,9 @@
+import {isWorkspaceReview,workspaceReviewIssue} from './workspace-review.mjs';
+
 const $=id=>document.getElementById(id);
+const modelList=new Intl.ListFormat('en');
+const tierName=({role,index})=>`${role} #${index}`;
+let teamModelHints=[];
 const app=$('app'), unitsEl=$('units');
 const units=new Map(), pending=new Set(), flashTimers=new Map(), directOpening=new Set();
 let rows=[], online=false, inflight=false, lastContact=null, skew=0, pipKey='';
@@ -117,13 +122,14 @@ function paintUnit(row){
   put(ref.line,row.dreamingOwner?`${lineFor(row)} · Dreaming stays with ${profileDisplay(row.dreamingOwner)}`:lineFor(row));
   // The plain escape instance reads the same session list as the working profiles, so it is called out while it runs.
   ref.caution.hidden=!(v2&&row.sessionRisk&&RUNNING.includes(status));
-  const issue=status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError, modelWarnings=row.modelWarnings??[];
-  const warning=modelWarnings.length?modelWarnings.join(' '):'';
-  ref.error.hidden=!issue&&!warning;
-  put(ref.errorLabel,status==='BLOCKED'||row.isolationRequired?'Why this instance can’t start':warning?'Before the next launch':status==='READY'?'Earlier error':'Status details');
-  ref.error.classList.toggle('unit-caution',status==='BLOCKED'||!!warning);
-  put(ref.errorText,[issue,warning].filter(Boolean).join(' '));
-  if(warning)ref.error.open=true;
+  const blockers=row.modelBlockers??[];
+  const issue=blockers.length&&row.startIssue?.code?.startsWith('MODEL_')?'':status==='BLOCKED'?row.startIssue?.message??row.lastError:row.lastError;
+  ref.error.hidden=!issue;
+  put(ref.errorLabel,status==='BLOCKED'||row.isolationRequired?'Why this instance can’t start':status==='READY'?'Earlier error':'Status details');
+  ref.error.classList.toggle('unit-caution',status==='BLOCKED');
+  put(ref.errorText,issue??'');
+  paintModelBlockers(ref.modelNotice,ref.modelLabel,ref.modelRows,blockers);
+  paintCurrentModel(ref.currentModel,row.currentModelFinding,'Default model');
   ref.open.hidden=!can('open');
   for(const name of ['start','restart','stop'])ref[name].hidden=!can('lifecycle');
   if(v2){
@@ -308,6 +314,7 @@ function setConnectionStep(review){
   $('connectionReview').disabled=connectionBusy;
   $('connectionApply').disabled=connectionBusy||!!connectionPlan?.unencrypted;
 }
+const dynamicPortNote=ports=>Array.isArray(ports)&&ports.length?`Port${ports.length===1?'':'s'} ${ports.join(', ')} ${ports.length===1?'is':'are'} in the OS dynamic TCP range. A connection can occupy ${ports.length===1?'it':'them'} before Hub binds after a restart.`:'';
 function editConnections(){
   const data=remoteInfo?.connections;if(!data||data.canChange!==true||!can('remote')||connectionBusy||!online)return;
   connectionBefore=data;connectionEpoch++;connectionLine('');setConnectionStep(false);
@@ -346,6 +353,7 @@ async function reviewConnections(){
     if(p.changedBrowser)effects.push(`Hub listener: ${listenScope(before.listen)} · ${before.ports.hub} → ${listenScope(next.listen)} · ${next.browserPort??before.ports.hub}. The current Hub tab may disconnect; update your forwarding if you use it remotely.`);
     if(p.recycleDoor)effects.push('Browser connections to the Hub restart once.');
     for(const name of p.dropped)effects.push(`${name}: port ${oldPorts[name]} → ${p.ports?.[name]??'not reported'}. Its open connections will drop. A new address has separate browser storage.`);
+    const warning=dynamicPortNote(p.dynamicPorts);if(warning)effects.push(warning);
     effects.push('Running DeepSeek Harness processes will not restart.');
     cutoverList($('connectionConsequences'),effects);
     $('connectionHttp').hidden=!p.unencrypted;connectionLine('');setConnectionStep(true);$('connectionBack').focus();
@@ -573,6 +581,7 @@ function paintCutoverPlan(plan){
     Number.isInteger(row.publicPort)?`Local port ${row.publicPort}`:null,
     typeof row.publish==='boolean'?(row.publish?(Number.isInteger(row.httpsPort)?`Published on HTTPS ${row.httpsPort}`:'Published'):'Not published'):null,
   ].filter(Boolean).join(' · '));
+  const portWarning=dynamicPortNote(plan.dynamicPorts);if(portWarning)instances.push(portWarning);
   const overlays=cutoverItems(plan.overlays).map(row=>{
     const model=[row.model?.provider,row.model?.model].filter(Boolean).join(' / ');
     return [model||row.label,row.path].filter(Boolean).join(' · ');
@@ -914,9 +923,9 @@ function paintShelf(row){
   const drift=detail?.drift??row.drift, exactSync=detail?.sync??row.sync;
   const checkedEmpty=shelf.emptyCheck?.revision===detail?.revision&&shelf.emptyCheck?.registry===registry.revision;
   const syncLabel=working?'Working…':checkedEmpty?'Matches base':drift?.state?(exactSync==='available'?'Base update available':''):SYNC[exactSync]??'';
-  put(ref.sync,syncLabel);ref.sync.hidden=!syncLabel;
+  put(ref.sync,row.incomplete?'Needs verification':syncLabel);ref.sync.hidden=!row.incomplete&&!syncLabel;
   ref.sync.dataset.sync=working?'busy':String(row.sync);
-  paintProfileDrift(ref,drift);
+  paintProfileDrift(ref,row.incomplete?null:drift);
   const instance=rows.find(item=>item.profile===row.profile), stopped=worker?row.status==='STOPPED':!instance||instance.status==='STOPPED', frozen=!online||working;
   if(!shelf.restartButton){
     const button=document.createElement('button');button.type='button';button.className='button';button.textContent='Restart to apply';ref.flash.after(button);shelf.restartButton=button;
@@ -938,7 +947,7 @@ function paintShelf(row){
   }
   const delta=detail?.delta, count=(list,word)=>list?.length?`${list.length} ${word}`:'';
   const changes=delta?[count(delta.add,'added'),count(delta.remove,'removed'),count(delta.replace,'replaced')].filter(Boolean).join(', '):'';
-  put(ref.line,worker?(row.lastError??'Stop the private worker to update Memory. Starting it does not change its schedule.'):row.role==='escape'?'Kept separate for recovery. Manage this profile’s plugins in DeepSeek Harness.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
+  put(ref.line,row.incomplete?'Creation did not finish. Verify the installed profile or move it to recovery storage.':worker?(row.lastError??'Stop the private worker to update Memory. Starting it does not change its schedule.'):row.role==='escape'?'Kept separate for recovery. Manage this profile’s plugins in DeepSeek Harness.':row.profile===base?'Other profiles start as a copy of this one.':row.sync==='untracked'?'This profile was not created from base in the Hub; its extra plugins are kept as they are.':row.derivedFrom?`A copy of ${row.derivedFrom}${changes?`, with ${changes}`:''}.`:'Not made from the base.');
   const canAdd=detail?.can?.editBundles===true&&(stopped||instance?.status==='READY');
   const lock=!!detail&&(row.role==='work'||worker)&&!stopped&&!canAdd, editable=canAdd||lock, own=row.profile===base||worker;
   const canRemove=detail?.can?.removeBundles===true&&stopped;
@@ -958,6 +967,9 @@ function paintShelf(row){
   ref.addForm.hidden=!editable;
   ref.spec.disabled=ref.add.disabled=frozen||!canAdd;
   paintProfileTool(ref,row,detail,frozen);
+  const recover=bootstrap.data?.profiles?.find(x=>x.name===row.profile)?.canAdopt===true;
+  ref.recoverProfile.hidden=!row.incomplete||!recover;ref.adoptProfile.disabled=frozen||bootLocked();
+  ref.adoptProfile.onclick=()=>void changeSetup('profile-setup/adopt',{profile:row.profile,expectedRevision:bootstrap.data?.revision},'adopt',row.profile);
   ref.deleteActions.hidden=!may('profileEscrow')||worker||row.role==='escape';ref.deleteProfile.disabled=frozen||!detail;
   put(ref.add,may('upgradeImpact')?'Review change':stopped?'Add':'Add or update');
   ref.lock.hidden=!lock;put(ref.lock,lock?(worker?`Stop ${row.profile} to change its plugins.`:'Live changes are not available while this instance is unready.'):'');
@@ -1254,8 +1266,9 @@ async function previewWorkspaceMove(){
     const sent=await call('workspaces/move/preview',{workspaceId:row.workspaceId,from:row.profile,to,expectedRevision:revision}), plan=sent.body;
     if(epoch!==moveWorkspace.epoch||!dialog.open)return;
     if(workspaceKeepRequired(plan)||(Array.isArray(plan?.blockers)&&plan.blockers.some(workspaceKeepRequired))){offerGlobalMoveKeep(row.workspaceId,to);return;}
-    if(!sent.ok||plan?.from!==row.profile||plan?.to!==to||typeof plan.planId!=='string'||typeof plan.path!=='string'||!plan.path)throw Error(refusal(plan,'Could not review this move. Nothing was changed.'));
-    if(revision!==atlas?.revision)throw Error('The workspace assignments changed. Cancel and review again.');
+    if(!sent.ok){workspaceMoveNote(workspaceReviewIssue(plan,'WORKSPACE_REVIEW_UNREACHABLE'));return;}
+    if(!isWorkspaceReview(plan)||plan.from!==row.profile||plan.to!==to){workspaceMoveNote(workspaceReviewIssue(null,'WORKSPACE_REVIEW_RESPONSE_INVALID'));return;}
+    if(revision!==atlas?.revision)throw Error(workspaceReviewIssue(null,'STALE_REVISION'));
     moveWorkspace.plan={id:plan.planId,revision,workspaceId:row.workspaceId,name:row.name??row.path,to};
     put($('workspaceMoveTitle'),'Review workspace move');
     put($('workspaceMoveLine'),`${row.name??plan.path} · ${plan.from} → ${plan.to}`);
@@ -1263,13 +1276,13 @@ async function previewWorkspaceMove(){
     $('workspaceMoveForm').hidden=true;$('workspaceMoveReview').hidden=true;
     const blockers=Array.isArray(plan.blockers)?plan.blockers:[], stopped=Array.isArray(plan.profilesToStop)?plan.profilesToStop:[];
     const stopNames=stopped.filter(id=>typeof id==='string').join(' and '), canApply=plan.canApply===true&&!blockers.length;
-    cutoverList($('workspaceMoveBlockers'),blockers.map(item=>item.reason??'The Hub could not verify this move.'));
+    cutoverList($('workspaceMoveBlockers'),blockers.map(item=>workspaceReviewIssue(item)));
     $('workspaceMoveBlockers').hidden=!blockers.length;
     workspaceMoveNote(canApply?(stopNames?`The Hub will stop ${stopNames} for this move. Only previously running profiles restart.`:'No instance needs to stop for this move.'):'This workspace cannot be moved as shown. Nothing has changed.');
     $('workspaceMoveApply').hidden=!canApply;
     if(!canApply)moveWorkspace.plan=null;
     $('workspaceMoveBack').focus();
-  }catch(e){if(epoch===moveWorkspace.epoch&&dialog.open)workspaceMoveNote(e.message);}
+  }catch(e){if(epoch===moveWorkspace.epoch&&dialog.open)workspaceMoveNote(e.message===workspaceReviewIssue(null,'STALE_REVISION')?e.message:workspaceReviewIssue(null,'WORKSPACE_REVIEW_UNREACHABLE'));}
   finally{
     moveWorkspace.busy=false;paintWorkspaceMove();$('workspaceMoveSource').disabled=false;
     $('workspaceMoveTarget').disabled=!row;$('workspaceMoveReview').disabled=!row||!to;
@@ -1591,8 +1604,9 @@ function paintDream(){
   put($('dreamTitle'),title);put($('dreamLine'),dreamBusy?'Applying your request…':line);put($('dreamState'),word);
   paintLastRun(dream.lastRun);
   const trouble=health?DREAM_HEALTH[health.code]??'The Hub could not verify Dreaming’s health.':'';
-  const notices=[trouble,...dream.modelWarnings??[]].filter(Boolean).join(' ');
-  $('dreamHealth').hidden=!notices;put($('dreamHealthText'),notices);
+  $('dreamHealth').hidden=!trouble;put($('dreamHealthText'),trouble);
+  paintModelBlockers($('dreamModelNotice'),$('dreamModelLabel'),$('dreamModelRows'),dream.modelBlockers??[]);
+  paintCurrentModel($('dreamCurrentModel'),dream.currentModelFinding,'Dreaming model');
   const owner=may('dreamingControl'), pause=owner&&dream.can?.pause===true, resume=owner&&dream.can?.resume===true;
   $('dreamDetails').hidden=!(owner&&health?.code);put($('dreamHealthCode'),owner?health?.code??'':'');
   // Until the owner has switched it on once, resuming is the last step of setting it up, and is named that way.
@@ -1618,11 +1632,41 @@ async function revokeDevice(id,name,local,current){
   void refresh();
 }
 
+function paintModelList(node,items){
+  if(items.length===node.children.length&&items.every((item,i)=>node.children[i].textContent===item))return;
+  node.replaceChildren(...items.map(item=>{const li=document.createElement('li');li.textContent=item;return li;}));
+}
+function paintModelBlockers(root,label,items,blockers){
+  root.hidden=!blockers.length;
+  put(label,'Before the next launch');
+  paintModelList(items,blockers.map(x=>x.kind==='default'?`Restore the default model provider “${x.provider}” or select an available default model.`:
+    x.kind==='dreaming'?`Restore the Dreaming model provider “${x.provider}” or select an available Dreaming model.`:
+    x.message??'Hub could not verify the next model configuration. Check the profile and its model overlays before starting it.'));
+}
+function paintCurrentModel(node,finding,label){
+  node.hidden=!finding;
+  put(node,finding?`${label} “${finding.model}” isn’t listed by provider “${finding.provider}” in this running instance.`:'');
+}
+function paintTeamModelNotice(shown){
+  const notice=$('teamModelNotice');notice.hidden=!shown||!teamModelHints.length;
+  if(notice.hidden){$('teamModelDetails').open=false;return;}
+  const n=teamModelHints.length, tiers=modelList.format(teamModelHints.map(tierName));
+  put($('teamModelSummary'),`${n} Team role ${n===1?'tier has an unlisted model route':'tiers have unlisted model routes'}: ${tiers}. Dispatch ${n===1?'on that tier':'on those tiers'} is unavailable in the affected profiles.`);
+  put($('teamModelDetailsLabel'),'Provider and model details');
+  put($('teamModelSettings'),'Checked against the global Team roles. To make changes, open BBFF Team settings → Roles.');
+  paintModelList($('teamModelRows'),teamModelHints.map(x=>[
+    `${tierName(x)} — ${x.provider} · ${x.model}`,
+    x.missingProvider.length?`Provider ${x.provider} isn’t enabled for: ${modelList.format(x.missingProvider)}.`:'',
+    x.missingModel.length?`Model ${x.model} isn’t listed by provider ${x.provider} for: ${modelList.format(x.missingModel)}.`:''
+  ].filter(Boolean).join(' ')));
+}
+
 function paint(){
   const view=app.dataset.view, listed=rows.length>0&&(view==='live'||view==='offline');
   for(const [profile,unit] of units)if(!rows.some(row=>row.profile===profile)){unit.root.remove();units.delete(profile);}
   for(const row of rows)paintUnit(row);
   rows.forEach((row,index)=>{const root=units.get(row.profile).root;if(unitsEl.children[index]!==root)unitsEl.insertBefore(root,unitsEl.children[index]??null);});
+  paintTeamModelNotice(view==='live');
   $('unmanaged').hidden=!(unmanaged&&listed);
   put($('unmanagedDetail'),unmanagedMessage??'A DSH process outside Hub may hold sessions or storage that these profiles need. Check it on the local Hub before starting another instance.');
   const answer=verdict();
@@ -1686,6 +1730,7 @@ async function refresh(){
     skew=Number.isNaN(stamp)||Math.abs(drift)<2000?0:drift;
     const previous=new Map(rows.map(row=>[row.profile,row.status]));
     rows=Array.isArray(body.instances)?body.instances.filter(row=>row&&typeof row.profile==='string'):[];
+    teamModelHints=Array.isArray(body.teamModelHints)?body.teamModelHints:[];
     recoveryRows=Array.isArray(body.offlineRecovery)?body.offlineRecovery:[];
     if(viewer?.local===true&&body.viewer?.local!==true){viewer=null;clearCutover();}
     viewer=body.viewer??null;paintOfflineRecovery();
@@ -1904,11 +1949,16 @@ async function readProfileSetup(force=false){
       if(receipt.kind==='create'&&!bootstrap.error){
         $('profileName').value='';
         const drift=data.lastOperation.warning?.code==='SOURCE_COMPOSITION_DRIFT'?` ${data.lastOperation.warning.message}`:'';
+         const portWarning=dynamicPortNote(data.lastOperation.dynamicPort?[data.lastOperation.dynamicPort]:[]);
         const hold=data.multiProfile===false&&!(data.keptWebCopies&&receipt.source?.kind==='profile')?' This profile stays stopped until it has isolated storage.':'';
-        bootText($('profileFlash'),`${receipt.name} was created.${hold}${drift}`);
+        bootText($('profileFlash'),`${receipt.name} was created.${hold}${drift}${portWarning?' '+portWarning:''}`);
         if(receipt.workspaceIntent)void openCreatedWorkspace(receipt.name,receipt.workspaceIntent);
       }
-      if(bootstrap.error&&receipt.kind==='create'){rememberSourceError(data.lastOperation.error,receipt.source);bootText($('profileFlash'),sourceIds(data.lastOperation.error).length?'':bootstrap.error);}
+      if(receipt.kind==='adopt'){
+        const detail=data.lastOperation.error?.cause;
+        tell(receipt.name,bootstrap.error?(detail?`${bootstrap.error} ${detail.code}: ${detail.detail}`:bootstrap.error):['Profile verified and registered. It remains stopped.',dynamicPortNote(data.lastOperation.dynamicPort?[data.lastOperation.dynamicPort]:[])].filter(Boolean).join(' '));
+      }
+      if(bootstrap.error&&receipt.kind==='create'){rememberSourceError(data.lastOperation.error,receipt.source);bootText($('profileFlash'),sourceIds(data.lastOperation.error).length?'':bootstrap.error+(data.lastOperation.error?.cause?` ${data.lastOperation.error.cause.code}: ${data.lastOperation.error.cause.detail}`:''));}
       slowAt=0;
     }
     bootstrap.data=data;paint();
@@ -1946,6 +1996,7 @@ async function requestSetupReview(){
 }
 async function changeSetup(path,body,kind,name){
   if(!bootLocal()||bootLocked())return;
+  const workspaceIntent=kind==='create'?createWorkspaceIntent():null;
   bootstrap.busy=true;bootstrap.error='';paint();
   try{
     const result=await call(path,body);
@@ -1953,7 +2004,8 @@ async function changeSetup(path,body,kind,name){
     if(!result.ok){bootstrap.error=refusal(result.body,'The Hub refused the change. Review the current setup before trying again.');
       if(kind==='create'){rememberSourceError(result.body,body.source);bootText($('profileFlash'),sourceIds(result.body).length?'':bootstrap.error);}
       if(kind==='template')bootText($('templateStatus'),bootstrap.error);
-    }else if(result.status===202&&typeof result.body?.operationId==='string')bootstrap.receipt={id:result.body.operationId,kind,name,source:body.source,workspaceIntent:kind==='create'?createWorkspaceIntent():null};
+      if(kind==='adopt')tell(name,bootstrap.error);
+    }else if(result.status===202&&typeof result.body?.operationId==='string')bootstrap.receipt={id:result.body.operationId,kind,name,source:body.source,workspaceIntent};
     else{bootstrap.uncertain=true;bootstrap.error='The Hub did not confirm the change.';}
   }catch{bootstrap.uncertain=true;bootstrap.error='The Hub did not confirm the change.';}
   finally{bootstrap.busy=false;paint();void readProfileSetup(true);}
@@ -1999,7 +2051,7 @@ function paintSourceCreate(){
   cutoverList($('profileSourceRows'),issues);
   if(showIssue)source.setAttribute('aria-describedby','profileSourceIssue');else source.removeAttribute('aria-describedby');
   const disabled=bootLocked()||data.can?.create!==true;
-  $('profileName').disabled=source.disabled=disabled;$('profileCreate').disabled=disabled||!source.value||showIssue;
+  $('profileName').disabled=source.disabled=disabled;$('profileCreate').disabled=disabled||!source.value||showIssue||!!createFolderConflict();
   template.disabled=bootLocked()||data.can?.setTemplate!==true;
   $('templateSet').disabled=template.disabled||!template.value||template.value===data.templateProfile;
   put($('templateLine'),`${data.templateProfile?`Current template: ${data.templateProfile}. `:''}This changes the default source, not the profiles you already created.`);
@@ -2024,7 +2076,7 @@ function wireProfileSetup(){
 }
 function createFromSource(){
   const data=bootstrap.data, profile=$('profileName').value.trim(), value=$('profileSource').value;
-  if(!bootFeature()||!data.can?.create||!profile||!value||bootLocked()||!sourceState(data,value).allowed||bootstrap.sourceError?.key===value)return;
+  if(!bootFeature()||!data.can?.create||!profile||!value||bootLocked()||!sourceState(data,value).allowed||bootstrap.sourceError?.key===value||createFolderConflict())return;
   const source=value.startsWith('profile:')?{kind:'profile',profile:value.slice(8)}:{kind:value};
   bootText($('profileFlash'),'');
   void changeSetup('profiles',{profile,source,expectedRevision:data.revision},'create',profile);
@@ -2148,16 +2200,29 @@ function wireProfileShelf(shelf,profile){
   ref.renameLabel.onclick=()=>openProfileTools('rename',profile);
   ref.localPluginPanel.addEventListener('toggle',()=>{if(ref.localPluginPanel.open)void localBundles(profile);});
 }
+// This is a UX hint only. Server review still validates canonical paths,
+// ownership, exact revisions, and the profiles that must stop.
+const sameWorkspacePath=(a,b)=>{
+  const clean=s=>s.trim().replace(/[\\/]+$/,'');
+  const win=/^(?:[a-z]:|\\\\)/i.test(a)&&/^(?:[a-z]:|\\\\)/i.test(b);
+  return win?clean(a).replaceAll('\\','/').toLowerCase()===clean(b).replaceAll('\\','/').toLowerCase():clean(a)===clean(b);
+};
+const existingWorkspace=(path,data=atlas)=>path&&(data?.items??[]).find(row=>typeof row.path==='string'&&sameWorkspacePath(row.path,path));
+const createFolderConflict=()=>$('createWorkspaceMode').value==='add'&&existingWorkspace($('createWorkspaceFolder').value);
 function paintCreateWorkspace(){
   const box=$('createWorkspace'), allowed=viewer?.local===true&&(may('addWorkspace')||may('moveWorkspaces'));
   box.hidden=!allowed;
   if(!allowed)return;
   $('createWorkAddOption').disabled=!may('addWorkspace');$('createWorkBringOption').disabled=!may('moveWorkspaces')||!bringChoices(null).length;
-  const mode=$('createWorkspaceMode').value;
+  const mode=$('createWorkspaceMode').value, conflict=createFolderConflict(), useMove=$('createWorkspaceUseMove');
+  useMove.hidden=!conflict||!may('moveWorkspaces');
+  useMove.onclick=()=>{if(!conflict||!may('moveWorkspaces'))return;$('createWorkspaceMode').value='bring';placeOptions($('createWorkspaceChoice'),null);$('createWorkspaceChoice').value=conflict.workspaceId;paintSourceCreate();};
+  $('createWorkspaceFolder').oninput=paintSourceCreate;
   $('createWorkspaceFolderWrap').hidden=mode!=='add';$('createWorkspaceChoiceWrap').hidden=mode!=='bring';
   $('createWorkspaceFolder').required=mode==='add';$('createWorkspaceChoice').required=mode==='bring';
-  put($('createWorkspaceNote'),mode==='bring'?'This moves a workspace from its current profile. The Hub will ask you to review the move after creating the profile.':
-    mode==='add'?'Adds a new folder without moving an existing workspace. Review it after creating the profile.':'Optional. You can assign a workspace after creating the profile.');
+  const keep=(conflict||mode==='bring')&&bootstrap.data?.moveNewProfileRequiresKeep===true?' Move to a new profile first requires “Keep this setup”, which ends Undo of the multi-profile switch.':'';
+  put($('createWorkspaceNote'),(conflict?`Already a workspace in ${profileDisplay(conflict.profile)}. Use Move instead; the current instance briefly restarts if it is running.`:mode==='bring'?'Move an existing workspace. Its current instance briefly restarts if it is running. Review the move after creating the profile.':
+    mode==='add'?'Adds a new folder without moving an existing workspace. Review it after creating the profile.':'Optional. You can assign a workspace after creating the profile.')+keep);
   if(mode==='bring')placeOptions($('createWorkspaceChoice'),null);
 }
 function createWorkspaceIntent(){
@@ -2172,7 +2237,9 @@ async function openCreatedWorkspace(profile,intent){
     const result=await get('profiles'), data=result.ok?await result.json():null;
     const spaces=await get('workspaces'), fresh=spaces.ok?await spaces.json():null;
     if(!profileToolsAllowed()||!data?.profiles?.some(row=>row.profile===profile)||!Array.isArray(fresh?.items))throw Error('The new profile or workspace list could not be read back. Assign the workspace from Profiles after refreshing.');
-    registry=data;atlas=fresh;paint();openProfileTools(intent.mode,profile,intent);
+    registry=data;atlas=fresh;paint();const found=intent.mode==='add'?existingWorkspace(intent.path,fresh):null;
+    if(found){if(!may('moveWorkspaces'))throw Error(`This workspace belongs to ${profileDisplay(found.profile)}; use Move when available.`);openProfileTools('bring',profile,{workspaceId:found.workspaceId});}
+    else openProfileTools(intent.mode,profile,intent);
   }catch(e){bootText($('profileFlash'),`Profile created. ${e.message}`);}
 }
 function openProfileTools(mode,profile,seed={}){
@@ -2233,9 +2300,10 @@ async function profileToolsSubmit(){
     const response=await call(bring?'workspaces/move/preview':'workspaces/add/preview',bring?{workspaceId:prior.workspaceId,from:prior.profile,to,expectedRevision:revision}:{profile:to,path:text,expectedRevision:revision}),p=response.body;
     if(epoch!==profileTools.epoch||!dialog.open)return;
     if(workspaceKeepRequired(p)||(Array.isArray(p?.blockers)&&p.blockers.some(workspaceKeepRequired))){offerProfileWorkspaceKeep(d,prior?.workspaceId,text);return;}
-    if(!response.ok)throw Error(refusal(p,'The Hub could not prepare this workspace review.'));
-    if(!p?.planId||!p.path||revision!==atlas?.revision||(bring?(p.from!==prior.profile||p.to!==to):p.profile!==to))throw Error('The Hub did not return a current workspace plan. Review again.');
-    const blockers=(p.blockers??[]).map(x=>x.reason??x.message).filter(Boolean);
+    if(!response.ok){profileToolError(workspaceReviewIssue(p,'WORKSPACE_REVIEW_UNREACHABLE'));return;}
+    if(revision!==atlas?.revision){profileToolError(workspaceReviewIssue(null,'STALE_REVISION'));return;}
+    if(!isWorkspaceReview(p)||(bring?(p.from!==prior.profile||p.to!==to):p.profile!==to)){profileToolError(workspaceReviewIssue(null,'WORKSPACE_REVIEW_RESPONSE_INVALID'));return;}
+    const blockers=p.blockers.map(x=>workspaceReviewIssue(x));
     $('profileToolsForm').hidden=true;$('profileToolsReview').hidden=false;
     put($('profileToolsTitle'),bring?'Review workspace move':'Review folder assignment');
     put($('profileToolsIntro'),bring?`${profileDisplay(prior.profile)} → ${profileDisplay(to)}`:`Add a new workspace to ${profileDisplay(to)}.`);
@@ -2243,7 +2311,7 @@ async function profileToolsSubmit(){
     next.hidden=p.canApply!==true||!!blockers.length;
     if(!next.hidden){profileTools.plan={id:p.planId,path:p.path,workspaceId:prior?.workspaceId,revision};put(next,bring?'Move workspace':'Add folder');}
     $('profileToolsBack').focus();
-  }catch(e){if(epoch===profileTools.epoch&&dialog.open)profileToolError(e.message);}
+  }catch(e){if(epoch===profileTools.epoch&&dialog.open)profileToolError(d.mode==='rename'?e.message:workspaceReviewIssue(null,'WORKSPACE_REVIEW_UNREACHABLE'));}
   finally{profileTools.busy=false;next.disabled=$('profileToolsForm').hidden&&!profileTools.plan;}
 }
 function offerProfileWorkspaceKeep(draft,workspaceId,path){

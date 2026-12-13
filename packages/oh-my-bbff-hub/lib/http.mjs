@@ -2,18 +2,20 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {randomUUID,createHash} from 'node:crypto';
 import manifest from '../package.json' with {type:'json'};
+import {visibleModelBlockers} from './model-startup.mjs';
 import {directLoopback} from './auth.mjs';
 import {isLocalDevice} from './door-contract.mjs';
 import {encodeOpenIntent,normalizeOpenIntent} from './hub-open-intent.mjs';
-import {makePairHandler,sendPairStyle,pairPath,pairStylePath} from './remote/gate.mjs';
-const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+import {navigationFacts,resumeAsset,resumeKey,resumePage} from './pair-resume.mjs';
+import {makePairHandler,sendPairStyle,pairPath,pairStylePath,safeSession} from './remote/gate.mjs';
+const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.mjs',['app.mjs','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']],['/workspace-review.mjs',['workspace-review.mjs','text/javascript; charset=utf-8']],[resumeAsset,['pair-resume.mjs','text/javascript; charset=utf-8']]]);
 const baseHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"};
 const send=(res,status,message,headers={})=>{res.writeHead(status,{...baseHeaders,'Content-Type':'application/json; charset=utf-8',...headers});res.end(message===undefined?undefined:JSON.stringify(message));};
 function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,nativeStatus,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,onError=()=>{}}){
+export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,nativeStatus,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,onError=()=>{},onPairingNavigation=()=>{},teamModelHints=()=>[]}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -32,12 +34,18 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
     if(!route||(req.headers.origin!==undefined&&req.headers.origin!==origin)||(!['GET','HEAD','OPTIONS'].includes(method)&&(req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')))return send(res,403,{code:'ORIGIN'});
     if(!req.url?.startsWith('/')||req.url.startsWith('//'))return send(res,400,{code:'BAD_REQUEST'});
     const u=new URL(req.url,origin), path=u.pathname;
+    if(u.origin!==origin||req.url.split('?',1)[0].includes('\\'))return send(res,400,{code:'BAD_REQUEST'});
     try{
       const store=devices?.(), routes=remote?.();
       if(path===pairStylePath&&method==='GET')return await sendPairStyle(res);
-      if(!local&&path===pairPath&&store)return await (remotePair??=makePairHandler(store,{returnProfile:key=>multi()?.supervisors.has(key)?key:null}))(req,res,route,u);
-      const paired=!local&&store?await store.authenticate(req.headers.cookie):null;
-      const device=isLocalDevice(paired)?null:paired;
+      const pairRoute=!local&&path===pairPath&&store;
+      const pair=()=> (remotePair??=makePairHandler(store,{returnProfile:key=>multi()?.supervisors.has(key)?key:null,restoreScript:resumeAsset}))(req,res,route,u);
+      if(pairRoute&&method!=='GET')return await pair();
+      const raw=req.headers.cookie;
+      const credential=!local&&store?await (store.inspectCredential?.(raw)??Promise.resolve(store.authenticate(raw)).then(device=>({device,state:device?'valid':'invalid',present:!!store.cookieValue(raw)}))):null;
+      const device=isLocalDevice(credential?.device)?null:credential?.device;
+      const retry=u.searchParams.has(resumeKey), facts=navigationFacts(req);
+      const record=outcome=>onPairingNavigation({outcome,site:facts.site,mode:facts.mode,present:credential?.present===true,cookie:device?'valid':credential?.present?'invalid':'missing',retry});
       const register=(value,issue=false)=>store?.localSignIn?.(auth()?.doorCredential(value),{issue});
       const registerCookie=cookie=>!store?.localSignIn||register(auth()?.cookieValue(cookie?.split(';',1)[0]),true);
       if(device)res.setHeader('Set-Cookie',store.renew(req.headers.cookie,route.scheme==='https'));
@@ -48,7 +56,32 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
         const cookie=redeemed&&existing?.startsWith('v2.')&&await register(existing)?auth().renew(existing):redeemed;
         return cookie&&await registerCookie(cookie)?send(res,303,undefined,{Location:'./','Set-Cookie':cookie}):send(res,401,{code:'INVALID_LAUNCH',message:'Launch link invalid or expired. Open the local Hub and choose Continue.'});
       }
-      if(!local&&path==='/'&&method==='GET'&&!device)return send(res,303,undefined,{Location:pairPath});
+      // Remote document routes are Lax-equivalent after the resume hop.
+      // GET / and GET /_bbff/pair may render, renew or navigate only. Never
+      // execute a query-driven action here or from the resulting page. The
+      // independently gated local-only launch token above is not this route.
+      if(!local&&method==='GET'&&(path==='/'||pairRoute)){
+        if(device){
+          if(retry)void record('bounce-recovered');
+          if(pairRoute){
+            const profile=u.searchParams.get('returnProfile'), session=safeSession(u.searchParams.get('bbff_session')), query=new URLSearchParams();
+            if(session)query.set('bbff_session',session);
+            if(multi()?.supervisors.has(profile))query.set('returnProfile',profile);
+            return send(res,303,undefined,{Location:'/'+(query.size?'?'+query:'')+(query.has('returnProfile')?'#unit-'+encodeURIComponent(profile):'')});
+          }
+          if(retry){u.searchParams.delete(resumeKey);return send(res,303,undefined,{Location:'/'+u.search});}
+        }else{
+          const html=!credential?.present&&!retry&&facts.resume?resumePage(u):null;
+          if(html){
+            void record('bounce');
+            res.writeHead(200,{...baseHeaders,'Content-Type':'text/html; charset=utf-8'});res.end(html);return;
+          }
+          void record('unpaired');
+          if(pairRoute)return await pair();
+          const forward=new URLSearchParams(u.search);const location=pairPath+(forward.size?'?'+forward:'');
+          return send(res,303,undefined,{Location:location});
+        }
+      }
       const localValue=local?auth()?.cookieValue(req.headers.cookie):null;
       if(method==='GET'&&assets.has(path)){
         const [name,type]=assets.get(path), bytes=await readFile(new URL('../web/'+name,import.meta.url));
@@ -124,7 +157,7 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
         if(setup&&!localValue?.startsWith('v2.'))return send(res,403,{code:'LOCAL_ONLY'});
         const answer=await setup?.call({method,path,viewer,body});if(answer)return send(res,...answer);
       }
-      if(extended&&method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,...await extended.instances(viewer)});
+      if(extended&&method==='GET'&&path==='/api/v1/instances')return send(res,200,{version:manifest.version,...await extended.instances(viewer),teamModelHints:teamModelHints()});
       if(extended){
         const answer=await extended.call({method,path,u,viewer,body});
         if(answer)return send(res,...answer);
@@ -159,8 +192,8 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
       }
       if(extended)return send(res,404,{code:'NOT_FOUND'});
       if(method==='GET'&&path==='/api/v1/instances'){
-        const detail=ctl.view(), {modelWarnings,startIssue,...shared}=detail, row=local?detail:{...shared,lastError:detail.lastError?'Instance needs local attention':null,competingPids:[]}, direct=local&&directAvailability?.();
-        return send(res,200,{version:manifest.version,revision:revision(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[direct?{...row,can:{...row.can,openDirect:direct.openDirect},directOpenUnavailableReason:direct.reason}:row]});
+        const detail=ctl.view(), {startIssue,modelBlockers,...shared}=detail, row=local?detail:{...shared,...(modelBlockers?{modelBlockers:visibleModelBlockers(modelBlockers,false)}:{}),lastError:detail.lastError?'Instance needs local attention':null,competingPids:[]}, direct=local&&directAvailability?.();
+        return send(res,200,{version:manifest.version,revision:revision(),teamModelHints:teamModelHints(),viewer:{local,can:{open:true,lifecycle:true,devices:local,remote:local}},instances:[direct?{...row,can:{...row.can,openDirect:direct.openDirect},directOpenUnavailableReason:direct.reason}:row]});
       }
       if(method==='GET'&&path==='/api/v1/instances/'+encodeURIComponent(profile())+'/logs'){
         const param=u.searchParams.get('lines')??'50',n=Number(param);

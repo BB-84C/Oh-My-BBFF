@@ -2190,3 +2190,29 @@ a.button {
 .profile-local-plugins .rows { margin-top:6px; }
 .profile-local-plugins .row { display:flex; justify-content:space-between; gap:8px; }
 .profile-local-plugins .row-id { min-width:0; overflow-wrap:anywhere; }
+
+/* Shared model advisory: no launch-warning treatment. */
+.team-model-notice {
+  padding: 12px 16px;
+  border-inline-start: 2px solid var(--hub-stopped);
+  color: var(--dsw-alias-label-primary);
+  background: var(--hub-stopped-soft);
+  border-radius: var(--dsw-radius-md);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.team-model-notice summary { cursor: pointer; margin-top: 4px; }
+.team-model-settings { margin-top: 6px; }
+.model-findings {
+  margin: 4px 0 0;
+  padding-inline-start: 1.25em;
+  list-style: disc;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.model-findings li + li { margin-top: 3px; }
+
+.current-model { margin-top: 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }

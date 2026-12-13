@@ -199,6 +199,22 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       const {seal}=await readBootstrapSource(dir,n.boot.PROFILE_PATCH_FILENAME);
       return JSON.stringify({seal,...(admin?{admin:true}:{})});
     }
+    async function verifyCreated(name,{isolated=false,source=null}={}){
+      const dir=await profileDir(n,name), first=(await readBootstrapSource(dir,n.boot.PROFILE_PATCH_FILENAME)).seal;
+      await direct(join(dir,'storages'),'dir');
+      const dump=await n.launcher(['--profile',name,'--dump-config']);
+      if(!/^- id: webserver\s*$/m.test(dump)||!/^- id: web-runtime\s*$/m.test(dump))throw error('PROFILE_WEB_LAYERS_MISSING');
+      const verified=await describe(n,name);
+      if(!verified.isWeb||verified.bundles.some(x=>!x.enabled))throw error('PROFILE_BUNDLES_UNVERIFIED');
+      if(source){
+        const original=await describe(n,source), changes=compareBundles(verified.bundles,original.bundles);
+        if(!original.isWeb||changes.add.length||changes.remove.length||changes.replace.length)throw error('PROFILE_BUNDLES_UNVERIFIED');
+      }
+      if(isolated)proveCopyStorage(dump);
+      if((await readBootstrapSource(dir,n.boot.PROFILE_PATCH_FILENAME)).seal!==first)throw error('STALE_SOURCE');
+      return {name,seal:first};
+    }
+    if(argv[0]==='profiles'&&argv[1]==='bootstrap-adopt'&&[4,5].includes(argv.length)&&isInstanceProfile(argv[2])&&['partitioned','isolated'].includes(argv[3])&&(argv.length===4||isInstanceProfile(argv[4])))return JSON.stringify(await verifyCreated(argv[2],{isolated:argv[3]==='isolated',source:argv[4]}));
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-create'&&argv.length===7){
       const [, ,name,kind,source,expectedSeal,pin]=argv;
       const switchCopy=kind==='switch-copy', localCopy=kind==='isolated-copy', copy=kind==='profile'||switchCopy||localCopy;
@@ -252,29 +268,37 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       if((await readdir(n.registry)).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('PROFILE_EXISTS');
       const dest=n.boot.resolveProfileDir(name,home);
       try{await mkdir(dest,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw error('PROFILE_EXISTS');throw e;}
+      let step='initialize';
       try{
         await direct(dest,'dir');n.boot.initProfile(dest,n.templates.web.bundles);
         const patchFile=join(dest,n.boot.PROFILE_PATCH_FILENAME);
         const patch=localCopy?planCopyPatch(plan.patch??await readFile(patchFile),{newCopy:true}):plan?.patch??(kind==='recovery'?Buffer.from(recoveryPatch):null);
         if(patch)await writeFileAtomic(patchFile,patch);
+        step='install';
         for(const spec of installs??(kind==='clean-dsh-bbff'?[`oh-my-bbff@${pin}`]:[]))await n.launcher(['plugin','--profile',name,'add',spec]);
         // Native install writes the package graph, but also reorders the
         // profile layer list. Preserve the verified source order and shipped
         // layers that have no separate dependency declaration.
+        step='manifest';
         if(plan){const copied=n.boot.readProfileManifest('Hub',dest);n.boot.writeProfileManifest(dest,{...copied,dsh:{...copied.dsh,profile:{...copied.dsh.profile,bundles:plan.bundles}}});}
+        step='storage';
         if(!switchCopy){await mkdir(join(dest,'storages'),{mode:0o700});await direct(join(dest,'storages'),'dir');}
+        step='dump-config';
         const effective=await n.launcher(['--profile',name,'--dump-config']);
-        if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_READBACK_FAILED');
+        if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_WEB_LAYERS_MISSING');
+        step='installed-bundles';
         const verified=await describe(n,name);
-        if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_READBACK_FAILED');
-        if(patch&&!patch.equals(await readFile(patchFile)))throw error('PROFILE_READBACK_FAILED');
+        if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_BUNDLES_UNVERIFIED');
+        step='patch-readback';
+        if(patch&&!patch.equals(await readFile(patchFile)))throw error('PROFILE_PATCH_CHANGED');
         if(localCopy)proveCopyStorage(effective);
+        step='destination-seal';
         const seal=kind==='recovery'||kind==='clean-dsh-bbff'?await bootstrapEscrowSeal(dest):(await readBootstrapSource(dest,n.boot.PROFILE_PATCH_FILENAME)).seal;
         const delta=original?compareBundles(verified.bundles,original.bundles):null;
         const drift=delta&&(delta.add.length||delta.remove.length||delta.replace.length)?{...delta,versions:delta.replace,order:false}:null;
         if(switchCopy&&(drift||!await readBootstrapSource(sourceDir,n.boot.PROFILE_PATCH_FILENAME).then(x=>x.seal===expectedSeal)))throw error('STALE_SOURCE');
         return JSON.stringify({name,seal,...(drift?{drift}:{})});
-      }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true});}
+      }catch(cause){throw Object.assign(Error('The new profile could not be fully verified. Its files were preserved for local repair.',{cause}),{code:'PROFILE_READBACK_FAILED',status:409,partial:true,step});}
     }
     if(argv[0]==='profiles'&&argv[1]==='copy-patch'&&(argv.length===4&&argv[3]==='check'||argv.length===5&&argv[3]==='repair')){
       const name=argv[2];if(name==='web')throw error('PROTECTED_PROFILE');
@@ -442,7 +466,7 @@ export function recordProfileLineage(base,derived,{trackInheritance=false}={}){
   return {derivedFrom:base.name,baseRevision:revision(base),baseBundles:base.bundles.map(b=>b.id),delta:d,compositionFacts:compositionFacts(derived.bundles),...(trackInheritance?{inheritedFacts:bundleFacts(inherited)}:{})};
 }
 
-export function profileManager({store,run,stopped,verifyOffline,attach,refresh=()=>{},workerStatus=()=>null,busy=()=>false,exclusive=fn=>fn(),liveGeneration=()=>null,editLive}){
+export function profileManager({store,run,stopped,verifyOffline,attach,reservePort=()=>null,refresh=()=>{},workerStatus=()=>null,busy=()=>false,exclusive=fn=>fn(),liveGeneration=()=>null,editLive}){
   const plans=new Map(), snapshot=store.snapshot;
   const baseName=()=>snapshot().defaultWorkProfile;
   const inventory=async()=>{
@@ -453,13 +477,15 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
   const metaOf=key=>snapshot().profiles[key]??{};
   const publicRecord=(p,base)=>{
     const meta=metaOf(p.name), ownRevision=revision(p), role=p.name===DREAMING_PROFILE?'dreaming':p.name===snapshot().escapeProfile?'escape':'work';
+    const incomplete=meta.unverified===true&&!Object.hasOwn(snapshot().instances,p.name);
     const derived=base&&meta.derivedFrom===base.name&&p.name!==base.name?base:null;
     const diff=derived?templateDifference(p,derived,meta):null;
     const baseRevision=meta.baseRevision??null, delta=derived?(meta.delta??deltaOf(p.bundles,derived.bundles)):blankDelta();
     const sync=!diff?'not-applicable':diff.details.length?'available':'current';
-    return {profile:p.name,label:typeof meta.label==='string'?meta.label:null,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync,busy:busy(p.name),delta};
+    return {profile:p.name,label:typeof meta.label==='string'?meta.label:null,role,revision:hash([ownRevision,meta]),derivedFrom:derived?.name??null,baseRevision,sync,incomplete,busy:busy(p.name),delta};
   };
-  const existing=(inv,key)=>{const p=current(inv,key);if(!p)throw error('NOT_FOUND',404);return p;};
+  const orphan=(inv,key)=>inv.names.includes(key)&&metaOf(key).unverified===true&&!Object.hasOwn(snapshot().instances,key)?{name:key,bundles:[],isWeb:false}:null;
+  const existing=(inv,key)=>{const p=current(inv,key)??orphan(inv,key);if(!p)throw error('NOT_FOUND',404);return p;};
   async function selected(inv,key){
     if(key!==DREAMING_PROFILE)return existing(inv,key);
     if(!workerStatus())throw error('NOT_FOUND',404);
@@ -479,7 +505,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     }
     return [...rows.values()].sort((a,b)=>a.id.localeCompare(b.id)||a.version.localeCompare(b.version)||a.sourceId.localeCompare(b.sourceId));
   }
-  const registry=(inv)=>({revision:hash([baseName(),inv.names.slice().sort(),inv.profiles.map(p=>[p.name,revision(p),metaOf(p.name)])]),baseProfile:base(inv)?.name??null,profiles:inv.profiles.filter(p=>p.isWeb).map(p=>{
+  const registry=(inv)=>({revision:hash([baseName(),inv.names.slice().sort(),inv.profiles.map(p=>[p.name,revision(p),metaOf(p.name)])]),baseProfile:base(inv)?.name??null,profiles:[...inv.profiles.filter(p=>p.isWeb),...inv.names.filter(key=>!current(inv,key)).map(key=>orphan(inv,key)).filter(Boolean)].map(p=>{
     const {delta,...record}=publicRecord(p,base(inv));return record;
   })});
   function check(inv,key,expected,p=existing(inv,key)){
@@ -552,7 +578,7 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
     },
     async inspect(key){
       const privateWorker=key===DREAMING_PROFILE, inv=privateWorker?null:await inventory(), p=await selected(inv,key), r=publicRecord(p,inv?base(inv):null);
-      return {...r,drift:driftFor(p,metaOf(key)),pendingActivation:shownMarker(metaOf(key).pendingActivation,key,p),pendingRestart:shownMarker(metaOf(key).pendingRestart,key,p),bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{renameLabel:r.role==='work'&&Object.hasOwn(snapshot().instances??{},key),reuseLocalBundle:r.role!=='escape',editBundles:r.role!=='escape'&&!r.busy&&(stopped(key)||!privateWorker&&!!editLive&&!!liveGeneration(key)),removeBundles:r.role!=='escape'&&!r.busy&&stopped(key),previewSync:r.sync==='available'&&!r.busy}};
+      return {...r,drift:driftFor(p,metaOf(key)),pendingActivation:shownMarker(metaOf(key).pendingActivation,key,p),pendingRestart:shownMarker(metaOf(key).pendingRestart,key,p),bundles:p.bundles.map(({id,version,enabled})=>({id,version,enabled,source:officialBundle(id)?'native':r.derivedFrom?([...r.delta.add,...r.delta.replace].includes(id)?'delta':'base'):'delta'})),models:r.role==='escape'?'native-default':'hub-managed',can:{renameLabel:r.role==='work'&&Object.hasOwn(snapshot().instances??{},key),reuseLocalBundle:!r.incomplete&&r.role!=='escape',editBundles:!r.incomplete&&r.role!=='escape'&&!r.busy&&(stopped(key)||!privateWorker&&!!editLive&&!!liveGeneration(key)),removeBundles:!r.incomplete&&r.role!=='escape'&&!r.busy&&stopped(key),previewSync:r.sync==='available'&&!r.busy}};
     },
     async prepareCreate({profile,fromBase,expectedRevision}){
       if(!isInstanceProfile(profile)||profile.toLowerCase()==='hub')throw error('INVALID_PROFILE',400);
@@ -565,12 +591,13 @@ export function profileManager({store,run,stopped,verifyOffline,attach,refresh=(
         const latest=await inventory();if([...latest.names,...Object.keys(snapshot().instances)].some(k=>k.toLowerCase()===profile.toLowerCase()))throw error('PROFILE_EXISTS');
         if(registry(latest).revision!==expectedRevision)throw error('STALE_REVISION');
         const source=base(latest);
+        const allocation=await reservePort(profile,{kind:'profile',profile:source.name});
         await run(['profiles','initialize',profile,source.name]);
         await setMeta(profile,{unverified:true,derivedFrom:source.name,baseRevision:revision(source),delta:blankDelta()});
         for(const r of source.bundles.filter(x=>!officialBundle(x.id)))await install(profile,r);
         const p=await composition(profile), d=deltaOf(p.bundles,source.bundles);
         if(d.add.length||d.remove.length||d.replace.length)throw error('PROFILE_READBACK_FAILED');
-        await store.mutate(s=>{s.profiles[profile].unverified=false;s.profiles[profile].createdByHub=true;s.profiles[profile].baseBundles=source.bundles.map(b=>b.id);s.profiles[profile].compositionFacts=bundleFacts(p.bundles);s.instances[profile]=newInstance();});
+        await store.mutate(s=>{s.profiles[profile].unverified=false;s.profiles[profile].createdByHub=true;s.profiles[profile].baseBundles=source.bundles.map(b=>b.id);s.profiles[profile].compositionFacts=bundleFacts(p.bundles);s.instances[profile]=newInstance({publicPort:allocation?.port??null});});
         await attach(profile);refresh();
       });
     },

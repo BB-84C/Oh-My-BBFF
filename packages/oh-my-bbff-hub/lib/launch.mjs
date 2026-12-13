@@ -64,7 +64,7 @@ async function freePort(exclude){
     await new Promise((res,rej)=>s.close(e=>e?rej(e):res()));if(!exclude.includes(n))return n;
   }throw Error('No backend port available');
 }
-export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay,modelContext=async()=>({}),onModelWarnings=()=>{}}){
+export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.execPath,env=process.env,heapMiB,authorities=[],overlayFiles=[],peer,excludePorts=()=>[],stablePort=false,stock=false,partitionSpec,privateProbe,spawnEnv,retireGeneration,retainHandles=false,stockOverlay,modelContext=async()=>({}),onModelBlockers=()=>{}}){
   let resolved, lastLog=null, cachedToken=null, nativeHealth;
   const conflict=(reason)=>({state:'conflict',reason});
   const profile=paths.profile??'web', linux=adapter.platform==='linux', mac=adapter.platform==='darwin', posix=linux||mac;
@@ -99,10 +99,10 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     const previous=row?.lastModelProviders?.ids??[];
     const partition=await partitionSpec?.({preview:true}), admin=stock?await stockOverlay?.():null;
     const common=stock?[]:overlayFiles;
-    if(stock&&!admin)return (await checkComposition(common,partition,previous,{preview:true})).warnings;
+    if(stock&&!admin)return void await checkComposition(common,partition,previous,{preview:true});
     const preview=paths.generation(randomUUID()).overlay;
     await writeFile(preview,generationOverlay({stock,admin,partition}),{mode:0o600,flag:'wx'});
-    try{return (await checkComposition(partition?[...common,preview]:[preview,...common],partition,previous,{preview:true})).warnings;}
+    try{await checkComposition(partition?[...common,preview]:[preview,...common],partition,previous,{preview:true});}
     finally{await unlink(preview).catch(()=>{});}
   }
   async function unverified(list,owned){
@@ -143,11 +143,11 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return r;
   }
   const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
-  async function handshake(row,{diagnose=false,timeoutMs,signal}={}){
-    if(privateProbe)return {state:'retry'};
+  async function handshake(row,{diagnose=false,skipHealth=false,timeoutMs,signal}={}){
+    if(privateProbe&&!skipHealth)return {state:'retry'};
     const gen=row.launch.generation;let result={state:'retry'}, reason='launch-log';
-    if(nativeHealth?.gen!==gen)nativeHealth={gen,verified:false,retries:0};
-    const health=nativeHealth;
+    if(!skipHealth&&nativeHealth?.gen!==gen)nativeHealth={gen,verified:false,retries:0};
+    const health=skipHealth?null:nativeHealth;
     try{
       if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
       if(!cachedToken.token)reason='launch-token';
@@ -160,8 +160,10 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
         result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret,timeoutMs,...(request?{request}:{})});
       }
     }catch{/* incomplete startup/credentials remain unverified */}
-    if(result.state==='retry')health.retries=Math.min(3,health.retries+1);
-    else{health.verified=result.state==='verified';health.retries=0;}
+    if(health){
+      if(result.state==='retry')health.retries=Math.min(3,health.retries+1);
+      else{health.verified=result.state==='verified';health.retries=0;}
+    }
     return diagnose&&result.state!=='verified'?{...result,reason:result.reason??reason}:result;
   }
   const actors=adapter.handles&&generationHandles({paths,handles:adapter.handles,prove:handshake,retained:retainHandles});
@@ -216,8 +218,8 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       const spec={generation,home:paths.home,port,exe:resolved.exe,args:argv,...(partition?.activationDigest?{activationDigest:partition.activationDigest,storageRoot:partition.storageRoot}:{})};
       if(mac||!stock||admin)await writeFile(files.overlay,generationOverlay({stock,admin,partition}),{mode:0o600,flag:'wx'});
       const compositionFiles=stock?launchFiles:partition?[...common,files.overlay]:[files.overlay,...common];
-      const {warnings,providerIds}=await checkComposition(compositionFiles,partition,row.lastModelProviders?.ids??[]);
-      spec.providerIds=providerIds;onModelWarnings(warnings);
+      try{spec.providerIds=(await checkComposition(compositionFiles,partition,row.lastModelProviders?.ids??[])).providerIds;onModelBlockers(null);}
+      catch(error){onModelBlockers(error);throw error;}
       await writeFile(files.receipt,JSON.stringify(spec)+'\n',{mode:0o600,flag:'wx'});
       lastLog=generation;cachedToken=null;nativeHealth=null;
       return {...spec,digest:digest(spec)};

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.5
+
+- Replacing an installed plugin from a local archive now shows **Restart needed to apply**. DeepSeek Harness can report a live update while an existing plugin still uses assets from the previous version. The Hub saves the archive and keeps the instance running until you choose **Restart to apply**.
+
+## 0.9.4
+
+- Automatically assigned Hub instance ports use the first free port in 3081–3112 instead of an OS-assigned ephemeral port. Existing assignments are retained. On Windows the Hub skips excluded TCP ports. If a selected port is in the OS dynamic range, the review explains the risk without blocking it. To change a stopped instance’s saved port, use **Connections → Change connections → Instance listening ports**, then review and apply the change.
+
+- Creating a profile from base now reserves its listening port before initializing the native profile or installing bundles. If the Hub port band is full, the operation leaves no partially created profile.
+
+- Move a workspace directly into a new stopped profile, without starting it just to initialize storage. A blocked review shows its reason and, when known, what to do next.
+
+## 0.9.3
+
+- Incomplete profile creation can be verified and adopted, or moved to recovery without a registered instance. Create receipts retain bounded native verification diagnostics. Choose Move when the requested folder is already registered.
+
+## 0.9.2
+
+- Unavailable Team role tiers appear once as a non-blocking Hub notice. Profile and Dreaming cards list only their own model launch blockers.
+
+## 0.9.1
+
+- A paired browser no longer gets stuck on the pairing page. On a fresh navigation without credentials, the Hub gives the browser one chance to send its existing cookie before asking to pair again.
+
 ## 0.9.0
 
 - Support Linux with a systemd 254+ user manager and lingering enabled. Use local ext4, XFS, Btrfs, ZFS, or F2FS storage. Tested on Ubuntu 24.04 / systemd 255.

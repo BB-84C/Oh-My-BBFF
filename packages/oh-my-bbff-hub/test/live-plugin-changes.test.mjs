@@ -55,6 +55,27 @@ test('generated Memory row ids must settle even if no package row or specifier r
   assert.equal(attempts,2);
 });
 const file='file:fixture.tgz';
+test('an in-place archive replacement cannot report live activation from unchanged active rows',async()=>{
+  let ran=false;const saved=[];
+  const result=await installLiveBundle({async call(method,args){
+    if(method==='listBundles')return [ran?target:old];
+    if(method==='installBundle'){assert.equal(args.spec,file);ran=true;return {changed:true,application:'applied'};}
+    if(method==='listPlugins')return [{entryId:target.name,enabled:true,fiberPhase:'active'}];
+    assert.fail(method);
+  }},file,{readArchive,onSaved:row=>saved.push({...row})});
+  assert.deepEqual(result,{application:'restart-required',bundle:target.name,version:target.version});assert.deepEqual(saved,[result]);
+});
+test('a new archive and native registry replacement retain live activation',async()=>{
+  for(const [before,input,expectedMethod] of [[[],file,'installBundle'],[[{...old,update:'registry'}],`${target.name}@${target.version}`,'updateBundle']]){
+    const result={changed:true,application:'applied'};let ran=false;
+    const answer=await installLiveBundle({async call(method){
+      if(method==='listBundles')return ran?[target]:before;
+      if(method==='listPlugins')return [{entryId:target.name,enabled:true,fiberPhase:'active'}];
+      assert.equal(method,expectedMethod);ran=true;return method==='updateBundle'?{result}:result;
+    }},input,{readArchive});
+    assert.equal(answer.application,'applied');
+  }
+});
 test('lost native reply recovers only by request id; it never resends the write',async()=>{
   const seen=[];let id;
   const result=await installLiveBundle({async call(method,args){
@@ -65,7 +86,7 @@ test('lost native reply recovers only by request id; it never resends the write'
     if(method==='listPlugins')return [{entryId:target.name,enabled:true,fiberPhase:'active'}];
     assert.fail(method);
   }},file,{readArchive});
-  assert.equal(result.application,'applied');assert.deepEqual(seen,['listBundles','installBundle','waitForInstall','listBundles','listPlugins']);
+  assert.equal(result.application,'restart-required');assert.deepEqual(seen,['listBundles','installBundle','waitForInstall','listBundles','listPlugins']);
 });
 test('a native failed result with disk changes cannot authorize a restart',async()=>{
   let writes=0;

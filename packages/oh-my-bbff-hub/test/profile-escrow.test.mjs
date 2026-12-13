@@ -65,3 +65,14 @@ test('an interruption after rename holds the profile and preserves the exact esc
   assert.equal((await reopened.list()).entries[0].canRestore,true);
   const terminal=JSON.parse(await readFile(join(slot,'receipt.json'),'utf8'));assert.equal(terminal.state,'resolved');assert.equal(terminal.resolution,'archived');
 });
+
+
+test('partial native profile can be escrowed and restored without inventing a managed instance',async()=>{
+  const x=await fixture(), p=x.profile;delete x.data.instances[p];x.data.profiles[p]={unverified:true};
+  const plan=await x.esc.preview(input(p),owner);assert.equal(plan.canApply,true);
+  const archived=await x.esc.remove(p,{planId:plan.planId,confirm:true},owner);
+  assert.equal(x.data.profiles[p],undefined);await assert.rejects(access(x.dir),{code:'ENOENT'});
+  await x.esc.restore({id:archived.id,confirm:true});assert.deepEqual(x.data.profiles[p],{unverified:true});
+  assert.equal(x.data.instances[p],undefined);assert.deepEqual(x.events,[['detach',p]]);
+  assert.equal(await readFile(join(x.dir,'owner.txt'),'utf8'),'retain exact bytes\r\n');
+});

@@ -1,4 +1,5 @@
-import {effectiveConnections} from './remote/connections.mjs';
+import {choosePublicPort,probePublicPort,readPublicPortPolicy} from './public-ports.mjs';
+import {browserBinding,effectiveConnections} from './remote/connections.mjs';
 import {readUndoMerge} from './migrate-storages.mjs';
 import {execFile} from 'node:child_process';
 import {readEscapeStorage} from './escape-undo-merge.mjs';
@@ -152,7 +153,7 @@ async function readSettingsConnections(home,config){
   return effectiveConnections({legacy:config.legacyExposure,connections:config.connections,profile:config.profile},await readSettings(home));
 }
 
-export function cutoverNative({home,port,registration,adapter=platformAdapter(),env=process.env}){
+export function cutoverNative({home,port,registration,adapter=platformAdapter(),env=process.env,portPolicy=readPublicPortPolicy}){
   const {config,entry,exe}=registration, paths=partitionPaths(home), runner=nativeProfileRunner({home,entry,dshNode:exe,env});
   async function profileFacts(input){
     const rows=JSON.parse(await runner(['profiles','list']));
@@ -190,16 +191,15 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
     if(await maybe(dst))throw fail('PROFILE_EXISTS',`A previously staged template exists. Keep it by renaming profiles/${inlineTemplate} to an unused sibling on the same volume before trying again.`);
     const escapePort=prior.instances.web.publicPort??config.instancePort;
     if(!Number.isInteger(escapePort))throw fail('PORT_UNVERIFIED','The current Web browser port is not yet verified.');
-    let publicPort;
-    for(let p=escapePort+1;p<Math.min(escapePort+33,65536);p++)if(p!==port&&p!==3080&&await portIsFree(p)){publicPort=p;break;}
-    if(!publicPort)throw fail('PORT_UNVERIFIED','A distinct template entry port is not available.');
+    const declared=await readSettingsConnections(home,config), bind=browserBinding(declared,port);
+    const {port:publicPort,dynamic:dynamicPublicPort}=await choosePublicPort({policy:portPolicy,excluded:[port,bind.port,escapePort,prior.instances.web.backendPort],tryBind:p=>probePublicPort(p,bind.host)});
     const files=await snapshotStorages(paths,paths.legacy), {ws,ts}=readStorages(files);
     const workspaceRules=Object.values(ws).map(r=>({path:r.path,profile:inlineTemplate})).sort((a,b)=>a.path.localeCompare(b.path));
     const entries=(await readdir(src)).sort().map(name=>({name,action:({ 'package.json':'rebuild','node_modules':'rebuild','pnpm-lock.yaml':'rebuild','pnpm-workspace.yaml':'rebuild','cordis.yml':'rebuild','cordis.patch.yml':'move','decisions':'move'})[name]??'stays parked'}));
-    const declared=await readSettingsConnections(home,config), stock=declared.public.find(r=>r.role==='instance'&&r.profile==='web');
+    const stock=declared.public.find(r=>r.role==='instance'&&r.profile==='web');
     const providerOnly=/^\s*(?:-\s+)?(?:name|id):.*(?:provider|agent-default-model)/m.test(await readFile(join(src,'cordis.patch.yml'),'utf8'));
     const instances={web:{autoStart:false,publicPort:escapePort,publish:false,httpsPort:null},[inlineTemplate]:{autoStart:true,publicPort,publish:false,httpsPort:null}};
-    return {input:{policy:inlinePolicy,workProfiles:[inlineTemplate],defaultProfile:inlineTemplate,workspaceRules,overlayFiles:config.overlayFiles??[],instances,escapePort,...(admin?{adminReinstall:true}:{})},seal,
+    return {input:{policy:inlinePolicy,workProfiles:[inlineTemplate],defaultProfile:inlineTemplate,workspaceRules,overlayFiles:config.overlayFiles??[],instances,escapePort,...(admin?{adminReinstall:true}:{})},seal,dynamicPublicPort:dynamicPublicPort?publicPort:null,
       origin:{escape:stock?.origin??`http://127.0.0.1:${escapePort}`,template:`http://127.0.0.1:${publicPort}`},entries,providerOnly,docs:{ws,ts},storageSeal:storageApprovalHashes(files)};
   }
   const inlineBundleFacts=input=>Promise.all(['web',input.defaultProfile].map(async k=>JSON.parse(await runner(['profiles','composition-facts',k]))));
@@ -208,6 +208,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
     if(direction==='apply'&&bootstrap==='copy-reset-web'){
       const b=await bootstrapInput(observed);
       return {bootstrap,input:b.input,sourceSeal:b.seal,storageSeal:b.storageSeal,origins:b.origin,profileEntries:b.entries,providerOnly:b.providerOnly,
+        ...(b.dynamicPublicPort?{dynamicPorts:[b.dynamicPublicPort]}:{}),
         workspaces:Object.entries(b.docs.ws).map(([id,w])=>({id,path:w.path,profile:b.input.defaultProfile})),
         schedule:Object.entries(b.docs.ts).map(([id,t])=>({id,title:t.record.title,profile:b.input.defaultProfile,active:t.status!=='paused',nextDueAt:t.record.scheduledAt})),
         instances:Object.entries(b.input.instances).map(([profile,r])=>({profile,...r})),overlays:await overlayRead(b.input),

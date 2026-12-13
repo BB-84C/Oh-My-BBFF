@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {access,mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {choosePublicPort} from '../lib/public-ports.mjs';
+import {testScratch} from './scratch.mjs';
 import * as profiles from '../lib/profiles.mjs';
 const bundle=(id,version='1.0.7')=>({id,version,enabled:true,spec:`${id}@${version}`});
 const row=(name,bundles)=>({name,isWeb:true,bundles});
 const base=row('base',[bundle('oh-my-bbff-team')]);
 const re=row('re',[...base.bundles,bundle('@local/rea-mcp'),bundle('@local/bgs-modding-superpowers-dsh')]);
-const aip=row('aip',[...base.bundles,bundle('@gaugeforge/dsh-aip-plugin')]);
+const aip=row('aip',[...base.bundles,bundle('@example/third-party-plugin')]);
 function manager(meta,root=base){
   return profiles.profileManager({store:{snapshot:()=>({defaultWorkProfile:'base',profiles:meta}),mutate:()=>assert.fail('inspection must not write')},run:async()=>JSON.stringify({names:['base','re','aip'],profiles:[root,re,aip]}),stopped:()=>true});
 }
@@ -71,7 +75,7 @@ test('existing work profiles seed once and official DSH upgrade is not local dri
 test('a staged derivative has a current baseline and retains personal bundles after a real base change',async()=>{
   const meta={re:profiles.recordProfileLineage(base,re),aip:profiles.recordProfileLineage(base,aip)};
   assert.deepEqual(meta.re.delta,{add:['@local/bgs-modding-superpowers-dsh','@local/rea-mcp'],remove:[],replace:[]});
-  assert.deepEqual(meta.aip.delta,{add:['@gaugeforge/dsh-aip-plugin'],remove:[],replace:[]});
+  assert.deepEqual(meta.aip.delta,{add:['@example/third-party-plugin'],remove:[],replace:[]});
   const old=manager(meta);assert.equal((await old.inspect('re')).sync,'current');
   const next=manager(meta,row('base',[bundle('oh-my-bbff-team','1.0.8')]));
   for(const id of ['re','aip']){const v=await next.inspect(id),p=await next.previewSync(id,v.revision);assert.equal(v.sync,'available');assert.deepEqual(p.remove,[]);assert.deepEqual(p.replace,[{id:'oh-my-bbff-team',fromVersion:'1.0.7',toVersion:'1.0.8'}]);}
@@ -119,4 +123,45 @@ test('a reviewed live base sync installs exact changes without editing personal 
   await (await m.prepareSync('work',p.planId))();assert.deepEqual(edits,['new-plugin@2.0.1','core-fixture@2.3.0','remove:old-inherited']);
   assert.deepEqual(actual.bundles.map(x=>x.id).sort(),['core-fixture','new-plugin','personal-plugin']);
   assert.equal((await m.inspect('work')).sync,'current');
+});
+
+
+async function createFromBaseFixture(t,{full=false}={}){
+  const area=testScratch('legacy-create-port');await mkdir(area,{recursive:true});
+  const home=await mkdtemp(join(area,'profile-create-'));
+  assert.equal(dirname(home),area);t.after(()=>rm(home,{recursive:true}));
+  const profile='go-dream', nativeDir=join(home,profile), events=[], probed=[];
+  const state={defaultWorkProfile:'base',escapeProfile:'web',profiles:{},instances:{base:{publicPort:3082}}};
+  let copy=null, exclusive=false, mutations=0;
+  const manager=profiles.profileManager({store:{snapshot:()=>structuredClone(state),async mutate(fn){mutations++;fn(state);}},
+    stopped:()=>true,async exclusive(fn){assert.equal(exclusive,false);exclusive=true;try{return await fn();}finally{exclusive=false;}},
+    async reservePort(name,source){
+      assert(exclusive,'reserve the port inside the create transaction');assert.equal(name,profile);assert.deepEqual(source,{kind:'profile',profile:'base'});
+      events.push('reserve');assert.equal(mutations,0);await assert.rejects(access(nativeDir),{code:'ENOENT'});
+      return choosePublicPort({policy:async()=>({dynamic:[[1024,15000]],excluded:[[3081,3081]]}),excluded:[state.instances.base.publicPort],
+        tryBind:async p=>{probed.push(p);return !full&&p!==3083;}});
+    },
+    async run(args){
+      if(args[0]==='profiles'&&args[1]==='list'){const entries=[base,...(copy?[copy]:[])];return JSON.stringify({profiles:entries,names:entries.map(x=>x.name)});}
+      if(args[0]==='profiles'&&args[1]==='initialize'){assert.deepEqual(args,['profiles','initialize',profile,'base']);events.push('initialize');await mkdir(nativeDir);copy=row(profile,[]);return '';}
+      if(args[0]==='plugin'){assert.deepEqual(args,['plugin','--profile',profile,'add','oh-my-bbff-team@1.0.7']);events.push('install');copy.bundles=structuredClone(base.bundles);return '';}
+      assert.deepEqual(args,['--profile',profile,'--dump-config']);events.push('verify');return '- id: webserver\n- id: web-runtime\n';
+    },async attach(name){assert.equal(name,profile);events.push('attach');}});
+  const observed=await manager.list(), create=await manager.prepareCreate({profile,fromBase:'base',expectedRevision:observed.revision});
+  return {create,state,profile,nativeDir,events,probed,mutations:()=>mutations};
+}
+
+test('prepareCreate reserves the first free Hub port before initializing the base copy',async t=>{
+  const f=await createFromBaseFixture(t);await f.create();
+  assert.deepEqual(f.events,['reserve','initialize','install','verify','attach']);
+  assert.deepEqual(f.probed,[3083,3084]);await access(f.nativeDir);
+  assert.equal(f.state.instances[f.profile].publicPort,3084);assert.equal(f.state.instances[f.profile].desired,'stopped');
+  assert.equal(f.state.profiles[f.profile].unverified,false);
+});
+
+test('prepareCreate does not initialize a native profile or change Hub state when every Hub port is busy',async t=>{
+  const f=await createFromBaseFixture(t,{full:true}), before=structuredClone(f.state);
+  await assert.rejects(f.create(),{code:'PUBLIC_PORT_BAND_FULL'});
+  assert.deepEqual(f.events,['reserve']);assert.equal(f.probed.at(-1),3112);
+  await assert.rejects(access(f.nativeDir),{code:'ENOENT'});assert.equal(f.mutations(),0);assert.deepEqual(f.state,before);
 });

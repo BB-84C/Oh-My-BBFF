@@ -4,6 +4,12 @@ import http from 'node:http';
 import net from 'node:net';
 import {once} from 'node:events';
 const {createGate,listenPublic}=await import('../lib/remote/gate.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND')return {};throw e;});
+
+test('a Hub gate cannot bind an implicit OS port',async()=>{
+  const server=http.createServer();
+  try{await assert.rejects(listenPublic(server,'auto'),/explicit|reserved/i);}
+  finally{if(server.listening)await new Promise(resolve=>server.close(resolve));}
+});
 const listen=async server=>{server.listen(0,'127.0.0.1');await once(server,'listening');return server.address().port;};
 async function setup(t,{secure=false}={}){
   let count=0,exchange=0;let revoke,generation=1;

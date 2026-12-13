@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {execFileSync,spawn} from 'node:child_process';
-import {randomInt,randomUUID} from 'node:crypto';
+import {createHash,randomInt,randomUUID} from 'node:crypto';
 import {zstdCompressSync} from 'node:zlib';
 import {waitProcessExit} from '../lib/native-handle.mjs';
 import {ensureAdminGrant,provisionAdminEscape} from '../lib/admin-provision.mjs';
@@ -533,4 +533,66 @@ for(const cut of ['profile-state','storage','restart'])test(`native Option B col
       for(const command of ['setup','uninstall'])await assert.rejects(managedCommand(command,{},{home,adapter:f.adapter,service(){throw Error('Lifecycle should not be invoked');}}),/Finish cutover recovery/);
     }
   }finally{try{if(h?.active())h.terminate();else if(!h&&child.exitCode===null&&child.signalCode===null)child.kill();if(h)assert.ok(await waitProcessExit(h,5000));}finally{h?.close();probe?.close();}}
+});
+
+
+for(const kept of [false,true])test(`partitioned live Hub adopts an incomplete sample-profile copy ${kept?'after':'before'} Keep without changing other instances`,gated,async t=>{
+  const f=await sample(), {home,port}=f, basePort=await ephemeral(), escapePort=await ephemeral(), paths=hubPaths(home), profile='sample-profile';
+  const archive=process.env.DSH_HUB_BOOTSTRAP_MEMORY_ARCHIVE, pinned=process.env.DSH_HUB_BOOTSTRAP_MEMORY_SHA256;
+  assert(typeof archive==='string'&&/^[a-f0-9]{64}$/.test(pinned)&&createHash('sha256').update(await readFile(archive)).digest('hex')===pinned);
+  const tmp=join(home,'adopt-tmp');await mkdir(tmp);
+  const env={...process.env,DSH_HOME:home,HOME:home,USERPROFILE:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp};
+  const run=nativeProfileRunner({home,entry:f.nativeFile,env}), spec='file:'+archive.replaceAll('\\','/');
+  const memory={tarball:archive,sha256:pinned,patchSha256:{}};
+  for(const [name,role] of [['base','interactive'],['bbff-dreaming','dreaming']]){
+    await run(['plugin','--profile',name,'add',spec]);
+    memory.patchSha256[role]=digest(await readFile(join(home,'profiles',name,'node_modules','oh-my-bbff-memory',`${role}.patch.yml`)));
+  }
+  const activation=await planMigration({...f.cfg,memory}), adapter=f.adapter;
+  const native={entry:f.nativeFile}, custody=(await planProfileState(f.custody)).id;
+  assert.equal(custody,f.profileStateId);
+  await applyHubCutover({home,hubPort:port,escapePort,activation:{id:activation.id,ownership:f.own,memory},profileState:{id:custody},native,
+    instancePolicy:{base:{publicPort:basePort,publish:false,httpsPort:null,autoStart:false}},inspectComposition:({profile:p})=>{
+      const id=p.role==='dreaming'?'worker':'interactive';
+      return `- id: storage-json\n  config:\n    root: !!js ctx.get('profileContext').dir + '/storages'\n- id: schedule\n  name: '@deepseek-ai/dsh-schedule'\n  disabled: ${!p.armSchedules}\n- id: bbff-memory-${id}\n  name: oh-my-bbff-memory/${p.role}\n${p.role==='dreaming'?`  config:\n    commissioningId: ${p.commissioningId}\n    commissioningResume: ${p.commissioningResume}\n- id: session-controller\n  disabled: true\n`:''}- id: bbff-memory-${id}-persistence\n  name: oh-my-bbff-memory/profile-persistence\n  config:\n    role: ${p.role}\n- id: oh-my-bbff-memory\n  disabled: true\n- id: session-persistence-jsonl\n  disabled: true\n`;
+    }},adapter);
+
+  const {seal}=JSON.parse(await run(['profiles','bootstrap-source','base']));
+  await run(['profiles','bootstrap-create',profile,'profile','base',seal,'']);
+  const seeded=await load(paths.state);seeded.profiles[profile]={unverified:true};if(kept)seeded.topology.kept=true;else assert(!Object.hasOwn(seeded.topology,'kept'));await json(paths.state,seeded);
+  const hub=await serveHub({home,port,adapter,entry:f.nativeFile,env,dreamingControl:{}});
+  try{
+    const signed=await fetch(await hub.launchUrl(),{redirect:'manual'});assert.equal(signed.status,303);const cookie=signed.headers.get('set-cookie').split(';')[0], origin=`http://127.0.0.1:${port}`;
+    async function call(path,payload){const response=await fetch(origin+'/api/v1/'+path,{method:payload?'POST':'GET',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:payload?JSON.stringify(payload):undefined,signal:AbortSignal.timeout(10000)});return [response.status,await response.json()];}
+    const [s,setup]=await call('profile-setup');assert.equal(s,200);assert.equal(setup.profiles.find(p=>p.name===profile)?.canAdopt,true);
+    const before=await load(paths.state), [a,pending]=await call('profile-setup/adopt',{profile,expectedRevision:setup.revision});assert.equal(a,202,JSON.stringify(pending));
+    const deadline=Date.now()+25000;let result;
+    while(Date.now()<deadline){const [,data]=await call('profile-setup');if(data.lastOperation?.id===pending.operationId&&data.lastOperation.state!=='pending'){result=data.lastOperation;break;}await delay(100);}
+    assert.equal(result?.state,'succeeded',JSON.stringify(result));
+    const after=await load(paths.state), row=after.instances[profile];assert(row);assert.equal(row.desired,'stopped');assert.equal(row.autoStart,false);assert.equal(row.launch,null);assert.equal(row.process,null);
+    assert(Number.isInteger(row.publicPort));assert(!Object.values(before.instances).some(r=>[r.publicPort,r.backendPort].includes(row.publicPort)));
+    assert.equal(after.profiles[profile].derivedFrom,'base');assert.deepEqual(after.workspaceRules,before.workspaceRules);assert.deepEqual(after.worker,before.worker);
+    const {[profile]:_new,...others}=after.instances;assert.deepEqual(others,before.instances);
+    const {[profile]:_meta,...otherProfiles}=after.profiles,{[profile]:_partial,...baselineProfiles}=before.profiles;assert.deepEqual(otherProfiles,baselineProfiles);
+    assert.equal(after.topology.kept,kept||undefined);
+    t.diagnostic(JSON.stringify({topology:after.topology.phase,kept,profile,desired:row.desired,autoStart:row.autoStart,launch:row.launch,process:row.process,publicPort:row.publicPort,derivedFrom:after.profiles[profile].derivedFrom,otherRowsUnchanged:true}));
+    const target=join(home,'profiles',profile,'storages'), source=join(home,'profiles','base','storages');
+    const files=['workspace.json','schedule.json'];
+    for(const name of files)await assert.rejects(readFile(join(target,name)),{code:'ENOENT'});
+    const [catalogStatus,atlas]=await call('workspaces');assert.equal(catalogStatus,200);const item=atlas.items.find(x=>x.profile==='base'&&x.workspaceId==='work');assert(item);
+    const beforeReview=await readFile(paths.state);
+    const [reviewStatus,review]=await call('workspaces/move/preview',{workspaceId:item.workspaceId,from:'base',to:profile,expectedRevision:atlas.revision});
+    assert.deepEqual(await readFile(paths.state),beforeReview);for(const name of files)await assert.rejects(readFile(join(target,name)),{code:'ENOENT'});
+    if(!kept){assert.equal(reviewStatus,409);assert.equal(review.code,'WORKSPACE_KEEP_REQUIRED');return;}
+    assert.equal(reviewStatus,200);assert.equal(review.canApply,true,JSON.stringify(review.blockers));assert.deepEqual(review.profilesToStop,[]);
+    const [acceptedMove,op]=await call('workspaces/move',{planId:review.planId,confirm:true});assert.equal(acceptedMove,202,JSON.stringify(op));
+    const by=Date.now()+25000;let done;
+    while(Date.now()<by){const [status,result]=await call('operations/'+op.operationId);assert.equal(status,200);if(result.state!=='pending'){done=result;break;}await delay(100);}
+    assert.equal(done?.state,'succeeded',JSON.stringify(done));
+    assert.equal((await load(join(source,'workspace.json'))).tables.workspaces.work,undefined);assert.equal((await load(join(source,'schedule.json'))).tables.tasks.ordinary,undefined);
+    assert.equal((await load(join(target,'workspace.json'))).tables.workspaces.work.path,item.path);assert.equal((await load(join(target,'schedule.json'))).tables.tasks.ordinary.record.id,'ordinary');
+    const moved=await load(paths.state);assert.deepEqual(moved.instances,after.instances);assert.deepEqual(moved.worker,after.worker);assert.deepEqual(moved.workspaceRules,[{path:item.path,profile}]);
+    const [,freshCatalog]=await call('workspaces');assert(freshCatalog.items.some(x=>x.workspaceId===item.workspaceId&&x.profile===profile));
+    t.diagnostic('Real partitioned Move committed through Hub API into destination with no launch or initialized native stores; source/target native records verified.');
+  }finally{await hub.close();}
 });

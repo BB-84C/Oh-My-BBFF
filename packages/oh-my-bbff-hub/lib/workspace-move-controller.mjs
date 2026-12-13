@@ -22,7 +22,14 @@ const applied=r=>r.phase==='committed'||r.phase==='resolved'&&r.resolution==='af
 const instance=(s,key)=>key===DREAMING_PROFILE?s.worker:s.instances[key];
 const runtime=(s,keys)=>keys.map(k=>[instance(s,k)?.desired,instance(s,k)?.launch?.generation??null]);
 const ended=r=>!!r&&!r.launch&&!r.process&&!r.operation&&r.desired==='stopped';
-const hashPair=(a,b)=>[...names.map(n=>digest(a[n])),...names.map(n=>digest(b[n]))];
+const preimageHash=b=>b===null?null:digest(b);
+const hashPair=(a,b)=>[...names.map(n=>preimageHash(a[n])),...names.map(n=>preimageHash(b[n]))];
+const emptyTarget=source=>{
+  const {w,s}=readStorages(source);
+  const serialize=v=>Buffer.from(JSON.stringify(v)+'\n');
+  return {[WORKSPACE_FILE]:serialize({unit:{name:'workspace',version:w.unit.version},global:{initialized:true,workspaceIds:[]},tables:{workspaces:{}}}),
+    [SCHEDULE_FILE]:serialize({unit:{name:'schedule',version:s.unit.version},global:null,tables:{tasks:{}}})};
+};
 async function bytes(home,file,limit=16*1024*1024){
   await vetPartitionPath(home,file,{file:true,required:true});const st=await lstat(file);
   if(!st.isFile()||st.size>limit)throw fail('WORKSPACE_MOVE_UNVERIFIED');
@@ -84,14 +91,31 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     if(!isInstanceProfile(key)||key===state.escapeProfile||!state.instances[key]||p?.role!=='interactive'||p.storageRoot!==join(paths.home,'profiles',key,'storages'))throw fail('WORKSPACE_MOVE_UNVERIFIED','Choose two verified work storage roots.');
     return p.storageRoot;
   }
-  async function readPair(from,to,state,{recovery=false}={}){
-    // A held receipt identifies only these two canonical registered roots.
-    const root=key=>recovery&&state.instances[key]&&key!==state.escapeProfile?join(paths.home,'profiles',key,'storages'):verifiedRoot(key,state);
+  async function readPair(from,to,state,{recoveryReceipt}={}){
+    // An absence is a physical preimage, not the hash of a synthesized file.
+    // Only a verified, empty, stopped Hub-created destination can start empty.
+    const root=key=>recoveryReceipt&&state.instances[key]&&key!==state.escapeProfile?join(paths.home,'profiles',key,'storages'):verifiedRoot(key,state);
     const roots=[root(from),root(to)];
-    if(pathKey(roots[0])===pathKey(roots[1]))throw fail('WORKSPACE_MOVE_UNVERIFIED');
-    for(const r of roots)await vetPartitionPath(paths.home,r,{required:true});
-    const inputs=await Promise.all(roots.map(async r=>Object.fromEntries(await Promise.all(names.map(async n=>[n,await bytes(paths.home,join(r,n))])))));
-    return {roots,inputs};
+    if(pathKey(roots[0])===pathKey(roots[1]))throw fail('WORKSPACE_MOVE_UNVERIFIED','The profiles do not have two separate storage roots.');
+    for(const [i,r] of roots.entries())try{await vetPartitionPath(paths.home,r,{required:true});}
+    catch{throw fail('WORKSPACE_STORAGE_ROOT_UNVERIFIED',`Could not verify the isolated storage directory for ${i?to:from}.`);}
+    const missing=(key,name)=>fail('WORKSPACE_STORAGE_MISSING',`Missing ${name} in ${key}’s native storage. Verify that profile’s storage before retrying.`);
+    const readNative=async(i,n)=>{
+      const file=join(roots[i],n), key=i?to:from;
+      if(await absent(file))throw missing(key,n);
+      try{return await bytes(paths.home,file);}catch{throw fail('WORKSPACE_STORAGE_FILE_UNVERIFIED',`Could not verify ${n} in ${key}’s native storage.`);}
+    };
+    const source=Object.fromEntries(await Promise.all(names.map(async n=>[n,await readNative(0,n)])));
+    const entries=await readdir(roots[1]);
+    const missingTarget=await Promise.all(names.map(n=>absent(join(roots[1],n))));
+    const meta=state.profiles?.[to], empty=entries.length===0&&missingTarget.every(Boolean);
+    const fresh=!recoveryReceipt&&empty&&meta?.createdByHub===true&&meta.unverified!==true&&ended(instance(state,to));
+    const recordedEmpty=!!recoveryReceipt&&recoveryReceipt.before?.length===4&&recoveryReceipt.before[2]===null&&recoveryReceipt.before[3]===null;
+    if(recordedEmpty&&missingTarget.every(Boolean)&&!empty)throw fail('WORKSPACE_STORAGE_FILE_UNVERIFIED',`Unexpected entries in ${to}’s originally empty storage directory.`);
+    const target=Object.fromEntries(await Promise.all(names.map(async(n,i)=>[n,missingTarget[i]&&(fresh||recordedEmpty)?null:await readNative(1,n)])));
+    const defaults=Object.values(target).includes(null)?emptyTarget(source):null;
+    const targetForPlanning=defaults?Object.fromEntries(names.map(n=>[n,target[n]??defaults[n]])):target;
+    return {roots,rawInputs:[source,target],inputs:[source,targetForPlanning]};
   }
   async function newFolder(path){
     if(typeof path!=='string'||path.length>1024||!isAbsolute(path)||/[\x00-\x1f\x7f]/.test(path))throw fail('WORKSPACE_DIRECTORY_UNVERIFIED','Select an existing absolute folder.',400);
@@ -133,9 +157,9 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
     if(!id||s.homeId!==p.homeId||id!==p.activationId||ruleShape(s.workspaceRules)!==p.rulesBefore)throw fail('STALE_PLAN','Workspace ownership changed. Review the move again.');
   }
   async function planFor(p,s){
-    const {roots,inputs:[source,target]}=await readPair(p.from,p.to,s), cwd=await readSessionCwds?.(p.path,source,target)??{};
+    const {roots,rawInputs,inputs:[source,target]}=await readPair(p.from,p.to,s), cwd=await readSessionCwds?.(p.path,source,target)??{};
     const result=planWorkspaceMove({from:p.from,to:p.to,workspacePath:p.path,workspaceRules:s.workspaceRules,defaultProfile:s.defaultWorkProfile,source,target,...cwd});
-    return {roots,source,target,result,before:hashPair(source,target)};
+    return {roots,rawInputs,result,before:hashPair(...rawInputs)};
   }
   async function check(id){
     const r=receipts.get(id), failed=reason=>({id,kind:'workspace-move',from:r?.from,to:r?.to,canResolve:false,reason,manualUrl:'/api/v1/cutover/manual'});
@@ -152,7 +176,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
         if(store.snapshot().revision!==s.revision)return failed('The registered state changed during this check.');
         return {id,kind:'workspace-move',to:r.to,canResolve:true,outcome,manualUrl:'/api/v1/cutover/manual'};
       }
-      const {inputs}=await readPair(r.from,r.to,s,{recovery:true}), current=hashPair(...inputs);
+      const {inputs,rawInputs}=await readPair(r.from,r.to,s,{recoveryReceipt:r}), current=hashPair(...rawInputs);
       const outcome=shape(current)===shape(r.before)&&stamp===r.rulesBefore?'before':shape(current)===shape(r.after)&&stamp===r.rulesAfter?'after':null;
       if(!outcome)return failed('The two native roots and the workspace rule do not match one complete saved side.');
       const target=outcome==='before'?0:1, docs=inputs.map(readStorages), ws=r.workspaceId;
@@ -258,7 +282,7 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
         if([...receipts.values()].some(r=>r.phase==='prepared'))throw fail('WORKSPACE_MOVE_REPAIR_REQUIRED','Resolve the held workspace move first.');
         if(keys.some(busy))throw fail('ACTION_PENDING','Wait for the affected profiles to finish their current actions.');
         await guardWidgets();plan=await planFor(p,s);
-      }catch(e){return {planId:null,from,to,path:item.path,profilesToStop,canApply:false,blockers:[{code:e.status?e.code:'WORKSPACE_MOVE_UNVERIFIED',reason:e.status?e.message:'The native storage could not be verified.'}]};}
+      }catch(e){return {planId:null,from,to,path:item.path,profilesToStop,canApply:false,blockers:[{code:e.status?e.code:'WORKSPACE_MOVE_UNVERIFIED',reason:e.status?String(e.message).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,220):'Could not read or validate the native workspace and schedule files. Verify both profiles’ storage and review again.'}]};}
       for(const [id,value] of plans)if(value.until<=now())plans.delete(id);
       if(plans.size>=64)throw fail('ACTION_PENDING');
       const planId=randomUUID();plans.set(planId,{...p,before:plan.before,roots:plan.roots,after:hashPair(plan.result.source,plan.result.target)});
@@ -288,15 +312,17 @@ export async function openWorkspaceMoves({paths,store,catalog,binding,stop,verif
         await vetPartitionPath(paths.home,paths.run,{required:true});await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
         await vetPartitionPath(paths.home,root,{required:true});
         const id=randomUUID(), slot=join(root,id);await mkdir(slot,{mode:0o700});
-        const backups=[final.source,final.target], outputs=[final.result.source,final.result.target];
-        for(let i=0;i<2;i++)for(const name of names){await save(paths.home,join(slot,`${i}-before-${name}`),backups[i][name]);await save(paths.home,join(slot,`${i}-after-${name}`),outputs[i][name]);}
+        const backups=final.rawInputs, outputs=[final.result.source,final.result.target];
+        for(let i=0;i<2;i++)for(const name of names){if(backups[i][name]!==null)await save(paths.home,join(slot,`${i}-before-${name}`),backups[i][name]);await save(paths.home,join(slot,`${i}-after-${name}`),outputs[i][name]);}
         await readyToWrite(keys);await guardWidgets();
         record={version:1,id,homeId:p.homeId,activationId:p.activationId,from:p.from,to:p.to,related:keys.filter(k=>k!==p.from&&k!==p.to),path:p.path,workspaceId:p.workspaceId,taskIds:final.result.taskIds,phase:'prepared',before:p.before,after:hashPair(...outputs),rulesBefore:p.rulesBefore,rulesAfter:ruleShape(final.result.workspaceRules),workspaceRules:final.result.workspaceRules};
         await writeReceipt(record);
         let revision;
           for(let i=0;i<2;i++)for(const name of names){
             const dest=join(final.roots[i],name);
-            if(digest(await bytes(paths.home,dest))!==digest(backups[i][name]))throw fail('STALE_PLAN');
+            const before=backups[i][name];
+             if(before===null){await vetPartitionPath(paths.home,dest,{file:true});if(!await absent(dest))throw fail('STALE_PLAN','A destination file appeared after review.');}
+             else if(digest(await bytes(paths.home,dest))!==digest(before))throw fail('STALE_PLAN');
             touchedNative=true;await writeNative(paths.home,dest,outputs[i][name]);
             if(digest(await bytes(paths.home,dest))!==digest(outputs[i][name]))throw fail('WORKSPACE_MOVE_UNVERIFIED');
           }

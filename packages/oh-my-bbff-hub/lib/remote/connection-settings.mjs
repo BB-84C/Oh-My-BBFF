@@ -1,3 +1,4 @@
+import {inPortRanges} from '../public-ports.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {browserBinding,effectiveConnections,normalizeConnections,requiresDoorV2} from './connections.mjs';
 import {BACKEND_RESERVED_PORTS} from '../hub-paths.js';
@@ -7,7 +8,7 @@ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const refuse=(code,message,status=409)=>Object.assign(Error(message),{code,status});
 const exact=(x,keys)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 
-export function connectionSettings({snapshot,config,doorVersion,controlPort,portAvailable,prepareBrowser,commit,waitForRoutes,now=Date.now}){
+export function connectionSettings({snapshot,config,doorVersion,controlPort,portAvailable,prepareBrowser,commit,waitForRoutes,portPolicy=async()=>({dynamic:[]}),now=Date.now}){
   const plans=new Map(), digest=s=>hash([effectiveConnections(config,s),Object.entries(s.instances).map(([k,r])=>[k,r.publicPort,r.backendPort]),s.worker?.backendPort]);
   function view(){
     const s=snapshot(), current=effectiveConnections(config,s);
@@ -38,11 +39,13 @@ export function connectionSettings({snapshot,config,doorVersion,controlPort,port
       const recycleDoor=requiresDoorV2(next.settings)&&doorVersion()!==2;
       const dropped=Object.keys(next.ports).filter(k=>next.ports[k]!==prior.ports[k]);
       const changedBrowser=next.bind.port!==prior.bind.port||next.bind.host!==prior.bind.host;
+      const policy=await portPolicy().catch(()=>null);
+      const dynamicPorts=policy?[...new Set([...dropped.map(k=>next.ports[k]),...(changedBrowser&&next.bind.separate?[next.bind.port]:[])])].filter(p=>inPortRanges(p,policy.dynamic)):[];
       for(const [id,p] of plans)if(p.until<=now())plans.delete(id);
       if(plans.size>=32)throw refuse('ACTION_PENDING','Too many unconfirmed connection changes.');
       const unencrypted=next.settings.public.some(r=>r.origin.startsWith('http:'));
       const planId=randomUUID();plans.set(planId,{actor,stamp,prior,next,recycleDoor,unencrypted,until:now()+90000});
-      return {planId,recycleDoor,dropped,changedBrowser,unencrypted,connections:next.settings,ports:next.ports};
+      return {planId,recycleDoor,dropped,changedBrowser,unencrypted,dynamicPorts,connections:next.settings,ports:next.ports};
     },
     take({planId,confirm,confirmUnencrypted},actor){
       const p=plans.get(planId);if(confirm!==true||!p||p.actor!==actor||p.until<=now())throw refuse('STALE_PLAN','Review and confirm the current connection change.');

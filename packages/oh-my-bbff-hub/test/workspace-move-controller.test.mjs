@@ -1,7 +1,7 @@
 import {testScratch} from './scratch.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,readFile,realpath,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,realpath,unlink,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hubPaths} from '../lib/hub-paths.js';
 import {newInstance} from '../lib/state.mjs';
@@ -15,22 +15,23 @@ const area=testScratch('workspace-move-controller');
 const work=(root,items)=>({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:Object.keys(items)},tables:{workspaces:items}});
 const sched=tasks=>({unit:{name:'schedule',version:2},global:null,tables:{tasks}});
 
-async function fixture({interrupt=false,fromStopped=false,failBeforeWrite=false,failAfterRules=false,worker=false,guardWidgets}={}){
+async function fixture({interrupt=false,fromStopped=false,failBeforeWrite=false,failBeforeRules=false,failAfterRules=false,worker=false,guardWidgets,fresh=false}={}){
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'move-'))), paths=hubPaths(home);
   const rows={base:join(home,'profiles','base','storages'),re:join(home,'profiles','re','storages')};
   for(const dir of [paths.run,...Object.values(rows)])await mkdir(dir,{recursive:true});
   const path=join(home,'workspace-alpha'), item={path,sessionIds:['session-alpha']};
   const task={record:{id:'alpha',scheduledAt:'2039-12-01T12:00:00.000Z'},status:'active',target:{kind:'session',sessionId:'session-alpha'},lastDelivery:{messageId:'prior-receipt'}};
   const pair=[{[WORKSPACE_FILE]:work(rows.base,{alpha:item}),[SCHEDULE_FILE]:sched({alpha:task})},{[WORKSPACE_FILE]:work(rows.re,{}),[SCHEDULE_FILE]:sched({})}];
-  for(const [i,key] of ['base','re'].entries())for(const [name,record] of Object.entries(pair[i]))await writeFile(join(rows[key],name),JSON.stringify(record));
-  const s={homeId:'fixture-home',revision:40,topology:{phase:'partitioned',activationId:'fixture-activation'},escapeProfile:'web',defaultWorkProfile:'base',workspaceRules:[],instances:{base:newInstance(),re:newInstance(),untouched:newInstance()}};
-  const events=[], before=[...await Promise.all(Object.values(rows).flatMap(r=>[readFile(join(r,WORKSPACE_FILE)),readFile(join(r,SCHEDULE_FILE))]))];
+  for(const [i,key] of ['base','re'].entries())if(!fresh||key==='base')for(const [name,record] of Object.entries(pair[i]))await writeFile(join(rows[key],name),JSON.stringify(record));
+  const s={homeId:'fixture-home',revision:40,topology:{phase:'partitioned',activationId:'fixture-activation'},escapeProfile:'web',defaultWorkProfile:'base',profiles:{re:{createdByHub:true}},workspaceRules:[],instances:{base:newInstance(),re:newInstance(),untouched:newInstance()}};
+  const events=[], before=[...await Promise.all(Object.values(rows).slice(0,fresh?1:2).flatMap(r=>[readFile(join(r,WORKSPACE_FILE)),readFile(join(r,SCHEDULE_FILE))]))];
   for(const key of Object.keys(s.instances))s.instances[key].desired='running';
   if(fromStopped)s.instances.base.desired='stopped';
+  if(fresh)s.instances.re.desired='stopped';
   if(worker)s.worker={...newInstance(),desired:'running'};
   const instance=key=>key===DREAMING_PROFILE?s.worker:s.instances[key];
   const readArchiveCwds=ids=>readWorkspaceMoveSessionCwds(home,ids.filter(literalNativeSessionId));
-  const args={paths,store:{snapshot:()=>structuredClone(s),async mutate(f){f(s);s.revision++;if(failAfterRules&&s.workspaceRules.length)throw Error('fixture lost terminal receipt');}},binding:key=>rows[key]?{role:'interactive',storageRoot:rows[key]}:null,
+  const args={paths,store:{snapshot:()=>structuredClone(s),async mutate(f){if(failBeforeRules)throw Error('fixture interrupted rule commit');f(s);s.revision++;if(failAfterRules&&s.workspaceRules.length)throw Error('fixture lost terminal receipt');}},binding:key=>rows[key]?{role:'interactive',storageRoot:rows[key]}:null,
     catalog:async()=>({revision:'fixture-revision',items:[{workspaceId:'alpha',profile:'base',path}]}),
     guardWidgets,extraParticipants:()=>worker?[DREAMING_PROFILE]:[],readArchiveCwds,
     async readSessionCwds(_path,source,target){const [a,b]=[source,target].map(x=>JSON.parse(x[WORKSPACE_FILE]));return {sessionCwds:await readArchiveCwds([...a.global.archivedSessionIds??[],...b.global.archivedSessionIds??[]])};},
@@ -147,4 +148,57 @@ test('a Widgets-free work profile passes, but an installed or unverified Host wi
   const f=await fixture({guardWidgets}), preview=await f.ctl.preview(req,'owner');assert.equal(preview.canApply,true);
   enabled=false;await assert.rejects(f.ctl.prepare({planId:preview.planId,confirm:true},'owner').run(),{code:'WORKSPACE_WIDGETS_UPDATE_REQUIRED'});
   assert.deepEqual(f.events,[]);assert.deepEqual(await readFile(join(f.rows.re,WORKSPACE_FILE)),f.before[2]);
+});
+
+
+test('move to a fresh Hub-created stopped profile preserves physical absence until Apply',async()=>{
+  const f=await fixture({fresh:true,worker:true}), p=await f.ctl.preview(req,'owner');
+  assert.equal(p.canApply,true,JSON.stringify(p.blockers));assert.deepEqual(await readdir(f.rows.re),[]);
+  assert.deepEqual(f.events,[]);assert.deepEqual(p.profilesToStop,['base',DREAMING_PROFILE]);
+  await f.ctl.prepare({planId:p.planId,confirm:true},'owner').run();
+  assert.equal(f.s.instances.re.desired,'stopped');assert(!f.events.some(([action,key])=>key==='re'&&['start','stop'].includes(action)));
+  const [id]=await readdir(join(f.paths.run,'workspace-moves')), slot=join(f.paths.run,'workspace-moves',id), receipt=JSON.parse(await readFile(join(slot,'receipt.json')));
+  assert.deepEqual(receipt.before.slice(2),[null,null]);
+  for(const name of [WORKSPACE_FILE,SCHEDULE_FILE])await assert.rejects(readFile(join(slot,`1-before-${name}`)),{code:'ENOENT'});
+  assert.deepEqual(JSON.parse(await readFile(join(f.rows.re,SCHEDULE_FILE))).tables.tasks.alpha,f.task);
+  assert.deepEqual((await f.reopen()).committedRules(f.s),[{path:f.path,profile:'re'}]);
+});
+
+test('a newly materialized target invalidates a reviewed empty-root Move before stopping anyone',async()=>{
+  const f=await fixture({fresh:true}), p=await f.ctl.preview(req,'owner');assert.equal(p.canApply,true);
+  await writeFile(join(f.rows.re,WORKSPACE_FILE),JSON.stringify(work(f.rows.re,{})));
+  await writeFile(join(f.rows.re,SCHEDULE_FILE),JSON.stringify(sched({})));
+  await assert.rejects(f.ctl.prepare({planId:p.planId,confirm:true},'owner').run(),{code:'STALE_PLAN'});
+  assert.deepEqual(f.events,[]);assert.deepEqual(f.s.workspaceRules,[]);
+});
+
+test('an interrupted fresh-target Move can verify the original side with both target files absent',async()=>{
+  const f=await fixture({fresh:true,interrupt:true}), p=await f.ctl.preview(req,'owner');assert.equal(p.canApply,true);
+  await assert.rejects(f.ctl.prepare({planId:p.planId,confirm:true},'owner').run(),{code:'WORKSPACE_MOVE_REPAIR_REQUIRED'});
+  const ctl=await f.reopen(), [{id}]=ctl.repairs();assert.equal((await ctl.check(id)).canResolve,false);
+  for(const [index,name] of [WORKSPACE_FILE,SCHEDULE_FILE].entries())await writeFile(join(f.rows.base,name),f.before[index]);
+  assert.deepEqual(await readdir(f.rows.re),[]);
+  const check=await ctl.check(id);assert.equal(check.canResolve,true,check.reason);assert.equal(check.outcome,'before');
+  await ctl.resolve(id);assert.equal((await f.reopen()).held('re'),false);
+});
+
+test('a fresh-target Move with native outputs but no rule commit must restore absence to verify before',async()=>{
+  const f=await fixture({fresh:true,failBeforeRules:true}), p=await f.ctl.preview(req,'owner');assert.equal(p.canApply,true);
+  await assert.rejects(f.ctl.prepare({planId:p.planId,confirm:true},'owner').run(),{code:'WORKSPACE_MOVE_REPAIR_REQUIRED'});
+  const ctl=await f.reopen(), [{id}]=ctl.repairs(), slot=join(f.paths.run,'workspace-moves',id);
+  assert.deepEqual(f.s.workspaceRules,[]);assert.equal(ctl.held('base'),true);assert.equal(ctl.held('re'),true);
+  for(const [i,key] of ['base','re'].entries())for(const name of [WORKSPACE_FILE,SCHEDULE_FILE])
+    assert.deepEqual(await readFile(join(f.rows[key],name)),await readFile(join(slot,`${i}-after-${name}`)));
+  assert.equal((await ctl.check(id)).canResolve,false,'matching native outputs with old rules cannot verify after');
+  for(const [i,name] of [WORKSPACE_FILE,SCHEDULE_FILE].entries())await writeFile(join(f.rows.base,name),f.before[i]);
+  assert.equal((await ctl.check(id)).canResolve,false,'written target files are not the absent preimage');
+  for(const name of [WORKSPACE_FILE,SCHEDULE_FILE])await unlink(join(f.rows.re,name));
+  assert.deepEqual(await readdir(f.rows.re),[]);
+  const check=await ctl.check(id);assert.equal(check.canResolve,true,check.reason);assert.equal(check.outcome,'before');
+});
+
+test('missing target files are not interpreted as empty when there is other native data',async()=>{
+  const f=await fixture({fresh:true});await writeFile(join(f.rows.re,WORKSPACE_FILE),JSON.stringify(work(f.rows.re,{})));
+  const p=await f.ctl.preview(req,'owner');assert.equal(p.canApply,false);assert.equal(p.planId,null);
+  assert.equal(p.blockers[0].code,'WORKSPACE_STORAGE_MISSING');assert.match(p.blockers[0].reason,/schedule.json/);
 });

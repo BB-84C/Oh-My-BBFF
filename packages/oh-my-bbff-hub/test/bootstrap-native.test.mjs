@@ -389,3 +389,24 @@ return {...result,source:text};}});`;
     await assert.rejects(access(join(commandDir,'hub-registration.json')),{code:'ENOENT'});
   }
 });
+
+
+test('native bootstrap copies 19 enabled bundles then verifies the existing stopped copy', {...settings,timeout:210_000}, async t=>{
+  const f=await fixture(t);await f.cli(['--profile','web','--dump-config']);
+  const source=join(f.home,'profiles','web'), built=join(f.home,'fixture-bundles');await mkdir(built);
+  const manifestFile=join(source,'package.json'), src=await read(manifestFile), initial=src.dsh.profile.bundles.length;
+  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js');
+  for(let i=0;i<19-initial;i++){
+    const name=`fixture-re-bundle-${i}`, dir=join(built,name);await mkdir(dir);
+    await writeFile(join(dir,'package.json'),JSON.stringify({name,version:'1.0.0',type:'module',dsh:{bundle:{patch:'./cordis.patch.yml'}},files:['cordis.patch.yml','plugin.mjs']}));
+    await writeFile(join(dir,'cordis.patch.yml'),`- insert:\n    - id: ${name}\n      name: ./plugin.mjs\n`);await writeFile(join(dir,'plugin.mjs'),`export const name=${JSON.stringify(name)};export function apply(){}\n`);
+    await exec(process.execPath,[npm,'pack','--offline','--ignore-scripts','--pack-destination',built],{cwd:dir,env:{...f.env,npm_config_cache:process.env.npm_config_cache??f.env.npm_config_cache},windowsHide:true,timeout:12000});
+    await f.cli(['plugin','--profile','web','add','file:'+join(built,`${name}-1.0.0.tgz`).replaceAll('\\','/')]);
+  }
+  const readback=JSON.parse(await f.run(['profiles','bootstrap-source','web']));
+  const copy=JSON.parse(await f.run(['profiles','bootstrap-create','go-dream','profile','web',readback.seal,'']));
+  const adopt=JSON.parse(await f.run(['profiles','bootstrap-adopt','go-dream','partitioned','web']));
+  assert.equal(adopt.seal,copy.seal);
+  const inv=JSON.parse(await f.run(['profiles','list'])), found=inv.profiles.find(x=>x.name==='go-dream');
+  assert.equal(found.bundles.length,19);assert(found.bundles.every(b=>b.enabled));assert.equal(f.actors.count(),0);
+});

@@ -44,7 +44,7 @@ test('Hub port is persisted, admin-only APIs redact pairing, and a stolen port s
   const owner=(await fetch(await hub.launchUrl(),{redirect:'manual'})).headers.get('set-cookie').split(';')[0];
   const api=(p,opts={})=>fetch(origin+'/api/v1/'+p,{...opts,headers:{Cookie:owner,...opts.headers}});
   const info=await (await api('remote')).json();const pub=info.connections.ports.instances[0].port;
-  assert.ok(![port,3079,3080,3081].includes(pub));assert.deepEqual(info.connections.public,[]);
+  assert.ok(pub>=3081&&pub<=3112&&pub!==port);assert.deepEqual(info.connections.public,[]);
   assert.equal((await fetch(origin+'/api/v1/devices')).status,401);
   const issue=await api('devices/pairings',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({name:'Test'})});assert.equal(issue.status,404);
   const {devices:[grant],pending}=await (await api('devices')).json();assert.deepEqual(pending,[]);
@@ -109,4 +109,67 @@ test('owner issues a code to the configured Hub; paired phone has lifecycle acce
   const revoke=await ownerCall(`/api/v1/devices/${phone.id}/revoke`,{method:'POST'});assert.equal(revoke.status,200);assert.ok(JSON.parse(revoke.text).device.revokedAt);
   assert.equal((await remote('/api/v1/instances')).status,401);
   assert.equal((await httpCall(gatePort,host,'/api/session/list',{headers:{Cookie}})).status,401);
+});
+
+
+test('remote document resume makes one same-site retry and never strands a paired device',async t=>{
+  await mkdir(root,{recursive:true});const home=await mkdtemp(join(root,'resume-http-'));
+  const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise(r=>probe.close(r));
+  const host='resume-fixture.invalid', origin=`https://${host}`;
+  const hub=await serveHub({home,port,publicPort:'auto',adapter:{supported:false},connections:{listen:'local',public:[{role:'hub',origin}]}});t.after(()=>hub.close());
+  const devices=await openDevices(hub.paths);
+  const pair=async name=>devices.pair((await devices.issue({name,access:'operator'})).code);
+  const grant=await pair('Phone'), fresh=await pair('Phone');assert.notEqual(fresh.device.id,grant.device.id);
+  const cookie=devices.cookie(grant.sid,true).split(';')[0];assert.equal((await devices.authenticate(cookie)).id,grant.device.id,'same label does not replace grants');
+  const nav={'Sec-Fetch-Mode':'navigate','Sec-Fetch-Site':'cross-site',Accept:'text/html'}, headers=(more={})=>({...nav,...more});
+  const call=(path,more={},method='GET')=>httpCall(port,host,path,{method,headers:headers(more)});
+  const pairPath='/_bbff/pair', resume='/_bbff/resume.mjs';
+  const cross=await call('/?bbff_session=session-demo&keep=x%26y');
+  assert.equal(cross.status,200,'cookie-less cross-site top-level navigation gets a same-origin document');
+  assert.match(cross.headers['cache-control'],/no-store/);
+  assert.match(cross.text,/href="\/\?bbff_session=session-demo&amp;keep=x%26y&amp;_bbff_resume=1"/);
+  assert.match(cross.text,new RegExp(resume.replaceAll('.','\\.')));
+  assert.doesNotMatch(cross.text,/name="code"|<script>(?!<\/script>)/);
+  assert.equal((await call(resume)).status,200);
+  const recovered=await call('/?bbff_session=session-demo&keep=x%26y&_bbff_resume=1',{Cookie:cookie,'Sec-Fetch-Site':'same-origin'});
+  assert.equal(recovered.status,303);assert.equal(recovered.headers.location,'/?bbff_session=session-demo&keep=x%26y');
+  const direct=await call(`${pairPath}?bbff_session=session-safe&return=https://evil.invalid/`,{Cookie:cookie});
+  assert.equal(direct.status,303);assert.equal(direct.headers.location,'/?bbff_session=session-safe');
+  assert.doesNotMatch(direct.text,/name="code"/);
+  const retry=await call('/?_bbff_resume=1');assert.equal(retry.status,303);assert.match(retry.headers.location,/^\/_bbff\/pair\?_bbff_resume=1$/);
+  const unpaired=await call(retry.headers.location);assert.equal(unpaired.status,200);assert.match(unpaired.text,/name="code"/);assert.doesNotMatch(unpaired.text,/id="resume"/);assert.match(unpaired.text,/src="\/_bbff\/resume\.mjs"/);
+  assert.equal((await call('/?token=secret')).status,403);
+  for(const mode of ['cors','same-origin','websocket','no-cors'])assert.doesNotMatch((await call('/',{'Sec-Fetch-Mode':mode})).text,/resume\.mjs/);
+  assert.equal((await call('/api/v1/instances')).status,401);
+  const wrong=await call(pairPath,{Cookie:cookie,Origin:'https://another.test'},'POST');assert.equal(wrong.status,403);
+  // Remote document navigation may renew a cookie but never mutates topology
+  // or the grant, consumes a code, issues an Open ticket, or exposes the
+  // local-only setup-token exchange, regardless of route query parameters.
+  const pairCode=(await devices.issue({name:'Query must not redeem',access:'web'})).code;
+  const savedState=await readFile(hub.paths.state), savedGrants=await readFile(hub.paths.deviceState);
+  const query=`?action=start&confirm=true&profile=web&device=${grant.device.id}&revoke=true&open=true&code=${pairCode}&pair=true&return=https://evil.invalid/`;
+  assert.equal((await call('/'+query,{Cookie:cookie})).status,200);
+  const safe=await call(pairPath+query,{Cookie:cookie});assert.equal(safe.status,303);assert.equal(safe.headers.location,'/');
+  assert.equal((await call('/?token=no-consume&action=start',{Cookie:cookie})).status,403);
+  assert.deepEqual(await readFile(hub.paths.state),savedState);
+  assert.deepEqual(await readFile(hub.paths.deviceState),savedGrants);
+  assert.equal((await httpCall(port,host,'/',{headers:{'Sec-Fetch-Mode':'navigate',Accept:'text/html'}})).status,303);
+
+  const bad=await call('/\\evil.invalid/');assert.equal(bad.status,400);
+  await devices.revoke(grant.device.id);
+  const revoked=await call(pairPath,{Cookie:cookie});assert.equal(revoked.status,200);assert.match(revoked.text,/name="code"/);
+  const audit=join(hub.paths.logs,'pairing-diagnostics.jsonl');
+  let log=[];const until=Date.now()+2000;
+  while(Date.now()<until){log=(await readFile(audit,'utf8')).trim().split('\n').map(JSON.parse);if(log.some(x=>x.cookie==='invalid'&&x.outcome==='unpaired'))break;await new Promise(r=>setTimeout(r,20));}
+  assert(log.some(x=>x.outcome==='bounce-recovered'&&x.cookie==='valid'&&x.retry));
+  assert(log.some(x=>x.outcome==='unpaired'&&x.cookie==='missing'&&x.retry));
+  assert(log.some(x=>x.outcome==='unpaired'&&x.cookie==='invalid'&&!x.retry));
+  const {pairingDiagnostics}=await import('../lib/pair-resume.mjs');
+  const capDir=await mkdtemp(join(root,'resume-rate-'));let now=60_000;
+  const record=pairingDiagnostics({logs:capDir},{now:()=>now});
+  await Promise.all(Array.from({length:50},()=>record({outcome:'unpaired'})));
+  now+=60_000;await record({outcome:'bounce-recovered'});
+  const capped=(await readFile(join(capDir,'pairing-diagnostics.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(capped.length,31);assert.equal(capped.at(-1).outcome,'bounce-recovered');
+  assert(!JSON.stringify(log).includes(grant.sid));assert(!JSON.stringify(log).includes('session-demo'));
 });

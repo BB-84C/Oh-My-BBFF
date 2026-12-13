@@ -44,6 +44,19 @@ export async function openDevices(paths,{now=Date.now,wait=delay}={}){
     const result=await fn(s,t);await writeFileAtomic(file,JSON.stringify(s)+'\n');return result;
   });
   await read();
+  async function inspectCredential(header){
+    const present=String(header??'').split(';').some(s=>s.trim().startsWith(cookies.cookieName+'='));
+    const sid=value(header);if(!sid)return {state:present?'invalid':'missing',present,device:null};
+    const key=hash(sid), s=await read(), nowMs=now(), session=s.sessions.find(x=>x.hash===key&&currentDeviceSession(x,nowMs));
+    const d=s.devices.find(x=>x.id===session?.id&&x.revokedAt===null);
+    if(!d)return {state:'invalid',present,device:null};
+    const device=nowMs-d.lastSeenAt<5*60_000?view(d):await tx((next,t)=>{
+      const active=next.devices.find(x=>x.id===d.id&&x.revokedAt===null);
+      if(!active||!next.sessions.some(x=>x.id===d.id&&x.hash===key&&currentDeviceSession(x,t)))return null;
+      active.lastSeenAt=t;return view(active);
+    });
+    return {state:device?'valid':'invalid',present,device};
+  }
   return {
     ...cookies,
     async issue({name,access}={}){
@@ -110,17 +123,8 @@ export async function openDevices(paths,{now=Date.now,wait=delay}={}){
       s.sessions.push({id:'local-owner',hash:hash(sid)});
       return sid;
     });},
-    async authenticate(header){
-      const sid=value(header);if(!sid)return null;
-      const key=hash(sid), s=await read(), nowMs=now(), session=s.sessions.find(x=>x.hash===key&&currentDeviceSession(x,nowMs));
-      const d=s.devices.find(x=>x.id===session?.id&&x.revokedAt===null);if(!d)return null;
-      if(nowMs-d.lastSeenAt>=5*60_000)return tx((next,t)=>{
-        const active=next.devices.find(x=>x.id===d.id&&x.revokedAt===null);
-        if(!active||!next.sessions.some(x=>x.id===d.id&&x.hash===key))return null;
-        active.lastSeenAt=t;return view(active);
-      });
-      return view(d);
-    },
+    inspectCredential,
+    async authenticate(header){return (await inspectCredential(header)).device;},
     async mergeLastSeen(seen){
       if(!seen||!Object.values(seen).length)return;
       const canAdvance=(d,t)=>d.revokedAt===null&&Object.hasOwn(seen,d.id)&&Number.isSafeInteger(seen[d.id])&&seen[d.id]<=t&&seen[d.id]>d.lastSeenAt;

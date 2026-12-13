@@ -3,6 +3,9 @@ import {basename,join} from 'node:path';
 import {isMap,isSeq,parseDocument} from 'yaml';
 
 const pi='@deepseek-ai/dsh-llm-pi-ai';
+// Static pre-launch safety retains the two 0.8.13 DSH package-to-provider
+// mappings and does not treat unverified providers as known regressions.
+// The separate live tier check uses no built-in provider mapping.
 const stock=new Map([['@deepseek-ai/dsh-llm-deepseek-api-key','deepseek-official'],['@deepseek-ai/dsh-llm-deepseek-account','deepseek-account']]);
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x);
 const fileName=p=>/^[\p{L}\p{N}_. ()-]{1,72}$/u.test(basename(p))?basename(p):'a user overlay';
@@ -56,6 +59,10 @@ export function rejectProviderOverwrite(text,path){
   }
 }
 
+export const visibleModelBlockers=(rows,local)=>local?rows:rows.map(({message,...finding})=>finding);
+export const modelBlockers=error=>error?.status===409&&error.code?.startsWith('MODEL_')?
+  error.modelBlockers??[{kind:'configuration',message:String(error.startDetail??error.message).slice(0,300)}]:[];
+
 /** Read only the relevant scalars from a DSH native dump, never credential refs,
  * headers, backend URLs, or serialized raw config. */
 export function readProviderComposition(dump){
@@ -88,35 +95,43 @@ export function readProviderComposition(dump){
   return {available,selected,resident,team,uncertain};
 }
 
-export function assessProviderComposition(summary,{overlayFiles=[],dreamingProvider,fixedDreaming=false,tiers=[],previous=[]}={}){
+export function assessProviderComposition(summary,{overlayFiles=[],dreamingProvider,fixedDreaming=false,previous=[]}={}){
   const selected=new Set(summary.selected);
   if(summary.resident&&id(dreamingProvider))selected.add(dreamingProvider);
   const missing=[...selected].filter(p=>!summary.available.has(p));
   const files=[...new Set(overlayFiles.map(fileName))], source=files.length?` (${names(files,1)})`:'';
   const regressed=summary.uncertain?[]:missing.filter(p=>previous.includes(p));
   const remedy=fixedDreaming&&regressed.includes(dreamingProvider)?'Restore it in the model overlay.':'Restore it in the profile or choose an available model.';
-  if(regressed.length)throw typed('MODEL_PROVIDER_UNAVAILABLE',`The next launch is missing previously available provider ${names(regressed,1)}${source}. ${remedy}`);
-  const advisory=missing.map(provider=>`Provider ${provider} could not be verified for the next launch${source}.`);
-  const roles=tiers.filter(t=>id(t.role)&&id(t.provider)&&Number.isInteger(t.index)&&t.index>0&&!summary.available.has(t.provider)).map(({role,index,provider})=>`Team role tier ${role} #${index} uses provider ${provider}, which this profile does not have in its verified configuration.`);
-  return [...new Set([...advisory,...roles])].slice(0,8);
+  if(regressed.length){
+    const blocking=new Set(regressed), findings=[...summary.selected].filter(p=>blocking.has(p)).map(provider=>({kind:'default',provider}));
+    if(summary.resident&&blocking.has(dreamingProvider))findings.push({kind:'dreaming',provider:dreamingProvider});
+    throw Object.assign(typed('MODEL_PROVIDER_UNAVAILABLE',`The next launch is missing previously available provider ${names(regressed,1)}${source}. ${remedy}`),{modelBlockers:findings});
+  }
+  return missing.slice(0,8).map(provider=>`Provider ${provider} could not be verified for the next launch${source}.`);
 }
 
-async function teamTiers(home,workspaces){
-  // Do not load any plugin code into the supervisor. Read only saved role
-  // providers; native Team owns runtime defaults, settings and migration.
-  const base=await optionalJson(join(home,'oh-my-bbff-team','roles.json')), result=[];
-  for(const cwd of [undefined,...new Set(workspaces)].slice(0,128)){
-    const local=cwd?(await optionalJson(join(cwd,'.dsh','team','roles.json'))??await optionalJson(join(cwd,'.dsh','crew','roles.json'))):null;
+/** Read global roles once; compare stable tier identities against verified DSH
+ * runtime snapshots, not patch rows or a list of known provider names. */
+export async function sharedTeamModelHints(home,readCatalogues){
+  try{
+    const saved=await optionalJson(join(home,'oh-my-bbff-team','roles.json'));
+    if(!Array.isArray(saved?.roles))return [];
     const roles=new Map();
-    for(const layer of [base,local]){
-      for(const name of Array.isArray(layer?.remove)?layer.remove:[])roles.delete(name);
-      for(const role of Array.isArray(layer?.roles)?layer.roles:[])if(id(role?.id)){
-        if(Array.isArray(role.models))roles.set(role.id,role.models);
+    for(const role of saved.roles)if(id(role?.id)&&Array.isArray(role.models))roles.set(role.id,role.models);
+    if(!roles.size)return [];
+    const catalogues=(await readCatalogues()).filter(Boolean), result=[];
+    for(const [role,models] of roles)for(const [i,tier] of models.entries()){
+      const {provider,model}=tier??{};
+      if(!id(provider)||typeof model!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,159}$/.test(model))continue;
+      const missingProvider=[],missingModel=[];
+      for(const {profile,providers,groups} of catalogues){
+        if(!providers.has(provider))missingProvider.push(profile);
+        else if(groups.has(provider)&&!groups.get(provider).has(model))missingModel.push(profile);
       }
+      if(missingProvider.length||missingModel.length)result.push({role,index:i+1,provider,model,missingProvider,missingModel});
     }
-    for(const [role,models] of roles)for(const [i,tier] of models.entries())if(id(tier?.provider))result.push({role,index:i+1,provider:tier.provider});
-  }
-  return result;
+    return result;
+  }catch{return [];}
 }
 export async function verifyUserProviderOverlays(overlayFiles){
   for(const file of overlayFiles){
@@ -124,7 +139,7 @@ export async function verifyUserProviderOverlays(overlayFiles){
     rejectProviderOverwrite(raw,file);
   }
 }
-export async function checkModelStartup(dump,{paths,overlayFiles,workspaces=[],residentProvider,previous=[]}={}){
+export async function checkModelStartup(dump,{paths,overlayFiles,residentProvider,previous=[]}={}){
   const summary=readProviderComposition(dump);
   let dreamingProvider,fixedDreaming=false;
   if(summary.resident){
@@ -133,12 +148,10 @@ export async function checkModelStartup(dump,{paths,overlayFiles,workspaces=[],r
     fixedDreaming=(cfg.residentModelMode??summary.resident.mode)==='fixed';
     dreamingProvider=fixedDreaming?cfg.residentProvider??summary.resident.provider:residentProvider;
   }
-  let tiers=[];
-  if(summary.team)try{tiers=await teamTiers(paths.home,workspaces);}catch{/* Team warnings are advisory. */}
-  const warnings=assessProviderComposition(summary,{overlayFiles,dreamingProvider,fixedDreaming,tiers,previous});
+  assessProviderComposition(summary,{overlayFiles,dreamingProvider,fixedDreaming,previous});
   const selected=[...summary.selected,...(summary.resident&&id(dreamingProvider)?[dreamingProvider]:[])];
   // A warning-only start with a missing selection must not teach Hub that
-  // the missing provider was never present. Team-only advisories differ.
+  // the missing provider was never present.
   const providerIds=selected.every(p=>summary.available.has(p))?[...summary.available].sort().slice(0,256):undefined;
-  return {warnings,providerIds};
+  return {providerIds};
 }

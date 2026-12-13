@@ -51,16 +51,12 @@ function headersOf(headers,{upgrade=false,request=false,cookieName}={}){
   return out;
 }
 export async function listenPublic(server,requested,excluded=[]){
-  const denied=new Set([...BACKEND_RESERVED_PORTS.filter(p=>requested==='auto'||p!==3080),...excluded]);
-  if(requested!=='auto'&&(!Number.isInteger(requested)||requested<1||requested>65535||denied.has(requested)))throw Error('Public port is invalid or reserved');
-  for(let i=0;i<10;i++){
-    const started=once(server,'listening');server.listen({host:loopback,port:requested==='auto'?0:requested,exclusive:true});await started;
-    const n=server.address().port;if(!denied.has(n))return n;
-    await new Promise(resolve=>server.close(resolve));
-  }
-  throw Error('No nonreserved public port available');
+  const denied=new Set([...BACKEND_RESERVED_PORTS.filter(p=>p!==3080),...excluded]);
+  if(!Number.isInteger(requested)||requested<1||requested>65535||denied.has(requested))throw Error('An explicit, unreserved public port is required');
+  const started=once(server,'listening');server.listen({host:loopback,port:requested,exclusive:true});await started;
+  return requested;
 }
-export function makePairHandler(devices,{returnProfile}={}){
+export function makePairHandler(devices,{returnProfile,restoreScript}={}){
   const budgets=new Map();
   async function pair(req,res,route,u){
     const session=safeSession(u.searchParams.get('bbff_session'));
@@ -70,7 +66,9 @@ export function makePairHandler(devices,{returnProfile}={}){
     // A no-referrer policy would turn the native HTML form's POST Origin into null.
     // This route never carries the pairing code in the URL.
     const form=async(status,error='')=>send(res,status,(await webFile('device-pair.html'))
-      .replace('{{PAIR_ACTION}}',()=>escape(formAction)).replace('{{ERROR}}',()=>escape(error)),{...htmlHeaders,'Referrer-Policy':'same-origin'});
+      .replace('{{PAIR_ACTION}}',()=>escape(formAction)).replace('{{ERROR}}',()=>escape(error))
+      .replace('</body>',()=> (restoreScript?`<script type="module" src="${escape(restoreScript)}"></script>`:'')+'</body>'),
+      {...htmlHeaders,...(restoreScript?{'Content-Security-Policy':htmlHeaders['Content-Security-Policy']+"; script-src 'self'"}:{}),'Referrer-Policy':'same-origin'});
     if(req.method==='GET')return form(200);
     const failure=(status,plain,html)=>wantsHtml(req)?form(status,html):send(res,status,plain);
     if(req.method!=='POST')return send(res,405,'Method not allowed.');
