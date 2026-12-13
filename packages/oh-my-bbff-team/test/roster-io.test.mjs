@@ -2,8 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { execFileSync } from 'node:child_process'
-import { dirname, join, resolve, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { createBindingStore } from '../lib/bindings.js'
 import { loadCatalog } from '../lib/catalog.js'
@@ -11,12 +10,12 @@ import { createLedger } from '../lib/ledger.js'
 import { createTeamOps } from '../lib/team-ops.js'
 import { createTree } from '../lib/tree.js'
 import { readTeamSettings } from '../lib/team-settings.js'
+import { artifactsRoot } from './scratch.mjs'
 
-const scratch = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../.dsh/artifacts/team-roster-io')
+const scratch = artifactsRoot('team-roster-io')
 const names = ['bindings.json', 'settings.json', 'report-checkpoints.json', 'roles.json']
 
 test('150-member roster performs one filesystem validation per store and sees a peer commit next time', async t => {
-  fs.mkdirSync(scratch, { recursive: true })
   const home = fs.mkdtempSync(join(scratch,'roster-'))
   const data = join(home, 'oh-my-bbff-team');fs.mkdirSync(data)
   const root = { id:'root', status:'idle', session:{ header:{id:'root',version:4},seq:1 } }

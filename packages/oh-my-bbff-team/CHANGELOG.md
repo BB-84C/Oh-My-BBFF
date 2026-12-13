@@ -1,5 +1,16 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.0.15 — long-lived teams keep their task board
+
+- The bundle raises the native per-Team task cap from 256 to 10000 for every profile that installs Team. The patch changes the `agent-team` row after `dsh-base` contributes it and writes both row keys, so a user's own profile-level `agent-team` configuration still wins (a row patch replaces the whole config, so that override must repeat both keys).
+- New `bbff_team_task_archive` (Team Lead only) moves COMPLETED tasks out of the cap-limited native pool into a durable per-team archive under `$DSH_HOME/oh-my-bbff-team/task-archive/<rootSessionId>.jsonl`, which works with or without the Hub and across profile instances that share the home. Nothing is destroyed: the native task becomes a tombstone and the full snapshot stays queryable.
+  - Explicit `task_ids` or `all_completed`, plus `dry_run`. Tasks leave dependents-first; a task that anything staying on the board still depends on is skipped with that dependent named, and skipped dependents propagate to their blockers.
+  - Loss-free at any crash point: the full snapshot (all fields, revision, team/root id, `archivedAt`, `archivedBy`) is written and fsynced before the native delete. A crash before the delete leaves the task on the board and drops the pending entry on load; a crash after the delete is confirmed from the tombstone. A stale-revision delete skips the task, discards the pending entry, and never leaves a duplicate archived record. Re-runs are idempotent.
+- New `bbff_team_task_archive_query` (read-only, for every agent whose team tree has Agent Teams on, members and their children included) lists and searches the archive by text over subject/description, owner, and archived-at date range, with a bounded page and cursor; `task_id` returns one full snapshot.
+- A short Lead runtime-context reminder appears once the board holds 50 or more completed tasks that could actually leave it, or 80% of the effective cap is in use. Counts are bucketed so the block stays byte-stable between completions; it disappears once the completed tasks are archived. The effective cap is read from the row's resolved config: a row without a number keeps the native 256, and an unreadable composition drops the capacity line instead of assuming a value.
+- Errors raised after the native append are resolved by re-reading the task, so a durability-unknown delete still keeps its archive record; only refusals raised before the append discard it.
+- The Lead doctrine now says to archive when reminded and to search the archive for past work.
+
 ## 1.0.14 — verify DSH conventions by content
 
 - Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.

@@ -35,6 +35,7 @@ import { createAdmin } from './lib/admin.js'
 import { createConfigStore } from './lib/config-store.js'
 import { createConfigTools } from './lib/config-tools.js'
 import { setupDecisionInbox } from './lib/decision-inbox.js'
+import { setupTaskArchive } from './lib/task-archive.js'
 import { createSessionModes, effectiveRootMode, SESSION_MODES } from './lib/session-modes.js'
 import { migrateLegacyData } from './lib/migration.js'
 import { routeForBinding } from './lib/models.js'
@@ -165,6 +166,12 @@ export function apply(ctx, config = {}) {
     isLead: agent => classify(agent, get, getTeamSettings()).position === 'lead' && effectiveRootMode(sessionModes.get(agent.id), true) === 'leader',
   })
   definitions.push(...decisionInbox.tools)
+  // Completed native tasks leave the board's cap-limited pool into a durable
+  // per-team archive. The reminder rides the same Lead-only runtime context.
+  const taskArchive = setupTaskArchive(ctx, { directory: join(dataDir, 'task-archive'), get, tree, sessionModes, getTeamSettings, logger,
+    isLead: agent => classify(agent, get, getTeamSettings()).position === 'lead' && effectiveRootMode(sessionModes.get(agent.id), true) === 'leader',
+  })
+  definitions.push(...taskArchive.tools)
 
   // Role policy is established by the pre-waterfall assembly provider, not this serial notification.
   if(typeof ctx.inject==='function')ctx.inject(['systemPrompt'],()=>{enforcer.installAnchor()})
@@ -176,7 +183,7 @@ export function apply(ctx, config = {}) {
   let stopping = false
   // Unload: stop every background pass, timer and in-flight read, then close the ledger. A reloaded
   // generation must leave no activity from this one.
-  ctx.effect(() => () => { stopping = true; enforcer.disposeAll(); tree.dispose(); const done = team.ops.dispose(); ledger.close(); return done }, 'team:enforcer')
+  ctx.effect(() => () => { stopping = true; taskArchive.dispose(); enforcer.disposeAll(); tree.dispose(); const done = team.ops.dispose(); ledger.close(); return done }, 'team:enforcer')
   // A (re)loaded generation attaches policy to Agents that are already live, so a reload never
   // leaves a bound member without guards until its next assembly.
   for (const agent of get('agents')?.list?.() || []) { try { enforcer.ensure(agent); team.ops.seed(agent) } catch (error) { try { logger?.warn?.('Team policy attach on load failed', error) } catch {} } }
@@ -406,6 +413,7 @@ export function apply(ctx, config = {}) {
           return json(res, 503, { ok: false, rootId, mode: sessionModes.get(rootId), native, error: String(error?.message || error) })
         }
         decisionInbox.sync(registry?.get?.(rootId))
+        taskArchive.sync(registry?.get?.(rootId))
         return json(res, 200, { ok: true, rootId, mode, native })
       }
       if (action === 'effective-catalog') {

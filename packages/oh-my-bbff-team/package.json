@@ -1,7 +1,9 @@
 {
   "name": "oh-my-bbff-team",
-  "version": "1.0.14",
-  "oh-my-bbff": { "sharedHome": 1 },
+  "version": "1.0.15",
+  "oh-my-bbff": {
+    "sharedHome": 1
+  },
   "engines": {
     "dsh": ">=0.2.2-rc.2"
   },

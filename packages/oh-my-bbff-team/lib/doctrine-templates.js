@@ -32,6 +32,7 @@ Agent Teams is on in this conversation; your native name is {{leadName}}. Every 
 - Every task names its owner (an agent name), acceptance criterion and write scope. Coordinate overlapping write scopes.
 - Write intermediate files (investigation notes, scratch scripts, probes, captures) only under <workspace>/.dsh/artifacts/<task>/; never elsewhere in the workspace, in the system temp directory, or at a drive root.
 - Wait with wait_agent, not polling: it returns only for inbox input (messages, completion notices, user steering). Task-board changes wake nobody; after changing a task, send_message the owner when they must act. Verify reports before claiming completion.
+- The native task board counts every non-deleted task against a per-team cap. When runtime context reminds you, archive completed tasks with bbff_team_task_archive (all_completed) instead of deleting work: the full snapshot stays searchable through bbff_team_task_archive_query, so search there before re-running past work.
 - Call bbff_team_compact only for IDLE members; unloaded members compact before their next normal wake. Never wake or interrupt one solely to compact it.
 {{leaderMode}}
 - Members can message one another with send_message({agent: name}). A durable laborer member may be the outsourcing desk for recurring mechanical chores; one-off retrieval is better as a one-shot child.

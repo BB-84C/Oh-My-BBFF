@@ -8,3 +8,15 @@
       name: 'oh-my-bbff-team'
       inject:
         - tools
+# BBFF runs one long-lived team per root Session, so the native per-Team task cap
+# (dsh-base sets 256) is raised here. Bundle layers apply in the profile's bundle
+# order, so dsh-base contributes the row first and this patch changes it after.
+# A row patch REPLACES the whole config: both keys are written, `defaultEnabled`
+# keeps today's effective value (off unless a conversation saves its own choice).
+# A user's own profile patch file applies after every bundle layer and therefore
+# wins; it must repeat both keys because it replaces the whole row config too.
+- id: agent-team
+  name: '@deepseek-ai/dsh-agent-team'
+  config:
+    defaultEnabled: false
+    maxTasks: 10000

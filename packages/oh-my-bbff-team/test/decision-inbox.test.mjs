@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { createDecisionStore, createDecisionGate, decisionReminder, deliverAnswer } from '../lib/decision-store.js'
+import { artifactsRoot } from './scratch.mjs'
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../.dsh/artifacts/decision-inbox')
+const root = artifactsRoot('decision-inbox')
 const question = (title, kind = 'single') => ({ title, referenceMarkdown: '**Evidence**', kind, allowCustom: true,
   options: [{ id: 'a', label: 'Option A', recommended: true }, { id: 'b', label: 'Option B' }] })
 function fixture(t) {
-  mkdirSync(root, { recursive: true })
   const dir = mkdtempSync(join(root, 'store-test-'))
-  t.after(() => rmSync(dir, { recursive: true }))
+  t.after(() => { assert.match(relative(root, dir), /^store-test-[a-z0-9]+$/i); rmSync(dir, { recursive: true }) })
   return { dir, store: createDecisionStore(dir) }
 }
 

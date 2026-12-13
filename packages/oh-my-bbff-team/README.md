@@ -38,8 +38,52 @@ To install the whole family in one step, use the meta bundle instead:
 - **Lead management tools.** The Lead uses `bbff_team_roster`, `bbff_team_activity`,
   `bbff_team_assign`, `bbff_team_dispatch` and `bbff_team_steer`, compacts idle members, and runs
   the shared team task board.
+- **A task board that lasts as long as the team.** The native board counts every non-deleted task
+  against a per-team cap (256 in a stock DSH). Team raises that cap to 10000 for its users and adds
+  an archive: `bbff_team_task_archive` moves completed tasks out of the counted pool without
+  destroying them, and `bbff_team_task_archive_query` searches them later. A Lead reminder appears
+  once 50 tasks are completed or 80% of the cap is in use.
 - **Core seats and outsourced work.** Core seats are long-lived seats with a role. Outsourced
   agents are one-off dispatches. Both are visible in one Team card, ordered by recent activity.
+
+## Long-lived teams and the task-board cap
+
+DSH keeps one shared task board per root conversation and counts every non-deleted task, completed
+ones included, against `maxTasks`. One conversation as a long-running team needs more room than
+that, so Team ships two things:
+
+- **A higher cap.** The bundle patch sets `agent-team`'s `maxTasks` to 10000 (from the stock 256).
+  The patch applies after `dsh-base` contributes the row, and because a row patch replaces the whole
+  config it writes `defaultEnabled` too, keeping today's value. **Your own profile-level override
+  still wins**: put an `agent-team` row with `maxTasks` in the profile's `cordis.patch.yml` and that
+  value is the effective one. A row patch replaces the whole config rather than merging into it, so:
+  - an override that sets only `defaultEnabled` also drops the cap back to the native **256**;
+  - the bundle now owns both keys, so an upgrade from a release before 1.0.15 should re-read any
+    `agent-team` override in the profile patch and repeat both keys there.
+- **An archive for completed tasks.** `bbff_team_task_archive` (Team Lead only) takes `task_ids` or
+  `all_completed`, plus an optional `dry_run`. The guaranteed ordering is: the full task snapshot is
+  written and fsynced to the archive first, and only then is the native task deleted with its
+  expected revision. The native task becomes a tombstone, and the archive keeps the searchable copy.
+  Native tombstones keep their content, so archiving frees **cap slots**, not the native session
+  memory behind those records.
+  - Tasks leave dependents-first. A task that anything staying on the board still depends on is
+    skipped with that dependent named, and a skipped dependent also keeps its blockers.
+  - A refusal raised before the native append (stale revision, dependent, missing, unauthorized,
+    Teams off) discards the pending record and leaves the task on the board. An error raised after
+    the append is re-read: a tombstone confirms the archive record, a live task at the same revision
+    discards it, and anything still ambiguous stays pending until the next archive or query.
+  - The archive lives in `$DSH_HOME/oh-my-bbff-team/task-archive/<rootSessionId>.jsonl`, one file
+    per team, so it works without the Hub and across profiles that share the same home. The journal
+    is append-only and last record per task wins, so a re-run never duplicates a record.
+- **Searching the archive.** `bbff_team_task_archive_query` is read-only and available to every agent
+  whose team tree has Agent Teams on (the same audience as the native board, so members and their
+  children included): text over subject and description, owner, archived-at date range, paged
+  results, and `task_id` for one full snapshot.
+
+The Lead's doctrine tells it to archive when the runtime-context reminder appears and to search the
+archive before redoing past work. The reminder counts only completed tasks that could actually
+leave the board, and its line is bucketed, so a completed task that still blocks pending work cannot
+keep it alive.
 
 ## The built-in roles
 
