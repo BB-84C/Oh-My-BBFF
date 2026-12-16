@@ -70,7 +70,6 @@ const ids = plan => plan.order.map(task => task.id)
  * one Lead plus its member/child agents, backed by the real archive store.
  */
 function archiveHarness({ directory, tasks, rootId }) {
-  const registered = new Map()
   const attached = new Map()
   let teamEnabled = true
   const root = { id: rootId, session: { header: { id: rootId, version: 4 } } }
@@ -94,7 +93,6 @@ function archiveHarness({ directory, tasks, rootId }) {
   const ctx = {
     on(name, handler) { const list = attached.get('on:' + name) ?? []; list.push(handler); attached.set('on:' + name, list) },
     effect(handler) { const dispose = handler(); return typeof dispose === 'function' ? dispose : () => {} },
-    tools: { register(definition) { registered.set(definition.name, definition); return () => registered.delete(definition.name) } },
     logger: { warn() {} },
     get: name => services[name],
   }
@@ -102,7 +100,6 @@ function archiveHarness({ directory, tasks, rootId }) {
     directory,
     get: ctx.get,
     tree: { leadOf: () => root, nameOf: agent => agent.id === rootId ? 'lead' : String(agent.id) },
-    sessionModes: { get: () => 'auto' },
     getTeamSettings: () => ({ superagentYield: 'off' }),
     isLead: agent => String(agent.id) === rootId,
     logger: null,
@@ -110,7 +107,7 @@ function archiveHarness({ directory, tasks, rootId }) {
   const syncs = new Map()
   return {
     root,
-    tools: registered,
+    tools: new Map(archive.tools.map(tool => [tool.name, tool])),
     dispose: () => archive.dispose(),
     setTeamEnabled: value => { teamEnabled = value },
     /** Attach the Lead reminder context through the same `agent.ctx` seam DSH uses. */
@@ -209,6 +206,22 @@ test('archiving writes a durable snapshot before it deletes, and is idempotent',
   assert.equal(entries.get('task-2').archivedBy, 'lead')
   assert.equal(entries.get('task-2').teamId, ROOT)
   assert.ok(entries.get('task-2').confirmedAt)
+})
+
+test('archive stops queuing new rows on the first unauthorized native delete', opts, async t => {
+  const { directory } = fixture(t)
+  const store = createTaskArchiveStore({ directory })
+  const board = nativeBoard([{ id: 'task-1', status: 'completed' }, { id: 'task-2', status: 'completed' }])
+  const calls = []
+  const result = await run(board, store, { allCompleted: true, remove(id) {
+    calls.push(id)
+    throw Object.assign(new Error('authority withdrawn'), { code: 'TEAM_TASK_UNAUTHORIZED' })
+  } })
+  assert.deepEqual(calls, ['task-1'])
+  assert.deepEqual(result.archived, [])
+  assert.equal(result.skipped.length, 1)
+  assert.deepEqual(result.notAttempted, ['task-2'])
+  assert.doesNotMatch(readFileSync(store.fileOf(ROOT), 'utf8'), /task-2/)
 })
 
 test('a live task with an existing archive record is archivable again, last record wins', opts, async t => {

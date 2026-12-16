@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF SDK
 
+## 1.2.0 — DeepSeek Harness 0.3
+
+- Require DSH 0.3.0-rc.1 or later in the 0.3 line. Use the native per-Agent tool registry and session data APIs, and verify native ownership against reviewed 0.3 source content.
+
 ## 1.0.4 — verify DSH conventions by content
 
 - Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.

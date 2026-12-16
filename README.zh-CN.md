@@ -60,7 +60,7 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 
 | 包名 | 功能说明 |
 |---|---|
-| `oh-my-bbff` | 家族总包（`1.1.1`），一步安装 Widgets、Team、Memory 和 Superpowers。 |
+| `oh-my-bbff` | 家族总包（`1.2.0`），一步安装 Widgets、Team、Memory 和 Superpowers。 |
 | `oh-my-bbff-widgets` | 家族根插件，提供 BBFF 状态面板及可停靠卡片、BBFF 设置与笔记功能。 |
 | `oh-my-bbff-team` | 团队管理、角色体系、Lead 工具、团队任务板与待决策收件箱。 |
 | `oh-my-bbff-memory` | 记忆路由与 Dreaming Resident。 |
@@ -69,11 +69,13 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 | `oh-my-bbff-hub` | 可选的 Windows、Linux 与 macOS 多实例托管服务，负责多 profile 进程管理、工作区归属与设备配对。 |
 | `oh-my-bbff-hub-admin` | 可选且可移除的本地管理 MCP 插件，仅用于 Hub 的纯净逃生舱 profile。 |
 
-`oh-my-bbff`（`1.1.1`）是整套插件的总包，安装它会一次装好 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory` 和 `oh-my-bbff-superpowers`。`oh-my-bbff-sdk` 仅供第三方插件开发者使用，普通用户无需安装。`oh-my-bbff-hub` 与 `oh-my-bbff-hub-admin` 是总包之外的独立可选包。`oh-my-bbff-scope` 已在 `1.1.0` 退役，从 `1.0.4` 升级 `oh-my-bbff` 时会自动从当前 profile 移除。
+`oh-my-bbff`（`1.2.0`）一次安装 `oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory` 和 `oh-my-bbff-superpowers`，四个包均固定为 `1.2.0`。`oh-my-bbff-sdk` 仅供第三方插件开发者使用，普通用户无需安装。`oh-my-bbff-hub` 与 `oh-my-bbff-hub-admin` 是总包之外的独立可选包。`oh-my-bbff-scope` 已弃用，不属于 1.2.x。
 
 ![Oh-My-BBFF 家族：Widgets 是家族根插件，Team、Memory 与 Superpowers 通过 SDK 契约接入](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/family-diagram.svg)
 
 ## Oh-My-BBFF Hub
+
+Hub 0.10.2 支持 DSH 0.2.2 和 0.3.0-rc.1，可从 [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.2) 下载。npm 上的 Hub 仍是 0.9.5。**已知限制：** 在 DSH 0.3 上，Hub 用 BBFF 初始化新 profile 时会从 npm 安装 `oh-my-bbff@1.2.0`，在 npm 发布之前会失败。已有 profile 和从归档手动安装不受影响。
 
 DeepSeek Harness 按 **profile**（而非按工作区）加载插件、工具与 MCP 服务。
 **Oh-My-BBFF Hub**（`oh-my-bbff-hub`，可选，支持 Windows、Linux 与 macOS）在同一个 DSH 主目录下把多个 profile 作为独立进程并行托管，并将每个工作区分配给指定的 profile，让每个工作区只加载它需要的工具。
@@ -106,38 +108,19 @@ Hub 控制台 (默认 http://127.0.0.1:3079)
 
 ## 安装
 
-需要 DeepSeek Harness `0.2.2-rc.2` 或更新版本，以及 `pnpm`。已在 `0.2.2-rc.2` 和当前发行版 `0.2.2-rc.5` 上测试。DSH 使用 `pnpm` 安装插件，因此 DSH 运行时的 `PATH` 中必须能找到 `pnpm`。如果终端里执行 `pnpm -v` 报错，请先运行 `npm install -g pnpm`，再重启 DSH。
+**DSH 0.3：** Oh-My-BBFF 1.2.x 适用于 DSH `>=0.3.0-rc.1 <0.4` 和 Node.js `^24.22.3 || >=26.13.1`。当前仅从 [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/v1.2.0) 提供 `.tgz`。1.2.x 的 npm 发布将在之后进行。
 
-### 快速上手：不用 Hub（单 profile 省心路线，全平台）
+**DSH 0.2.2：** 继续使用 [1.1.x 维护线](https://github.com/BB-84C/Oh-My-BBFF/tree/release/1.1.x)。npm 上的总包仍是 `oh-my-bbff@1.1.1`。
 
-下面四种方式任选其一，都会把整套家族总包（`oh-my-bbff`）装进单个 profile。包含 Dreaming Resident 在内的所有功能都在这一个 DSH 进程中运行，安装后无需重启 DSH。
+### DSH 0.3：从 GitHub 安装四个组件
 
-**1. 包名安装（推荐）**
-- 在 DSH Web 界面中，进入 **插件（Plugins） → 添加插件（Add plugin）**，输入 `oh-my-bbff`，点击 **安装（Install）** 后再点击 **立即启用（Enable now）**。
-- 在终端中：
-  ```bash
-  dsh plugin --profile web add oh-my-bbff
-  ```
+下载 Widgets、Team、Memory 和 Superpowers 的 1.2.0 `.tgz`，先按 Release 内的 SHA-256 核对文件，再把下例路径改成下载文件的绝对路径。把 `web` 换成目标 profile。DSH 安装插件时需要在 `PATH` 上找到 `pnpm`。
 
-**2. GitHub 仓库**
-- 在 **添加插件（Add plugin）** 中输入 `https://github.com/BB-84C/Oh-My-BBFF`，点击 **安装（Install）** 后再点击 **立即启用（Enable now）**。或在终端中：
-  ```bash
-  dsh plugin --profile web add https://github.com/BB-84C/Oh-My-BBFF
-  ```
-
-**3. 发现页（Discover 插件市场索引）**
-1. 在 **插件（Plugins） → 实验性插件（Experimental plugins）** 中开启 **自定义插件索引（Custom plugin indexes）**，插件页会出现 **发现（Discover）** 标签页。
-2. 在 **发现 → 添加索引源（Add index source）** 中粘贴 `https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/plugin-index.json`。
-3. 安装 **oh-my-bbff**，再到 **已安装（Installed） → 已安装插件（Installed plugins）** 中开启它。
-
-**4. 本地克隆**
 ```bash
-git clone https://github.com/BB-84C/Oh-My-BBFF.git
-dsh plugin --profile web add "file:/克隆目录的绝对路径/Oh-My-BBFF"
+dsh plugin --profile web add "file:/absolute/path/oh-my-bbff-widgets-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-team-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-memory-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-superpowers-1.2.0.tgz"
 ```
-请保留 `file:` 前缀。Windows 上写成 `file:D:\path\to\Oh-My-BBFF` 这样的形式。直接填写目录路径会以开发链接模式安装，需要先在克隆目录里运行 `pnpm install`。
 
-**单独安装某个模块。** 每个模块也可以单独安装：用包名（`oh-my-bbff-widgets`、`oh-my-bbff-team`、`oh-my-bbff-memory`、`oh-my-bbff-superpowers`），用带路径的 GitHub 地址（`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`），或用本地克隆（`file:<克隆目录>/packages/oh-my-bbff-widgets`）。请先装 `oh-my-bbff-widgets`，它是家族根插件。总包和单独安装二选一，不要混用。
+Windows 请使用例如 `file:C:/Downloads/oh-my-bbff-widgets-1.2.0.tgz`。也可以向 `dsh plugin --profile <p> add` 传入有权访问的 Release `.tgz` URL。暂不要单独安装总包的 `.tgz`、Git URL 或从 Discover 安装 1.2.x：总包依赖 npm 上尚未发布的四个组件。SDK 是开发者库，不需作为 profile bundle 安装。
 
 **首次使用：**
 1. 选择一个工作区目录（全新安装的 DSH 默认未选择工作区）。
@@ -162,7 +145,7 @@ https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
 
 1. 将 Hub 命令包安装到专用的 `bbff-hub` 命令 profile 中（`bbff-hub` 仅用于分发命令行指令，请勿往里面安装业务插件）：
    ```bash
-   dsh plugin --profile bbff-hub add oh-my-bbff-hub
+   dsh plugin --profile bbff-hub add "file:/absolute/path/oh-my-bbff-hub-0.10.2.tgz"
    ```
 2. 停止当前正在运行的 DSH 进程（以及任何会自动拉起它的启动器），然后运行：
    ```bash
@@ -185,7 +168,7 @@ https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
    `uninstall` 会停止受管进程并移除计划任务或用户服务，同时完整保留所有 DSH 会话、工作区与配置数据。`$DSH_HOME/hub.config.json` 可选配置、平滑升级与故障恢复说明详见 [Hub 文档](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) 与 [Hub 恢复指南](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md)。
 
 ## 兼容性与已知限制
-最低支持 DSH `0.2.2-rc.2`。已在 `0.2.2-rc.2` 和 `0.2.2-rc.5` 上测试。详见 [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md)。
+Oh-My-BBFF 1.2.x 仅支持 DSH 0.3 系列，从 `0.3.0-rc.1` 开始。DSH 0.2.2 请使用 1.1.x 维护线。独立安装的 Hub 同时支持两个 DSH 系列。详见 [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md)。
 
 ## 致谢
 感谢以下项目、作者及所有贡献者。Oh-My-BBFF 在许多地方沿用并学习了它们的精神——从角色分工与权限边界，到有纪律的规划、调试与基于证据的验证。内置角色受 [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) 与 [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim) 启发：

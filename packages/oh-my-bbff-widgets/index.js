@@ -33,7 +33,7 @@ import { createNativeCatalogDiscovery } from './lib/catalog-discovery.js'
 import { createRootResolver } from './lib/root-session.js'
 import { createRootSettingsStore } from './lib/settings.js'
 import { readGoalDefaults } from './lib/goal-defaults.js'
-import { sessionHeaderFacts, sessionEventFacts, resourceAddress } from './lib/dsh-adapter.js'
+import { sessionHeaderFacts, sessionEventFacts, resourceAddress, nativeRuntimeGeneration } from './lib/dsh-adapter.js'
 import { createLocaleSource } from './lib/locales.js'
 import { wmsg as msg } from './lib/locale-keys.js'
 
@@ -45,6 +45,7 @@ export const name = ROOT_PACKAGE.name
 
 export function apply(ctx,config={}) {
   const get = service => { try { return ctx.get(service) } catch { return undefined } }
+  if(nativeRuntimeGeneration(get('tools'))!=='0.3')throw new Error('Oh-My-BBFF Widgets requires the DSH 0.3 tool registry')
   const profileContext=ctx.get('profileContext')
   const storage=resolveWidgetsStorage(profileContext)
   const home=()=>storage.notes.root
@@ -110,7 +111,7 @@ export function apply(ctx,config={}) {
   // service is absent every child falls back to outsourced/unbound with native names.
   const teamSource=createTeamSource(ctx,{readTeam:(rootAgent,signal)=>{const service=get('bbffTeam');return service?.members?service.members(rootAgent,{...(signal?{signal}:{})}):{available:false,members:[]}}})
   const views=createIncrementalViews(ctx,{dir:storage.views.path,getSettings:settingsStore.current,readRuntime:id=>readLiveRuntime(ctx,id,{teamSource}),onChange:id=>hostView?.changed(id)})
-  hostView=createHostView(ctx,{views,settingsStore,family,catalogProvider,teamSource,coalesceMs:1000,getHuman:()=>{try{return readHuman().items.slice()}catch{return []}},humanReady:()=>true,getGoalDefaults:()=>goalDefaultsCache})
+  hostView=createHostView(ctx,{views,settingsStore,family,catalogProvider,teamSource,coalesceMs:1000,getHuman:()=>{try{return readHuman().items.slice()}catch{return []}},humanReady:()=>true,getGoalDefaults:()=>goalDefaultsCache.complete?goalDefaultsCache:(goalDefaultsCache=readGoalDefaults(ctx))})
   if(family?.subscribe)ctx.effect?.(()=>family.subscribe(()=>hostView.changed()))
   ctx.inject?.(['bbffTeam'],scope=>{
     const service=scope.get('bbffTeam')

@@ -17,7 +17,7 @@ import { widgetRoot } from './support/client-harness.mjs'
 
 const MIB = 1024 * 1024
 const DAY = 24 * 60 * 60 * 1000
-const scratch = path.resolve(widgetRoot,'../../..','.dsh/artifacts/next-gen-hub/widgets-scope-retirement/session-budget')
+const scratch = path.resolve(widgetRoot,'../../..','.dsh/artifacts/bbff-test-fixtures/widgets-scope-retirement/session-budget')
 
 async function sparseLog(file, sizeBytes) {
   await fs.mkdir(path.dirname(file), { recursive: true })
@@ -129,7 +129,7 @@ test('cold state reads skip the excluded log without inventing a value', async (
 test('every first-party bundle vendors the contract byte for byte', async () => {
   const packages = path.dirname(widgetRoot)
   const digest = async (file) => createHash('sha256').update(await fs.readFile(file)).digest('hex')
-  const files = [['oh-my-bbff-sdk/contract.js', 'lib/bbff-contract.js'], ['oh-my-bbff-sdk/dsh-adapter.js', 'lib/dsh-adapter.js'], ['oh-my-bbff-sdk/native-content.js', 'lib/native-content.js'], ['oh-my-bbff-sdk/native-content-manifest.json', 'lib/native-content-manifest.json'], ['oh-my-bbff-sdk/locale/en.json', 'lib/bbff-sdk-locale/en.json'], ['oh-my-bbff-sdk/locale/zh.json', 'lib/bbff-sdk-locale/zh.json']]
+  const files = [['oh-my-bbff-sdk/contract.js', 'lib/bbff-contract.js'], ['oh-my-bbff-sdk/dsh-adapter.js', 'lib/dsh-adapter.js'], ['oh-my-bbff-sdk/dsh-host.js', 'lib/dsh-host.js'], ['oh-my-bbff-sdk/native-content.js', 'lib/native-content.js'], ['oh-my-bbff-sdk/native-content-manifest.json', 'lib/native-content-manifest.json'], ['oh-my-bbff-sdk/locale/en.json', 'lib/bbff-sdk-locale/en.json'], ['oh-my-bbff-sdk/locale/zh.json', 'lib/bbff-sdk-locale/zh.json']]
   const mismatches = []
   for (const bundle of ['oh-my-bbff-widgets', 'oh-my-bbff-team', 'oh-my-bbff-memory']) {
     for (const [source, vendored] of files) {

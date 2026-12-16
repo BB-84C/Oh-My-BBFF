@@ -7,7 +7,9 @@ import { PACKAGE_NAME } from '../identity.js'
 import { createResidentSchedule, isResidentDelivery } from './schedule.js'
 import { CommissioningError } from './commissioning.js'
 import { rotationBudget, rotationCapacity, rotationDecision, rotationHandoff, retiredResidentTitle } from './rotation.js'
-import { createDreamToolDefinitions, registerDreamTools, DREAM_TOOL_NAMES } from '../dream-tools.js'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { createDreamToolDefinitions, DREAM_TOOL_NAMES } from '../dream-tools.js'
+import { describeTools, mountAgentToolSet, restrictAgent } from '../dsh-host.js'
 import { finishRun, RESIDENT_TITLE, WAKE_BUDGET_EXCEEDED } from './state.js'
 import { ARCHIVE_POLICY_CHANGED, ARCHIVE_POLICY_UNAVAILABLE } from './archive-policy.js'
 import { createLeaseHandle } from './lease.js'
@@ -66,7 +68,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   const allowed = () => !disposed && (!worker || isArmed())
   const paths = kernel.paths, now = kernel.now || (() => Date.now()), current = () => getSettings ? normalizeSettings(getSettings()) : normalizeSettings({ ...(kernel.settings?.() || {}), ...legacySettings({ dream: config }), ...legacySettings(config) })
   const initial = current(), lease = createLeaseHandle({ lockPath: paths.lockPath, staleMs: initial.leaseStaleMs, heartbeatMs: initial.leaseHeartbeatMs, now, logger })
-  const dreamDefinitions = createDreamToolDefinitions({ kernel, lease, logger, getSchedule: () => schedule.view() }), scopes = new Map(), lifecycle = []
+  const scopes = new Map(), lifecycle = []
+  const dreamDefinitions = createDreamToolDefinitions({ kernel, lease, logger, getSchedule: () => schedule.view(), authorize: (agent, name) => toolSet?.canRun(agent, name) === true })
   let handle = null, sessionAction = null, disposed = false, started = false, inFlight = false, lastResult = null, knownId = null, sessionPromise = null, presetPromise = null, unregisterPreset = null, startPromise = null, retryTimer = null
   /** Set only while a rotation is creating the replacement session; `openSession` must not reuse. */
   let rotationPending = null, routeCapacityCache = null
@@ -133,11 +136,22 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     return selected
   }
   function variables() { return { intervalHours: current().wakeIntervalHours, globalMemoryPath: paths.memoryRoot, workspaceMemoryDirs: current().workspaceMemoryDirs.join(', ') } }
+  function toolEntries(agent) {
+    const result = describeTools(readAgentService(agent, 'tools'), agent)
+    if (result.kind !== 'roots') throw new Error('Resident selected tool registry is unavailable.')
+    return result.entries
+  }
+  function ownsTool(name, definition) {
+    const owned = DREAM_SET.has(name) && registry?.get(name)
+    // Native execution hosts may wrap an entry. Names alone do not establish ownership.
+    for (let depth = 0; owned && definition && depth < 16; depth++, definition = definition.origin) {
+      if (definition === owned) return true
+    }
+    return false
+  }
+  const allPrivate = (agent, entries) => entries.length === DREAM_SET.size && entries.every(tool => ownsTool(tool.name, tool) && toolSet?.canRun(agent, tool.name))
   function assertTools(agent) {
-    if (disposed) throw new Error('Resident is disposed.')
-    const tools = readAgentService(agent, 'tools', service('agentPresets')), owned = scopes.get(agent)?.definitions
-    const missing = DREAM_TOOL_NAMES.filter(name => !tools?.get?.(name, agent) || (owned && tools.get(name, agent) !== owned.get(name)))
-    if (missing.length) throw new Error('Resident private definitions unavailable: ' + missing.join(', '))
+    if (!allowed() || !allPrivate(agent, toolEntries(agent))) throw new Error('Resident does not have exactly its seven private tools.')
   }
   function closeTrackedRun(runId, kind, endedAt) {
     if (!lease.isHolder()) return false
@@ -169,16 +183,14 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   }
   function install(agent) {
     if (disposed) throw new Error('Resident is disposed.')
-    if (scopes.has(agent)) { selectRoute(agent);assertTools(agent);return }
-    const agentCtx = agent.ctx, presets = service('agentPresets'), tools = traceAgentService(agent, 'tools', presets), prompt = traceAgentService(agent, 'systemPrompt', presets), disposers = []
+    if (scopes.has(agent)) { selectRoute(agent);toolSet.refresh(agent);return }
+    const agentCtx = agent.ctx, prompt = traceAgentService(agent, 'systemPrompt'), disposers = []
     let released = false
-    const release = () => { if (released) return;released = true;for (const dispose of disposers.reverse()) { try { dispose?.() } catch {} }scopes.delete(agent) }
+    const release = () => { if (released) return;released = true;scopes.delete(agent);toolSet?.refresh(agent, { revoke: true });for (const dispose of disposers.reverse()) { try { dispose?.() } catch {} } }
     try {
-      if (!tools.register || !tools.restrict || !tools.guard || !agentCtx.on) throw new Error('Required Agent-owned guard/registry APIs are unavailable.')
-      // `allow: []` hides every inherited global tool for this Agent scope while its own
-      // scoped dream_* registrations stay visible; the guard denies everything else.
-      disposers.push(tools.restrict({ allow: [] }))
-      disposers.push(tools.guard(exec => DREAM_SET.has(exec.name) ? undefined : 'Dreaming Resident may call only its seven dream_* tools; non-dream tool denied: ' + exec.name))
+      ensureToolSet()
+      disposers.push(restrictAgent(ctx, agent, { allow: DREAM_TOOL_NAMES }).dispose)
+      disposers.push(traceAgentService(agent, 'tools').guard(exec => ownsTool(exec.name, exec.definition) && toolSet.canRun(exec.agent, exec.name) ? undefined : 'Dreaming Resident is confined to its seven private dream_* tools.'))
       selectRoute(agent)
       let wakeTurn = null
       const scopedWake = payload => wakeTurn && payload.agent?.id === agent.id && payload.turn === wakeTurn.turn && payload.signal === wakeTurn.signal
@@ -190,7 +202,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
         return undefined
       }, { prepend: true }))
       disposers.push(agentCtx.on('agent/pre-step', async (payload, next) => {
-        if (payload.signal?.aborted || payload.agent?.id !== agent.id) return next()
+        if (payload.signal?.aborted || payload.agent !== agent) return next()
+        try { assertTools(agent) } catch (error) { observeError(agent, error);return { kind: 'reject' } }
         if (scopedWake(payload) && !admitWake(wakeTurn, false)) return { kind: 'reject' }
         const decision = await next()
         if (decision.kind === 'reject' || payload.signal?.aborted) return decision
@@ -218,10 +231,8 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       if (!prompt.getSectionOrder || !prompt.getContextOrder) throw new Error('Native prompt ordering API is unavailable; no local numeric fallback is permitted.')
       disposers.push(prompt.section({ name: 'dreaming:resident-persona', order: prompt.getSectionOrder(persona.orderKey) + 1, text: () => renderPrompt(current().prompts.residentPersona, variables()) }))
       disposers.push(prompt.context({ name: 'dreaming:resident-context', order: prompt.getContextOrder(context.orderKey) + 1, text: () => renderPrompt(current().prompts.residentContext, variables()), required: true }))
-      const unregister = registerDreamTools(agentCtx, { kernel, lease, logger, definitions: dreamDefinitions, tools });disposers.push(unregister)
-      release.definitions = unregister.definitions;scopes.set(agent, release)
-      disposers.push(agentCtx.effect?.(() => () => scopes.delete(agent), 'dreaming:scope-record'))
-      assertTools(agent)
+      scopes.set(agent, release)
+      toolSet.refresh(agent)
     } catch (error) { release();throw error }
   }
   function observeError(agent, error) {
@@ -249,6 +260,19 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       else if (!state.activeRun && !state.execution?.lastError) kernel.recordOutcome({ status: 'idle', phase: 'idle' })
     } catch { warn('Execution state could not be recorded.') }
   }
+  // A new Agent's setup runs before native publication. Admit only that exact
+  // prepared object until its id is durably recorded; saved agents need the
+  // current id and the composed (not just recorded) Resident preset.
+  let creatingAgent = null, toolSet, registry
+  class ResidentToolRegistry extends AgentToolRegistry {
+    constructor() { super();registry = this }
+  }
+  const isResident = agent => {
+    if (!allowed() || service('agentPresets')?.composedPreset(agent.ctx) !== RESIDENT_PRESET) return false
+    const state = kernel.readState().state
+    return !state.stateUnavailable && (agent === creatingAgent || String(agent.id) === state.residentSessionId)
+  }
+  const ensureToolSet = () => toolSet ??= mountAgentToolSet(ctx, { AgentToolRegistry: ResidentToolRegistry, definitions: dreamDefinitions, allowed: agent => scopes.has(agent) && isResident(agent) })
   if (ctx.on) {
     lifecycle.push(ctx.on('schedule/resolve-agent', async (id, next) => {
       if (String(id) === residentId()) {
@@ -258,7 +282,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       if (worker) throw new Error('The Dreaming worker cannot activate a foreign session.')
       return next()
     }))
-    lifecycle.push(ctx.on('agent/created', ({ agent }) => { if (allowed() && (scopes.has(agent) || (String(agent.id) === residentId() && service('agentPresets')?.presetForSession?.(agent.session) === RESIDENT_PRESET))) install(agent) }))
+    lifecycle.push(ctx.on('agent/created', ({ agent }) => {
+      try { if (isResident(agent)) { install(agent);assertTools(agent) } }
+      catch (error) { scopes.get(agent)?.();warn('Resident tool setup failed: ' + String(error.message || error)) }
+    }))
     lifecycle.push(ctx.on('agent/disposed', ({ agent }) => { scopes.get(agent)?.();if (handle?.agent === agent) handle = null }))
     lifecycle.push(ctx.on('agent/status', ({ agent, status }) => observeStatus(agent, status)))
     lifecycle.push(ctx.on('agent/error', ({ agent, error }) => observeError(agent, error)))
@@ -359,7 +386,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (state.stateUnavailable) throw new Error('Resident identity state is unavailable; no replacement session will be created.')
     // A disposed generation must not mount the preset or install tools into a half-created
     // Agent: the native create callback can still run after dispose began.
-    const setup = async (agentCtx, agent) => { alive();await presets.mount(agentCtx, RESIDENT_PRESET);alive();install(agent);return { commit: () => assertTools(agent) } }
+    const setup = async (agentCtx, agent) => { alive();await presets.mount(agentCtx, RESIDENT_PRESET);alive();creatingAgent = agent;install(agent) }
     const closing = handle;let existing = rotationPending ? null : liveAgent(), temporary = null
     if (!existing && !rotationPending && state.residentSessionId) {
       // Resume only to recover the owner's durable route and saved preset, never a shared default.
@@ -369,13 +396,14 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     }
     if (existing) {
       if (presets.presetForSession(existing.session) === RESIDENT_PRESET) {
-        install(existing);handle = temporary || closing || { agent: existing, async dispose() {} };sessionAction = 'reused-resident-preset';return handle
+        try { install(existing);assertTools(existing) } catch (error) { await temporary?.dispose();throw error }
+        handle = temporary || closing || { agent: existing, async dispose() {} };sessionAction = 'reused-resident-preset';return handle
       }
       if (worker) { await temporary?.dispose();throw new CommissioningError('commissioning-preset-mismatch') }
       if (existing.status === 'running') throw new Error('Resident preset migration waits for the existing review to become idle; no running review is interrupted.')
       try {
         await ctx.reflect.trace(presets).select(existing, RESIDENT_PRESET);alive()
-        install(existing);handle = temporary || closing || { agent: existing, async dispose() {} };sessionAction = 'migrated-blank-session';return handle
+        install(existing);assertTools(existing);handle = temporary || closing || { agent: existing, async dispose() {} };sessionAction = 'migrated-blank-session';return handle
       } catch (error) { if (error?.code !== 'agent-preset/locked') { await temporary?.dispose();throw error } }
     }
     // A rotation must hand the retired session's route to its replacement. Without this the fresh
@@ -389,10 +417,12 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     if (rotationPending && !carried) warn('The retired Resident route could not be read; the replacement runs the DSH default and the rotation record says so.')
     mkdirSync(paths.residentWorkspace, { recursive: true })
     const sessionId = 'session-' + randomUUID()
-    const created = await agents.create({ sessionId, meta: { cwd: paths.residentWorkspace, agentPreset: RESIDENT_PRESET }, agentOptions, setup })
+    let created
+    try { created = await agents.create({ sessionId, meta: { cwd: paths.residentWorkspace, agentPreset: RESIDENT_PRESET }, agentOptions, setup }) }
+    catch (error) { scopes.get(creatingAgent)?.();creatingAgent = null;throw error }
     const previous = rotationPending?.from ?? state.residentSessionId
     try {
-      alive()
+      alive();assertTools(created.agent)
       const latest = kernel.readState().state
       const appliedRoute = selected ? { provider: selected.provider, model: selected.model, ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}), source: carried ? 'carried-from-retired-session' : basis === 'memory-fixed' ? 'memory-fixed' : 'dsh-default-fallback' } : null
       const rotation = rotationPending ? { at: rotationPending.at, from: previous, to: sessionId, trigger: rotationPending.trigger, reason: rotationPending.reason, phase: 'created', carriedRoute: appliedRoute, routeUnavailable: carried ? null : rotationPending.routeUnavailable || 'retired-resident-route-unreadable' } : null
@@ -408,7 +438,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       try { await created.dispose() } catch { warn('The unpublished Resident handle did not dispose cleanly.') }
       finally { scopes.get(created.agent)?.() }
       throw error
-    }
+    } finally { creatingAgent = null }
     handle = created;knownId = sessionId
     sessionAction = previous ? (rotationPending ? 'created-after-rotation' : 'migrated-locked-session') : 'created'
     const title = readAgentService(handle.agent, 'sessionTitle', presets)
@@ -457,14 +487,14 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     knownId = from;rotationRequested = null
     return true
   }
-  async function configure({ updateActivation = false, ownerCadence = false } = {}) {
+  async function configure({ updateActivation = false, ownerCadence = false, preserveNativeActivation = false } = {}) {
     if (!allowed()) return
     const restored = await restoreInterruptedRotation()
     if (!allowed()) return
     const value = current();lease.configure({ staleMs: value.leaseStaleMs, heartbeatMs: value.leaseHeartbeatMs })
     const agent = liveAgent();if (agent && value.dreamEnabled) selectRoute(agent)
     if (!started) return
-    const result = await schedule.configure({ preserveActivation: worker && !updateActivation, ownerCadence })
+    const result = await schedule.configure({ preserveActivation: preserveNativeActivation || (worker && !updateActivation), ownerCadence })
     if (disposed) return result
     if (restored) {
       const retained = liveAgent(), presets = service('agentPresets')
@@ -668,8 +698,9 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
           }
         }
         if (pendingRedelivery) {
+          const { taskId } = pendingRedelivery
           pendingRedelivery = null
-          try { await schedule.run() } catch (error) { warn('The deferred wake could not be re-delivered: ' + String(error?.message || error)) }
+          if (allowed() && current().dreamEnabled) try { await schedule.run({ automaticFor: taskId }) } catch (error) { warn('The deferred wake could not be re-delivered: ' + String(error?.message || error)) }
         }
       } finally { maintenancePromise = null }
     })()
@@ -747,7 +778,7 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
     const latest = kernel.readState().state
     kernel.write({ ...latest, rotation: { ...(latest.rotation || {}), from, to, at, trigger, reason: cause, phase: 'created', retiredTitleApplied, staleRunning, handoff, handoffDeliveredAt: null }, rotationFailures: null, retry: null })
     rotationRequested = null
-    const schedule = await configure()
+    const schedule = await configure({ preserveNativeActivation: true })
     if (disposed) return { rotated: true, from, to, handoff, retiredTitleApplied, staleRunning, carriedRoute: applied, routeUnavailable: kernel.readState().state.rotation?.routeUnavailable || null, abandonedRunId: abandoned?.runId ?? null }
     lastResult = { ran: false, reason: 'rotated', at: now(), rotation: { from, to, trigger, carriedRoute: applied } }
     return { rotated: true, from, to, sessionId: to, trigger, reason: cause, handoff, retiredTitleApplied, staleRunning, carriedRoute: applied, routeUnavailable: kernel.readState().state.rotation?.routeUnavailable || null, abandonedRunId: abandoned?.runId ?? null, schedule, pressure: before.pressure, budget: before.budget, decision: before.decision }
@@ -779,7 +810,10 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
   function toolView() {
     const id = residentId(), agent = liveAgent()
     if (!agent) return { live: false, sessionId: id, names: [] }
-    try { const rawNames = readAgentService(agent, 'tools', service('agentPresets')).schemas(agent).map(tool => tool.name).sort(), guarded = scopes.has(agent), foreignOwnScope = rawNames.filter(name => !DREAM_SET.has(name));return { live: true, sessionId: id, guarded, names: guarded ? rawNames.filter(name => DREAM_SET.has(name)) : rawNames, rawNames, foreignOwnScope, foreignSources: foreignSources(foreignOwnScope) } }
+    try {
+      const entries = toolEntries(agent), rawNames = entries.map(tool => tool.name).sort(), foreignOwnScope = entries.filter(tool => !ownsTool(tool.name, tool)).map(tool => tool.name).sort(), guarded = allPrivate(agent, entries)
+      return { live: true, sessionId: id, guarded, names: rawNames, rawNames, foreignOwnScope, foreignSources: foreignSources(foreignOwnScope) }
+    }
     catch { return { live: true, sessionId: id, guarded: false, names: [], error: 'Resident registry is unavailable.' } }
   }
   function modelView() {
@@ -836,9 +870,14 @@ export function createDreamingResident({ ctx, kernel, config = {}, getSettings, 
       const closing = handle;handle = null;let settled
       try { settled = closing?.dispose() } catch { warn('Resident handle disposal failed.') }
       for (const release of [...scopes.values()]) release()
+      try { await toolSet?.dispose() } catch { warn('Resident tool registry teardown failed.') }
       try { await settled } catch { warn('Resident teardown failed.') }
       if (trackedWake) {
-        try { closeTrackedRun(trackedWake.runId, 'interrupted', now()) }
+        try {
+          const budget = kernel.readState().state.wakeBudget
+          const kind = budget?.runId === trackedWake.runId && budget.committed === true ? 'completed' : 'interrupted'
+          closeTrackedRun(trackedWake.runId, kind, now())
+        }
         catch { warn('Interrupted review could not be recorded; the unfinished marker was preserved.') }
       }
       lease.release()

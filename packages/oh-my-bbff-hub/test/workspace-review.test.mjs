@@ -1,12 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {join} from 'node:path';
-import {testScratch} from './scratch.mjs';
 import {isWorkspaceReview,workspaceReviewIssue} from '../web/workspace-review.mjs';
 
 test('workspace review accepts a refusal without a plan and exposes the bounded reason',()=>{
-  const blocker={code:'WORKSPACE_STORAGE_MISSING',reason:'Missing schedule.json in sample-profile’s native storage. Verify that profile’s storage before retrying.'};
-  const refused={planId:null,canApply:false,path:join(testScratch('workspace-review'),'sample-workspace'),blockers:[blocker]};
+  const blocker={code:'WORKSPACE_STORAGE_MISSING',reason:'Missing schedule.json in SampleProfile’s native storage. Verify that profile’s storage before retrying.'};
+  const refused={planId:null,canApply:false,path:'D:/fixture/sample-workspace',blockers:[blocker]};
   assert(isWorkspaceReview(refused));assert(!isWorkspaceReview({...refused,canApply:true}));
   assert(!isWorkspaceReview({...refused,planId:'not-applicable'}));
   assert(isWorkspaceReview({...refused,canApply:true,planId:'reviewed',blockers:[]}));

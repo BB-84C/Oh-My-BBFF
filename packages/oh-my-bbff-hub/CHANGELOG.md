@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.2
+
+- Turn **Open from paired devices** on or off in an instance card on the local Hub. The Hub updates its published addresses and Door routes and shows the HTTPS-to-local-port mapping for your remote access tool. A running instance may need an explicit restart to trust its new external hostname. Hub never restarts the instance for you or configures an external proxy.
+
+## 0.10.1
+
+- Allow up to 180 seconds for a cold DSH instance to respond. Recheck the same process at the deadline so a late but authenticated endpoint can complete startup. Report a verified early process exit immediately and still refuse an endpoint that cannot be authenticated.
+
+## 0.10.0
+
+- Clean Bootstrap selects the BBFF umbrella and escape Admin for the verified DSH runtime: BBFF `1.1.0` / Admin `0.1.2` for DSH 0.2.2, or BBFF `1.2.0` / Admin `1.2.0` for DSH 0.3. Profile setup status reuses observed release information instead of probing DSH every time the page refreshes.
+- `dsh bbff-hub setup --runtime-node <path> --runtime-entry <path>` rebinds stopped managed instances and the Dreaming worker without replacing the Hub or Door service carriers. Failed verification retains the previous binding.
+- Before starting DSH 0.3, Hub checks the selected Node executable against `^24.22.3 || >=26.13.1` and explains when the executable is too old.
+- The model catalogue chooses the native endpoint for the verified DSH release (`session/modelCatalog` on 0.2.2, `models/catalog` on 0.3), instead of treating an unavailable catalogue as a missing model.
+
 ## 0.9.5
 
 - Replacing an installed plugin from a local archive now shows **Restart needed to apply**. DeepSeek Harness can report a live update while an existing plugin still uses assets from the previous version. The Hub saves the archive and keeps the instance running until you choose **Restart to apply**.

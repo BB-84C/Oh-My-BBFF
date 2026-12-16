@@ -75,5 +75,5 @@ export function doorManagement(home,adapter,{service=nativeDoorService,stage=sta
     for(const r of Object.values(state?.instances??{}))if(r.publicPort!==null&&!await portIsFree(r.publicPort))throw Error('A configured door port is still held');
     await unlink(file);return true;
   }
-  return {configure,remove};
+  return {configure,remove,async status(){const r=await readDoorRegistration(paths);return r?(await service(paths,r)('status')).runtime:null;}};
 }

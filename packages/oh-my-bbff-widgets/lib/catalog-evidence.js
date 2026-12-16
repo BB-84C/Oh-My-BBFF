@@ -1,7 +1,8 @@
 /** Registration provenance is diagnostic, and only the requested scope is inspected. */
 import {DSH_CONVENTIONS,auditRegistrationEvidence} from './dsh-adapter.js'
+import {rootContext} from './dsh-host.js'
 export function readCatalogEvidence(ctx,modules=[],scopeOf,scope,agentKey,{exact=false}={}){
-  const versions={},packages=ctx.get('pluginPackages'),anchors=[...new Set([ctx.baseUrl,ctx.root?.baseUrl].filter(Boolean))]
+  const versions={},packages=ctx.get('pluginPackages'),anchors=[...new Set([ctx.baseUrl,rootContext(ctx)?.baseUrl].filter(Boolean))]
   function packageOf(name,base){for(const url of new Set([base,...anchors]))try{const info=packages?.packageOf(name,url);if(info?.name)return info}catch{};return undefined}
   if(!exact)for(const name of new Set(DSH_CONVENTIONS.map(row=>row.ownerPackage))){const info=packageOf(name);if(info?.version)versions[name]=info.version}
   const effects=[],owners=new Map(),trees=[],visited=new Set()

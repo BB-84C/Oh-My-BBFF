@@ -4,17 +4,27 @@ import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {ADMIN_CREDENTIAL,ADMIN_GRANT_FILE,authenticateAdminGrant,issueAdminGrant} from './mcp/index.mjs';
+import {bootstrapPinsFor} from './model-catalogue.mjs';
 
 export const ADMIN_BUNDLE='oh-my-bbff-hub-admin';
-export const ADMIN_VERSION='0.1.2';
-const basename=`${ADMIN_BUNDLE}-${ADMIN_VERSION}.tgz`;
-const digest='a01a9acc8908b09d7a24d9537bb0a02bf43b50d8a8e75e043ff22629c44da8d3';
-const members={'package.json':'9f926a90148fdd279bee86b170670532f85131afcbd801eb0ec51b5fc4ef6252','cordis.patch.yml':'7a166609876d7c10d03e16a1afe4a3d219f9634a19c1601dca4c142a6a9503e4'};
+const catalogue=Object.freeze({
+  '0.1.2':Object.freeze({version:'0.1.2',digest:'a01a9acc8908b09d7a24d9537bb0a02bf43b50d8a8e75e043ff22629c44da8d3',
+    members:Object.freeze({'package.json':'9f926a90148fdd279bee86b170670532f85131afcbd801eb0ec51b5fc4ef6252','cordis.patch.yml':'7a166609876d7c10d03e16a1afe4a3d219f9634a19c1601dca4c142a6a9503e4'})}),
+  '1.2.0':Object.freeze({version:'1.2.0',digest:'b25500ecb63edb48bd112bb7b187fbd6e352ec1f92471cfce593c23565329c5e',
+    members:Object.freeze({'package.json':'7015231299c9999f67f5fe8844a1abfc8d70d3ed5fe16dc3d50ac70f1b03d80c','cordis.patch.yml':'7a166609876d7c10d03e16a1afe4a3d219f9634a19c1601dca4c142a6a9503e4'})})
+});
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const packaged=fileURLToPath(new URL(`../admin-dist/${basename}`,import.meta.url));
 const installFile=paths=>join(paths.auth,'admin-escape-v1.json');
 export const adminGrantPath=paths=>join(paths.auth,ADMIN_GRANT_FILE);
 const fault=()=>Object.assign(Error('The Hub admin bundle or its local credential could not be verified.'),{code:'ADMIN_BUNDLE_UNVERIFIED',status:409});
+const sha=/^[a-f0-9]{64}$/;
+function verifiedPin(catalog,version){
+  const row=Object.hasOwn(catalog,version)?catalog[version]:null;
+  if(!row||row.version!==version||!sha.test(row.digest??'')||Object.keys(row.members??{}).length!==2||!['package.json','cordis.patch.yml'].every(k=>sha.test(row.members[k]??'')))throw fault();
+  return row;
+}
+export function adminBundlePin(release,pins=catalogue){return verifiedPin(pins,bootstrapPinsFor(release)?.admin);}
+const runtimeRelease=run=>run(['profiles','runtime-release']);
 const setupCauses=Object.freeze({
   state:'could not read the saved Hub state',
   credentials:'the native DSH credentials service is unavailable',
@@ -86,20 +96,28 @@ export async function removeAdminGrant(paths,credentials){
 export async function verifyAdminPackage(dir){
   // pnpm may hardlink these members to its same-volume content store.
   // Admit only the exact pinned bytes in the resolved native package root.
-  for(const [name,expected] of Object.entries(members))if(hash(await bytes(join(dir,name),8192,{installedMember:true}))!==expected)throw fault();
+  const manifest=await bytes(join(dir,'package.json'),8192,{installedMember:true});
+  let pkg;try{pkg=JSON.parse(manifest);}catch{throw fault();}
+  if(pkg?.name!==ADMIN_BUNDLE)throw fault();
+  const {members}=verifiedPin(catalogue,pkg.version);
+  if(hash(manifest)!==members['package.json']||hash(await bytes(join(dir,'cordis.patch.yml'),8192,{installedMember:true}))!==members['cordis.patch.yml'])throw fault();
+  return pkg.version;
 }
 export async function refreshAdminOptOut(paths,profile,installed,credentials){
   const marker=await readJson(installFile(paths));
   if(marker?.profile===profile&&!installed){await removeAdminGrant(paths,credentials);return true;}
   return false;
 }
-export async function provisionAdminEscape({paths,profile,kind='stock',run,step=()=>{},replaceVerifiedSource=false}){
+export async function provisionAdminEscape({paths,profile,kind='stock',run,release,step=()=>{},replaceVerifiedSource=false}){
   if(!await adminGrant(paths))return false;
   const markerPath=installFile(paths), marker=await readJson(markerPath);
   const before=JSON.parse(await run(['profiles',kind,profile]));
   if(marker&&marker.profile===profile&&!before.adminInstalled&&!replaceVerifiedSource)return false; // user explicitly removed it
+  step('artifact');
+  const observed=await runtimeRelease(run), {version,digest}=adminBundlePin(observed);
+  if(release!==undefined&&release!==observed||before.adminInstalled&&before.adminVersion!==version)throw fault();
   if(!before.adminInstalled){
-    step('artifact');
+    const basename=`${ADMIN_BUNDLE}-${version}.tgz`, packaged=fileURLToPath(new URL(`../admin-dist/${basename}`,import.meta.url));
     // pnpm can hardlink installed Hub files on the same volume. This read
     // permits hardlinks only for the exact pinned distributed artifact.
     const data=await bytes(packaged,8192,{installedMember:true});if(hash(data)!==digest)throw fault();
@@ -108,8 +126,9 @@ export async function provisionAdminEscape({paths,profile,kind='stock',run,step=
     if(existing&&hash(existing)!==digest)throw fault();
     if(!existing)await writeFileAtomic(cached,data);
     if(hash(await bytes(cached,8192))!==digest)throw fault();
-    step('install');await run(['plugin','--profile',profile,'add','file:'+cached.replaceAll('\\','/')]);
-    step('verify');if(!JSON.parse(await run(['profiles',kind,profile])).adminInstalled)throw fault();
+    step('install');if(await runtimeRelease(run)!==observed)throw fault();
+    await run(['plugin','--profile',profile,'add','file:'+cached.replaceAll('\\','/')]);
+    step('verify');const after=JSON.parse(await run(['profiles',kind,profile]));if(after.adminInstalled!==true||after.adminVersion!==version||await runtimeRelease(run)!==observed)throw fault();
   }
   step('receipt');if(marker?.profile!==profile)await writeFileAtomic(markerPath,JSON.stringify({version:1,profile})+'\n');
   return true;

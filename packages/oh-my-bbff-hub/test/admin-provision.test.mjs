@@ -18,7 +18,10 @@ test('admin setup is exact and idempotent, and opt-out removes only its native c
   const grant=await ensureAdminGrant(paths,credentials);assert.equal((await ensureAdminGrant(paths,credentials)).id,grant.id);assert.equal(writes,1);
   assert.equal(authenticateAdminGrant(grant,token).id,grant.id);assert.ok(!JSON.stringify(grant).includes(token));
   const run=async argv=>{
-    if(argv[0]==='profiles'){assert.deepEqual(argv,['profiles','stock','web']);return JSON.stringify({adminInstalled:enabled});}
+    if(argv[0]==='profiles'){
+      if(argv[1]==='runtime-release'){assert.deepEqual(argv,['profiles','runtime-release']);return '0.2.2-rc.5';}
+      assert.deepEqual(argv,['profiles','stock','web']);return JSON.stringify({adminInstalled:enabled,...(enabled?{adminVersion:'0.1.2'}:{})});
+    }
     assert.deepEqual(argv.slice(0,4),['plugin','--profile','web','add']);
     const data=await readFile(argv[4].slice(5));assert.equal(createHash('sha256').update(data).digest('hex'),'a01a9acc8908b09d7a24d9537bb0a02bf43b50d8a8e75e043ff22629c44da8d3');
     enabled=true;install++;

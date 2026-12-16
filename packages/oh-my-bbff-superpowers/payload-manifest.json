@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "packageName": "oh-my-bbff-superpowers",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "skills": [
     "bbff-team-leading",
     "bbff-team-member",
@@ -15,13 +15,18 @@
   "files": [
     {
       "path": "CHANGELOG.md",
-      "bytes": 4155,
-      "sha256": "3a2994bad2d41ccab17d51bfec862b92cdce52f2eaf4d137fc21b5d3d6d99ada"
+      "bytes": 4314,
+      "sha256": "392cf3f2ac8c2ccd27f66b67f60dc6952765b155f584aeef7de3343b1bc488b4"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1067,
+      "sha256": "7612abf8ece2282fd2a1a50f67f9e26c8f1de1051b5372804a3faf3feb2f3eef"
     },
     {
       "path": "README.md",
-      "bytes": 2984,
-      "sha256": "2338da3cf352fdf86c0892e2394fb21b4cfa15b12b340558927c18ba241278c0"
+      "bytes": 2995,
+      "sha256": "9951e14ed5ea5505bbc99fc98c8969edd0568a98aab6b76996b7b7a3918cfc8d"
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
@@ -65,8 +70,8 @@
     },
     {
       "path": "package.json",
-      "bytes": 1482,
-      "sha256": "933e4b8eeab9b444b3b42a81839e2203f052684c8c817737559fa048edf0176f"
+      "bytes": 1513,
+      "sha256": "6644fa3112c4db6f6eebd01e9cc309e033c261ef3216a702e9957a69495b6223"
     },
     {
       "path": "scripts/check-package.mjs",
@@ -85,8 +90,8 @@
     },
     {
       "path": "skills/bbff-team-leading/SKILL.md",
-      "bytes": 9591,
-      "sha256": "205df109ebff5391a8452b82e3193de458f58907d2d617e2a65cdf3d795cb8d6"
+      "bytes": 9899,
+      "sha256": "7e65838b334d09d0d062b0394b052ea22bb5db0b81fb5453ac98647f5082a1a4"
     },
     {
       "path": "skills/bbff-team-leading/references/briefing.md",
@@ -100,8 +105,8 @@
     },
     {
       "path": "skills/bbff-team-leading/references/member-triage.md",
-      "bytes": 8049,
-      "sha256": "7f03e23fd0537c8f42a31f1f4ca4898208b77a493f40c56d62e1e2fb527598e5"
+      "bytes": 8145,
+      "sha256": "5c969af571594c1f34768da503a0e52063cbe2ef3ca48cbf5637221a809d3299"
     },
     {
       "path": "skills/bbff-team-leading/references/reporting.md",

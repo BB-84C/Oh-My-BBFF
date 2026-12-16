@@ -25,6 +25,7 @@ function actorLive(adapter,id){
 const ownActor=adapter=>adapter.inspect(process.pid);
 import {openAuth} from './auth.mjs';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
+import {applyRuntimeRebind,assertRebindStopped,readRuntimeBinding,runtimePairFile,runtimeRebindError,sameRuntimePair,validateRuntimePair,writeRuntimeBinding} from './runtime-rebind.mjs';
 import {readSettings} from './hub.mjs';
 import {createLaunchOps} from './launch.mjs';
 import {connectionRoutes,effectiveConnections,normalizeConnections,readLegacyExposure} from './remote/connections.mjs';
@@ -98,11 +99,12 @@ export function nativeService(s){
 function client(reg,request=fetch){
  const p=reg.config, paths=hubPaths(reg.home,p.profile), authority=`127.0.0.1:${p.hubPort}`, origin='http://'+authority;
  async function cookie(){const a=await openAuth(paths,authority,{initialize:false});return a.serviceCookie();}
- async function call(path,{method='GET',body}={}){
-   return request(origin+path,{method,redirect:'manual',signal:AbortSignal.timeout(6000),headers:{Origin:origin,Cookie:await cookie(),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ async function call(path,{method='GET',body,serviceId,timeout=6000}={}){
+   return request(origin+path,{method,redirect:'manual',signal:AbortSignal.timeout(timeout),headers:{Origin:origin,Cookie:await cookie(),...(body?{'Content-Type':'application/json'}:{}),...(serviceId?{'x-bbff-hub-service':serviceId}:{})},body:body?JSON.stringify(body):undefined});
  }
  return {
    async instances(){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');return await r.json();},
+   async runtime(serviceId){const r=await call('/api/v1/hub/runtime',{serviceId,timeout:10000});if(!r.ok)throw Error('Hub runtime verification is unavailable');return r.json();},
     async status(profile=p.profile){const r=await call('/api/v1/instances');if(!r.ok)throw Error('Hub instance status unavailable');const data=await r.json();const row=data.instances?.find(x=>x.profile===profile);if(!row)throw Error('Managed profile does not match running Hub');return {...row,...(data.version?{hubVersion:data.version}:{})};},
    async action(action,profile=p.profile){const r=await call('/api/v1/instances/'+encodeURIComponent(profile)+'/actions',{method:'POST',body:{action}});if(![200,202].includes(r.status))throw Error(`Hub refused ${action} (${r.status})`);},
 
@@ -270,11 +272,13 @@ export async function managedCommand(command,options={},deps={}){
     let service;
     try{service=await serviceFor(saved)('status');}catch(error){if(mac&&darwinInvalidRegistration(error))return {...invalidRegistration,port:saved.config.hubPort,profile:saved.config.profile,...doorReport};throw error;}
     const view=service.runtime?.running?await useClient(saved).instances():null;
+    const binding=await readRuntimeBinding(runtimePairFile(hubPaths(home)));
+    const runtimeReport={...(binding.active?{runtime:binding.active}:{}),...(binding.pending?{runtimeRebindPending:true}:{})};
     let cutover;
     if(pending?.accepted&&pending.mutated){
       const {cutoverNative}=await import('./cutover-native.mjs');
       const caller=await ownActor(adapter);
-      const report=await cutoverNative({home,port:saved.config.hubPort,registration:saved,adapter}).checkTarget({caller});
+      const report=await cutoverNative({home,port:saved.config.hubPort,registration:saved,adapter,runtime:binding.active??saved}).checkTarget({caller});
       cutover={phase:pending.phase,...report};
     }
     // Offline reads do not require a live Hub and never edit a receipt.
@@ -299,10 +303,13 @@ export async function managedCommand(command,options={},deps={}){
     }
     const selected=view?.instances?.find(x=>x.profile===saved.config.profile);
     if(view&&!selected)throw Error('Managed profile does not match running Hub');
-    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,lastStartupError:service.runtime?.lastStartupError??await lastServiceError(home),...doorReport,...(cutover?{cutover}:{}),...(offlineRecovery.length?{offlineRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
+    return {installed:service.installed,running:!!service.runtime?.running,port:saved.config.hubPort,profile:saved.config.profile,...runtimeReport,lastStartupError:service.runtime?.lastStartupError??await lastServiceError(home),...doorReport,...(cutover?{cutover}:{}),...(offlineRecovery.length?{offlineRecovery}:{}),...(selected?{instance:{...selected,...(view.version?{hubVersion:view.version}:{})}}:{}),...(view?.schemaVersion===2?{instances:view.instances,defaultWorkProfile:view.defaultWorkProfile}:{})};
   }
   return withFileLock(path,async()=>{
     let saved=await readManagement(home);
+    const file=runtimePairFile(hubPaths(home)), binding=saved?await readRuntimeBinding(file):null;
+    const rebind=command==='setup'&&(options['runtime-node']!==undefined||options['runtime-entry']!==undefined);
+    if(binding?.pending&&!rebind)throw Error('A runtime rebind is incomplete. Repeat setup with both explicit runtime paths to recover.');
     const cutover=await cutoverJournal(home).read().catch(()=>({phase:'held'}));
     const cutoverFence=await partitionFence({home});
     if(cutoverFrozen(cutover)||cutoverFence.phase==='pending'||!terminalPartitionMatches(cutoverFence,cutover))throw Error('Finish cutover recovery before changing the Hub installation. No service was stopped.');
@@ -313,7 +320,8 @@ export async function managedCommand(command,options={},deps={}){
       try{
         const prior=await readSettings(home).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
         const web=useClient(saved), svc=serviceFor(saved), paths=hubPaths(home), key=prior?.escapeProfile;
-        const run=deps.profileRunner??nativeProfileRunner({home,entry:saved.entry,dshNode:saved.exe});
+        const runtime=binding.active??saved;
+        const run=deps.profileRunner??nativeProfileRunner({home,entry:runtime.entry,dshNode:runtime.exe});
         await uninstallEscapeAdmin({paths,profile:key,kind:prior?.profiles?.[key]?.bootstrapRecovery?'bootstrap-recovery':'stock',run,credentials:deps.adminCredentials,
           async stopAndProve(profile){
             const live=await svc('status');
@@ -333,12 +341,13 @@ export async function managedCommand(command,options={},deps={}){
         // Only after native admin removal verifies may uninstall disable Hub
         // or cut the independent Door. Failure above retains registration.
         await removeManaged(saved,svc,adapter,web,door);
+        if(binding.active)await unlink(file);
         await unlink(path);return {installed:false};
       }
       catch(e){throw Error(`${e.message} ${await currentProcesses(home,adapter,saved.config.profile)} ${waitWarning}`,{cause:e});}
     }
     if(options['rollback-door']){
-      if(!saved||!door||options.profile)throw Error('Door rollback requires the current managed Hub and no profile override');
+      if(!saved||!door||options.profile||options['runtime-node']!==undefined||options['runtime-entry']!==undefined)throw Error('Door rollback requires the current managed Hub and no other setup options.');
       if(!await door.remove({state:await readSettings(home)}))throw Error('No independent door is installed');
       await (await openDevices(hubPaths(home))).prepareCredentialRollback();
       return {doorRemoved:true};
@@ -362,17 +371,66 @@ export async function managedCommand(command,options={},deps={}){
         step('stock');await provisionAdminEscape({paths,profile:key,kind,run,step});
       }catch(error){return adminSetupWarning(stage,error);}
     }
+    if(rebind){
+      if(!saved||options.profile!==undefined||!options['runtime-node']||!options['runtime-entry'])throw Error('Runtime rebind requires an existing Hub and both explicit runtime paths with no other setup options.');
+      const service=serviceFor(saved), web=useClient(saved), paths=hubPaths(home);
+      const old=binding.active??await validateRuntimePair(saved), next=await validateRuntimePair({exe:options['runtime-node'],entry:options['runtime-entry']});
+      const prior=await service('status');
+      if(!prior.installed)throw Error('The registered Hub service must be installed before rebinding.');
+      if(prior.runtime?.running&&(await web.instances()).version!==manifest.version)throw Error('Upgrade the registered Hub with regular setup before rebinding its runtime.');
+      const doorIdentity=async()=>{
+        const d=await door?.status(), birth=d?.creationKey??d?.filetime;
+        if(!d?.running||!Number.isSafeInteger(d.pid)||!birth)throw Error('The independent Door identity could not be verified.');
+        return {pid:d.pid,birth:String(birth)};
+      };
+      const doorBefore=await doorIdentity(), id=randomUUID(), pending={id,pair:next};
+      let started;
+      return applyRuntimeRebind({old,next,
+        async check(){
+          const state=await readSettings(home);assertRebindStopped(state);
+          if(state.hubPort!==saved.config.hubPort||(state.profile??PROFILE)!==saved.config.profile)throw Error('Saved Hub binding does not match its service');
+          if(cutoverFrozen(await cutoverJournal(home).read()))throw Error('Finish cutover recovery before rebinding the runtime.');
+          if(isV2(state)){
+            const {openWorkspaceMoves}=await import('./workspace-move-controller.mjs'), {openProfileEscrow}=await import('./profile-escrow.mjs');
+            const store={snapshot:()=>state};
+            if((await openWorkspaceMoves({paths,store})).repairs().length||(await openProfileEscrow({paths,store})).repairs().length)throw Error('Finish offline profile and workspace recovery before rebinding the runtime.');
+          }
+          await refuseForeignDsh(adapter,[await ownActor(adapter),(await readServiceReceipt(home))?.id].filter(Boolean));
+        },
+        async stop(){
+          const result=await service('stop');
+          if(result.running!==false||!await portIsFree(saved.config.hubPort))throw Error('The registered Hub did not drain.');
+        },
+        stage:({active})=>writeRuntimeBinding(file,{active,pending}),
+        async start(){started=await service('start');},
+        async verify(){
+          const proof=await readServiceReceipt(home), identity=proof?.id;
+          if(!started?.running||!started.creationKey||started.creationKey===prior.runtime?.creationKey||!identity||started.pid!==identity.pid||started.creationKey!==identity.creationKey||!await actorLive(adapter,identity))throw Error('The new Hub service identity could not be verified.');
+          const view=await web.runtime(proof.serviceId);
+          if(view?.id!==id||view.pid!==started.pid||view.version!==manifest.version||view.pending!==true||!sameRuntimePair(view.probe,next))throw runtimeRebindError('RUNTIME_REBIND_VERIFICATION_FAILED','The restarted Hub could not verify the selected runtime under its own Node.');
+          const current=await doorIdentity();
+          if(current.pid!==doorBefore.pid||current.birth!==doorBefore.birth)throw Error('The independent Door identity changed during the rebind.');
+          return {ok:true,previousRuntime:old,runtime:next,nodeVersion:view.probe.node,hubPid:started.pid,doorPid:current.pid};
+        },
+        async commit(active){
+          const staged=await readRuntimeBinding(file);
+          if(staged.pending?.id!==id||!sameRuntimePair(staged.pending.pair,active))throw Error('The runtime rebind receipt changed before commit.');
+          await writeRuntimeBinding(file,{active,pending:null});
+        },
+        restore:active=>writeRuntimeBinding(file,{active,pending:null}),
+      });
+    }
     if(saved){
       if(options.profile&&options.profile!==saved.config.profile)throw Error('Uninstall the currently managed profile before changing it.');
       const service=serviceFor(saved), web=useClient(saved), live=await service('status');
       const view=live.runtime?.running?await web.status():null;
       if(view?.hubVersion===manifest.version){
         if(door)await (await door.configure(saved,await readSettings(home))).activate();
-        const warning=await optionalAdmin(saved,()=>readSettings(home));
+        const warning=await optionalAdmin(binding.active??saved,()=>readSettings(home));
         return {profile:view.profile,url:await web.open(),alreadyInstalled:true,doorRoutingPending:view.doorRoutingPending,warning};
       }
       const upgrade=await restartHub(saved,service,adapter,web,live,door);
-      const warning=await optionalAdmin(saved,()=>readSettings(home));
+      const warning=await optionalAdmin(binding.active??saved,()=>readSettings(home));
       return {profile:upgrade.profile,url:await web.open(),alreadyInstalled:true,upgrade,doorRoutingPending:upgrade.doorRoutingPending,warning};
     }
     const config=validateHubConfig(installSettings(await json(join(home,'hub.config.json'))??{}),home,options.profile), caller=await ownActor(adapter);

@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url'
 import test from 'node:test'
 
 const workspace=fileURLToPath(new URL('../../../../',import.meta.url))
-const scratch=join(workspace,'.dsh','artifacts','next-gen-hub','multi-profile','widgets')
+const scratch=join(workspace,'.dsh','artifacts','bbff-test-fixtures','multi-profile','widgets')
 const worker=fileURLToPath(new URL('./support/storage-process.mjs',import.meta.url))
 const plugin='oh-my-bbff-widgets',sessionId='fixture-session'
 const readJson=async file=>JSON.parse(await readFile(file,'utf8'))

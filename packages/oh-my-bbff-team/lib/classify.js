@@ -1,5 +1,5 @@
 // Session facts come from the canonical adapter; the Lead position comes from the native per-root
-// Agent Teams selection (DSH >= 0.2.2: Team members are named subagents of the root).
+// Agent Teams selection (Team members are named subagents of the root).
 import { sessionHeaderFacts, superagentIdentity, orchestratorServiceName } from './dsh-adapter.js'
 export function orchestrationFacts(agent,get) {
   let service,serviceError

@@ -1,37 +1,37 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import * as adapter from '../dsh-adapter.js'
+import {test} from 'node:test'
+import {join} from 'node:path'
+import {readNativeContent} from '../native-content.js'
+import {nativePackageEvidenceRecipes,verifyNativeContent} from '../dsh-adapter.js'
+import {nativeContentManifest} from '../scripts/native-content-manifest.mjs'
+import approved from '../native-content-manifest.json' with {type:'json'}
 
-const owner='@deepseek-ai/dsh-agent-instructions'
-const basis=adapter.DSH_CONVENTIONS.find(row=>row.inference==='instruction-loader')
-const evidence={toolSchemas:[],loaderTraversalComplete:true,registrationTraversalComplete:true,conventionEvidence:{'instruction-loader':{resolvedConfig:{maxBytes:42,instructionFileCandidates:['AGENTS.md'],localInstructionFileCandidates:[]}}}}
-function outcome(packageContent){return adapter.selfCheck({...evidence,packageVersions:{[owner]:'0.2.2-rc.2'},packageContent}).checks.find(row=>row.inference==='instruction-loader').state}
+const owner='@deepseek-ai/dsh-agent-instructions', basis={ownerPackage:owner}
+const root=process.env.BBFF_NATIVE_RC1
+const required=process.env.BBFF_NATIVE_RELEASE_CHECK==='1'
 
-test('version-only evidence does not verify the native instruction loader',()=>{
-  assert.equal(outcome({}),'fail')
+test('retired owners and unsupported capability generations cannot verify',()=>{
+  for(const name of ['dsh-action-cards','dsh-tool-office','dsh-tool-executor-ptc','dsh-tool-working-directory']){
+    assert(!Object.hasOwn(approved,'@deepseek-ai/'+name),name)
+  }
+  assert.deepEqual(nativePackageEvidenceRecipes(owner,undefined),[])
+  assert.deepEqual(nativePackageEvidenceRecipes(owner,'0.2.2'),[],'retired runtime cannot attest content')
+  assert(Object.values(approved).every(row=>row.recipes.every(recipe=>recipe.generation==='0.3')))
+  assert.equal(verifyNativeContent(basis,{name:owner,version:'0.3.0-rc.1'},undefined),false)
 })
 
-const roots=[['rc.2',process.env.BBFF_NATIVE_RC2],['rc.5',process.env.BBFF_NATIVE_RC5]]
-for (const [label,root] of roots) test(`real ${label} owning files verify; altered bytes do not`,{skip:!root},async t=>{
-  const {readNativeContent}=await import('../native-content.js')
-  const dir=join(root,'dsh-agent-instructions'),info={name:owner,version:JSON.parse(readFileSync(join(dir,'package.json'),'utf8')).version,dir}
-  const actual=readNativeContent(info)
-  assert.equal(adapter.verifyNativeContent(basis,actual),true)
-  assert.equal(adapter.verifyNativeContent(basis,{...actual,version:'fixture-future-version'}),true)
-  assert.equal(outcome({[owner]:actual}),'pass')
-  const parent=resolve(import.meta.dirname,'../../../../.dsh/artifacts/dsh-rc5/adapter');assert.match(parent,/[\\/]\.dsh[\\/]artifacts[\\/]dsh-rc5[\\/]adapter$/)
-  mkdirSync(parent,{recursive:true});const altered=mkdtempSync(join(parent,'modified-'))
-  t.after(()=>{assert.ok(existsSync(altered)&&resolve(altered,'..')===parent);rmSync(altered,{recursive:true})})
-  mkdirSync(join(altered,'lib'));writeFileSync(join(altered,'lib','index.js'),readFileSync(join(dir,'lib','index.js')))
-  const manifest=JSON.parse(readFileSync(join(dir,'package.json'),'utf8')),localManifest=join(altered,'package.json')
-  const local={...info,dir:altered};writeFileSync(localManifest,JSON.stringify({...manifest,version:'99.0.0'}))
-  assert.equal(adapter.verifyNativeContent(basis,readNativeContent(local)),true)
-  writeFileSync(localManifest,JSON.stringify({...manifest,exports:{'.':'./lib/other.js'}}))
-  assert.equal(adapter.verifyNativeContent(basis,readNativeContent(local)),false,'redirecting exports without touching the reviewed files must fail closed')
-  writeFileSync(localManifest,JSON.stringify(manifest))
-  writeFileSync(join(altered,'lib','index.js'),'/* deliberately modified site */\n'+readFileSync(join(dir,'lib','index.js'),'utf8'))
-  assert.equal(adapter.verifyNativeContent(basis,readNativeContent(local)),false)
-  assert.equal(outcome({[owner]:readNativeContent(local)}),'fail')
+test('the whole checked-in manifest is reproducible from one current published root',{skip:!required&&!root},()=>{
+  assert.deepEqual(JSON.parse(nativeContentManifest()),approved)
+})
+
+test('read published bytes only with DSH 0.3 runtime capability',{skip:!required&&!root},()=>{
+  assert.ok(root,'BBFF_NATIVE_RC1 is required for release verification')
+  const installed={name:owner,version:'arbitrary diagnostic label',dir:join(root,'dsh-agent-instructions')}
+  const actual=readNativeContent(installed,'0.3')
+  assert(verifyNativeContent(basis,actual,'0.3'))
+  assert(verifyNativeContent(basis,{...actual,version:'different descriptive label'},'0.3'))
+  assert.equal(verifyNativeContent(basis,actual,'0.2.2'),false)
+  assert.equal(verifyNativeContent(basis,{...actual,generation:'0.2.2'},'0.2.2'),false)
+  assert.equal(readNativeContent(installed,'0.2.2'),undefined)
+  assert.equal(verifyNativeContent(basis,actual,undefined),false)
 })

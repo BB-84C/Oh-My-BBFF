@@ -8,6 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { createHash } from 'node:crypto'
 import { dirname, join, resolve, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { nativeContentManifest } from './native-content-manifest.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const sdkRoot = resolve(here, '..')
@@ -17,6 +18,7 @@ const sdkRoot = resolve(here, '..')
 const pluginFiles = [
   ['contract.js','bbff-contract.js'],
   ['dsh-adapter.js','dsh-adapter.js'],
+  ['dsh-host.js','dsh-host.js'],
   ['native-content.js','native-content.js'],
   ['native-content-manifest.json','native-content-manifest.json'],
   ['locale/en.json','bbff-sdk-locale/en.json'],
@@ -28,6 +30,12 @@ const files = args.includes('--storage-ownership') ? [['storage-ownership.js','s
   : args.includes('--hub-paths') ? [['hub-paths.js','hub-paths.js']]
   : args.includes('--workspace-routing') ? [['workspace-routing.js','workspace-routing.js']] : pluginFiles
 const check = args.includes('--check')
+if (check && files === pluginFiles) {
+  try {
+    const checkedIn=readFileSync(join(sdkRoot,'native-content-manifest.json'),'utf8').replaceAll('\r\n','\n')
+    if (nativeContentManifest() !== checkedIn) throw Error('Checked-in native content manifest differs from the regenerated published-byte evidence')
+  } catch (error) { console.error(String(error?.message || error)); process.exit(2) }
+}
 const targetIndex = args.indexOf('--target')
 if (targetIndex === -1 || !args[targetIndex + 1]) {
   console.error('usage: node scripts/sync-into.mjs [--check] --target <bundle-dir>')

@@ -95,6 +95,7 @@ function unitFor(profile){
   ref.directHint.id=`unit-${profile}-direct-hint`;
   ref.more.addEventListener('toggle',()=>{if(ref.more.open)void loadLogs(profile);});
   ref.autoName.id=`unit-${profile}-auto`;ref.auto.setAttribute('aria-labelledby',ref.autoName.id);
+  ref.publishName.id=`unit-${profile}-publish`;ref.publish.setAttribute('aria-labelledby',ref.publishName.id);
   unitsEl.append(root);
   unit={root,ref};units.set(profile,unit);
   return unit;
@@ -103,7 +104,7 @@ function unitFor(profile){
 const RUNNING=['STARTING','READY','UNHEALTHY','STOPPING'];
 // publish state -> the sentence under "Open from paired devices". The switch position alone never carries it.
 // Why Open is greyed out, for the reasons the status word does not already give.
-const HINTS={NOT_PUBLISHED:'Not published to paired devices. Turn that on at the computer that runs the Hub.',UNAVAILABLE:'It cannot be opened from this device right now.'};
+const HINTS={NOT_PUBLISHED:'On the Hub page of the computer running the Hub, turn on Open from paired devices in this card.',PUBLISH_RESTART_REQUIRED:'Restart this instance from the local Hub to apply paired-device access.',UNAVAILABLE:'It cannot be opened from this device right now.'};
 const DIRECT_HINTS={RESTART_REQUIRED:'Available after the next restart of this instance',NOT_READY:'This instance is not ready to open directly.'};
 const hasDirectOpen=row=>viewer?.local===true&&typeof row.can?.openDirect==='boolean';
 const MODELS={'hub-managed':'Set by the Hub','native-default':'DSH defaults'};
@@ -149,7 +150,17 @@ function paintUnit(row){
   ref.openDirect.disabled=ref.direct.hidden||locked||directOpening.has(row.profile)||row.can.openDirect!==true;
   ref.directHint.hidden=!directHint;put(ref.directHint,directHint);
   if(directHint)ref.openDirect.setAttribute('aria-describedby',ref.directHint.id);else ref.openDirect.removeAttribute('aria-describedby');
-  const prefs=may('instanceSettings');ref.prefs.hidden=!prefs;
+  const prefs=may('instanceSettings'), hasPublish=v2&&!!row.publish;
+  ref.prefs.hidden=!prefs&&!hasPublish;ref.autoPref.hidden=!prefs;ref.publishPref.hidden=!hasPublish;
+  if(hasPublish){
+    const local=viewer?.local===true, enabled=row.publish.state==='on', https=row.publish.httpsPort, port=row.publicPort;
+    const forwarding=local&&Number.isInteger(https)&&Number.isInteger(port);
+    ref.publish.hidden=!local;ref.publish.disabled=tied||row.can?.publish!==true;
+    ref.publish.setAttribute('aria-checked',String(enabled));ref.publishExample.hidden=!forwarding;
+    put(ref.publishLine,forwarding?(enabled?`Remote access tool must forward HTTPS ${https} → local port ${port}.`:`Off. You can remove the HTTPS ${https} → local port ${port} forwarding.`):enabled?(https?`On · HTTPS ${https}`:'On'):'Off');
+    if(row.publish.restartRequired&&local)put(ref.publishLine,`${ref.publishLine.textContent} Restart this instance from the Hub to apply paired-device access.`);
+    put(ref.publishCommand,forwarding?(enabled?`tailscale serve --bg --https=${https} http://127.0.0.1:${port}`:`tailscale serve --https=${https} off`):'');
+  }
   if(prefs){
     ref.auto.setAttribute('aria-checked',String(row.autoStart===true));
     ref.auto.disabled=tied||row.can?.autoStart!==true;
@@ -234,12 +245,13 @@ async function submit(path,body,say,onSuccess){
   finally{slowAt=0;void refresh();}
 }
 
-async function setAutoStart(profile){
+async function setInstancePreference(profile,pref){
   const row=rows.find(item=>item.profile===profile);
-  if(!row||!online||busyProfiles.has(profile))return;
+  if(!row||!online||busyProfiles.has(profile)||pref==='publish'&&row.can?.publish!==true)return;
   busyProfiles.add(profile);paint();
   try{
-    const sent=await call(`instances/${encodeURIComponent(profile)}/auto-start`,{enabled:row.autoStart!==true,expectedRevision:row.settingsRevision});
+    const publish=pref==='publish';
+    const sent=await call(`instances/${encodeURIComponent(profile)}/${publish?'publish':'auto-start'}`,{enabled:publish?row.publish.state!=='on':row.autoStart!==true,expectedRevision:row.settingsRevision});
     // The Hub answers with the saved row, so the switch shows what was stored, not what was asked for.
     if(sent.ok&&sent.body?.instance?.profile===profile)rows=rows.map(item=>item.profile===profile?sent.body.instance:item);
     else flash(profile,refusal(sent.body,'The Hub did not save that setting.'));
@@ -1817,7 +1829,13 @@ unitsEl.addEventListener('click',event=>{
   const {action,pref}=button.dataset;
   if(action==='open-direct')void openDirectInstance(profile);
   else if(action)void (action==='open'?openInstance(profile):act(profile,action));
-  else if(pref==='auto')void setAutoStart(profile);
+  else if(pref==='auto'||pref==='publish')void setInstancePreference(profile,pref);
+  else if(pref==='copy-publish')void (async()=>{
+    const command=units.get(profile)?.ref.publishCommand.textContent;
+    if(!command||viewer?.local!==true)return;
+    try{await navigator.clipboard.writeText(command);flash(profile,'Example copied. The Hub has not run it.');}
+    catch{flash(profile,'Could not copy. Select the example and copy it manually.');}
+  })();
 });
 $('profileRows').addEventListener('click',event=>{
   const button=event.target.closest('button'), profile=button?.closest('[data-profile]')?.dataset.profile, shelf=shelves.get(profile);

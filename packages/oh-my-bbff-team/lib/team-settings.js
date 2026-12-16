@@ -14,7 +14,7 @@ export const TEAM_SETTINGS_SCHEMA = Object.freeze({
   superagentYield: { type:'enum', default:'own-sessions', options:['own-sessions','all'] },
   memberNaming: { type:'enum', default:'function', options:['function','seat'] },
   maxDepth: { type:'integer', default:2, min:0 },
-  unknownToolEffect: { type:'enum', default:'allow', options:['allow','deny'] },
+  unknownToolEffect: { type:'enum', default:'deny', options:['allow','deny'] },
   cardRefreshMs: { type:'integer', default:10000, min:1, max:2147483647 },
   pendingRefreshMs: { type:'integer', default:500, min:1, max:2147483647 },
   rosterWaitMs: { type:'integer', default:1000, min:0, max:1000, unit:true },
@@ -99,11 +99,11 @@ export function readTeamSettings({home}) {
 }
 
 /**
- * DSH 0.2.2 has no member-count cap: Team members are subagents, live concurrency is bounded per
+ * DSH 0.3 has no member-count cap: Team members are subagents, live concurrency is bounded per
  * tree by the subagent service (maxActiveSubagents), which exposes no public reader. No private
  * field is read and no deployment default is invented, so the native member cap is always unknown.
  */
-export const DSH_MEMBER_CAP_REASON = 'DSH 0.2.2 has no member-count cap; live members per tree are limited by the native maxActiveSubagents setting, which plugins cannot read. Only the BBFF soft cap applies.'
+export const DSH_MEMBER_CAP_REASON = 'DSH 0.3 has no member-count cap; live members per tree are limited by the native maxActiveSubagents setting, which plugins cannot read. Only the BBFF soft cap applies.'
 export function readDshMemberCap() { return null }
 export function teamDepthCapacity(get,settings) {
   const configuredDepth=normalizeTeamSettings(settings).maxDepth

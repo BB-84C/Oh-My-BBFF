@@ -4,8 +4,9 @@
 import { statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
-import { DSH_CONVENTIONS, verifyNativeContent, instructionLoaderFacts } from './dsh-adapter.js'
+import { DSH_CONVENTIONS, nativeRuntimeGeneration, verifyNativeContent, instructionLoaderFacts } from './dsh-adapter.js'
 import { readNativeContent } from './native-content.js'
+import { rootContext } from './dsh-host.js'
 import { createInstructionDisplayReader, estimateByteCap } from './instruction-display.js'
 import { createVisibleReceiptReader } from './visible-receipts.js'
 import { msg } from './host-ref.js'
@@ -20,7 +21,7 @@ function active(fiber) { try { fiber.assertActive();return true } catch { return
 const ownsFiber = (entry, fiber) => entry?.fiber?.ctx?.fiber === fiber
 function packageInfo(ctx, entry) {
   const packages = get(ctx, 'pluginPackages')
-  for (const base of [entry.parent?.tree?.ctx?.baseUrl, entry.ctx?.baseUrl, ctx.baseUrl, ctx.root?.baseUrl].filter(Boolean)) {
+  for (const base of [entry.parent?.tree?.ctx?.baseUrl, entry.ctx?.baseUrl, ctx.baseUrl].filter(Boolean)) {
     try { const info = packages?.packageOf(entry.options.name, base);if (info?.name) return info } catch {}
   }
   return null
@@ -55,7 +56,8 @@ export function createNativeInstructionReader(ctx, { tokenCounter } = {}) {
     if (!agent?.ctx) return { rows: [], diagnostics: [diagnostic(msg('native.diag.agentNotLive'))] }
     const key = scopeOf(agent.ctx), ancestors = new Set(scopeChainOf(key)), rows = [], diagnostics = [], seen = new Set()
     try {
-      for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) {
+      const root = rootContext(ctx)
+      for (const runtime of root.registry.values()) for (const fiber of runtime.fibers) {
         if (seen.has(fiber)) continue;seen.add(fiber)
         const entry = fiber.entry
         if (!entry || !ownsFiber(entry,fiber) || !active(fiber)) continue
@@ -67,7 +69,8 @@ export function createNativeInstructionReader(ctx, { tokenCounter } = {}) {
         if (typeof module?.discoverBaselineInstructionFiles !== 'function' || typeof module?.renderAgentInstructions !== 'function' || pluginOf(entry.moduleNamespace) !== runtime.callback) continue
         const info = packageInfo(ctx, entry)
         if (info?.name !== BASIS.ownerPackage) continue
-        if (!verifyNativeContent(BASIS, readNativeContent(info))) { diagnostics.push(diagnostic(msg('native.diag.unverifiedVersion', { version: info.version || 'unknown' })));continue }
+        const generation = nativeRuntimeGeneration(get(ctx,'tools'))
+        if (generation !== '0.3' || !verifyNativeContent(BASIS, readNativeContent(info,generation), generation)) { diagnostics.push(diagnostic(msg('native.diag.unverifiedVersion', { version: info.version || 'unknown' })));continue }
         rows.push({ fiber, entry, namespace: entry.moduleNamespace, config: fiber.config, scope, package: { name: info.name, version: info.version } })
       }
     } catch { diagnostics.push(diagnostic(msg('native.diag.traversalUnavailable'))) }

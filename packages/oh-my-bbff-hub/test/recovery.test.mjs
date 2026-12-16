@@ -10,7 +10,8 @@ import {serveHub} from '../lib/hub.mjs';
 import {hubPaths} from '../lib/hub-paths.js';
 import {openState} from '../lib/state.mjs';
 import * as cli from '../bin/oh-my-bbff-hub.mjs';
-import {createLaunchOps} from '../lib/launch.mjs';
+import {createLaunchOps,redactLog} from '../lib/launch.mjs';
+import {browserTestPort} from './browser-test-port.mjs';
 import {makeSupervisor} from '../lib/supervisor.mjs';
 import * as m from '../lib/managed.mjs';
 import * as s from '../lib/service.mjs';
@@ -93,8 +94,7 @@ test('uninstall attests a late launch after drain before removing state',async()
 });
 for(const kind of ['stale','bad-json','bad-stamp','oversized','directory','symlink'])test(`adoption handoff ${kind} is quarantined and Hub boots normally`,async()=>{
   const home=await realpath((await specimen()).home), paths=hubPaths(home);
-  async function port(){const socket=createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const p=socket.address().port;await new Promise(resolve=>socket.close(resolve));return p;}
-  const hubPort=await port(), gatePort=await port(), store=await openState(paths,hubPort);
+  const hubPort=await browserTestPort(), gatePort=await browserTestPort([hubPort]), store=await openState(paths,hubPort);
   await store.update(r=>{r.publicPort=gatePort;});const before=await readFile(paths.state);
   const receipt=join(paths.run,'adopt-only.json'), sentinel=join(home,'untouched.txt');
   if(kind==='directory'){await mkdir(receipt);await writeFile(join(receipt,'untouched.txt'),'do not traverse');}
@@ -102,8 +102,17 @@ for(const kind of ['stale','bad-json','bad-stamp','oversized','directory','symli
   else await writeFile(receipt,kind==='stale'?JSON.stringify({stamp:'a'.repeat(64)}):kind==='oversized'?' '.repeat(1025):kind==='bad-stamp'?JSON.stringify({stamp:'not-a-digest'}):'{');
   const id={pid:process.pid,creationKey:'639000000100000000',ownerId:'owner',sessionId:1,executable:process.execPath,commandLine:'fixture'}, errors=[];
   for(let boot=0;boot<2;boot++){
-    const hub=await serveHub({home,port:hubPort,serviceId:'e'.repeat(32),adapter:{supported:true,inspect:async()=>id},onError:e=>errors.push(e.message)});
-    try{const gate=await fetch(`http://127.0.0.1:${gatePort}/`,{redirect:'manual',signal:AbortSignal.timeout(3000)});await gate.body?.cancel();assert.ok([200,303,401].includes(gate.status));}finally{await hub.close();}
+    // There is deliberately no DSH writer in this fixture. serveHub returns
+    // only after binding the management and stopped escape listeners.
+    let hub, status;
+    try{
+      hub=await serveHub({home,port:hubPort,serviceId:'e'.repeat(32),adapter:{supported:true,inspect:async()=>id},onError:e=>errors.push(redactLog(e.message))});
+      const gate=await fetch(`http://127.0.0.1:${gatePort}/`,{redirect:'manual',signal:AbortSignal.timeout(6000)});
+      status=gate.status;await gate.body?.cancel();assert.ok([200,303,401].includes(status));
+    }catch(e){
+      const stderr=redactLog(e.cause?.stack??e.stack??String(e));
+      throw Error(`Adoption fixture ${kind} boot ${boot} failed (Hub ${hubPort}, Gate ${gatePort}, HTTP ${status??'none'}, no DSH launch operation). Hub diagnostics ${JSON.stringify(errors)}. ${stderr}`,{cause:e});
+    }finally{await hub?.close();}
   }
   await assert.rejects(lstat(receipt),{code:'ENOENT'});assert.deepEqual(await readFile(paths.state),before);
   const names=(await readdir(paths.run)).filter(x=>x.startsWith('adopt-only.rejected-'));assert.equal(names.length,1);

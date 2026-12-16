@@ -13,10 +13,11 @@ const pin=(...parts)=>join(artifacts,...parts), store=pin('release','cleanroom',
 const pins={
   DSH_HUB_BOOTSTRAP_WIDGETS_ARCHIVE:pin('widgets-issue-3','pack-b6268d2','oh-my-bbff-widgets-1.0.17.tgz'),
   DSH_HUB_BOOTSTRAP_WIDGETS_SHA256:'30d310c97c4cd2cc3f6c292dd1836eb639cda1d582fe06124ebe89dff7d95205',
-  DSH_HUB_BOOTSTRAP_MEMORY_ARCHIVE:process.env.BBFF_GATE_MEMORY_FIXTURE??pin('next-gen-hub','pr13-manual-archive','release-10d8fff','oh-my-bbff-memory-1.0.15.tgz'),
+  DSH_HUB_BOOTSTRAP_MEMORY_ARCHIVE:process.env.BBFF_GATE_MEMORY_FIXTURE,
   DSH_HUB_BOOTSTRAP_MEMORY_SHA256:'551839f14ff189b3664202ff0c62e507790c35c55a1218cd5dc3464dd67ba117',
 };
 const sha=b=>createHash('sha256').update(b).digest('hex');
+if(!pins.DSH_HUB_BOOTSTRAP_MEMORY_ARCHIVE)throw Error('Set BBFF_GATE_MEMORY_FIXTURE to the pinned Memory test archive.');
 for(const key of ['MEMORY','WIDGETS'])if(sha(await readFile(pins[`DSH_HUB_BOOTSTRAP_${key}_ARCHIVE`]))!==pins[`DSH_HUB_BOOTSTRAP_${key}_SHA256`])throw Error('Fixture pin hash mismatch');
 const packageRx=/^(?:@(?:deepseek-ai|koromix)\/)?[a-z0-9][a-z0-9_.-]*$/;
 const published=new Map(), rows=JSON.parse(await readFile(pin('release','FINAL-RELEASE-MATRIX.json'),'utf8'));

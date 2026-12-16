@@ -34,16 +34,25 @@ test('native scoped registration shadows a host runtime duplicate and restores o
   assert.deepEqual((await ctx.skills.list()).map(item => item.name).sort(), RELEASE_SKILLS)
 })
 
-test('installed Creator dsh-doc catalog coexists with exactly eight Superpowers skills', async t => {
-  const ctx = await registry(t)
+test('the installed Creator catalog is preserved when exactly eight Superpowers skills are mounted', async t => {
+  const ctx = new Context()
+  new SkillRegistry(ctx)
+  t.after(() => ctx.fiber.dispose())
   const presetRoot = dirname(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-agent-preset'))))
   await ctx.plugin(filesystem, { includeDefaultRoots: false, bundledSkillDir: join(presetRoot, 'skills'), watch: false })
+  const stock = await ctx.skills.snapshot()
+  assert.equal(stock.complete, true)
+  assert(stock.skills.some(item => item.name === 'dsh-doc'))
+  const stockDefinitions = await Promise.all(stock.skills.map(item => ctx.skills.get(item.name)))
+
+  await ctx.plugin(entry)
   const snapshot = await ctx.skills.snapshot()
   assert.equal(snapshot.complete, true)
-  assert.deepEqual(snapshot.skills.map(item => item.name).sort(), [...RELEASE_SKILLS, 'dsh-doc'].sort())
-  const native = await ctx.skills.get('dsh-doc')
-  assert.notEqual(native.provider, 'oh-my-bbff-superpowers')
-  assert.equal(native.name, 'dsh-doc')
-  assert.match(renderSkillContent(native), /<skill_content name="dsh-doc">/)
-  for (const name of RELEASE_SKILLS) assert.equal((await ctx.skills.get(name)).provider, 'oh-my-bbff-superpowers')
+  assert.deepEqual(snapshot.skills.filter(item => item.provider !== entry.name), stock.skills)
+  assert.deepEqual(snapshot.skills.filter(item => item.provider === entry.name).map(item => item.name).sort(), RELEASE_SKILLS)
+  for (const native of stockDefinitions) {
+    const after = await ctx.skills.get(native.name)
+    assert.deepEqual(after, native)
+    assert(renderSkillContent(after).includes(`<skill_content name="${native.name}">`))
+  }
 })

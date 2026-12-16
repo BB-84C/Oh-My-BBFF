@@ -8,7 +8,7 @@ import {createCollabReader} from '../lib/collab.js'
 import {loadWidgetsClient} from './support/client-harness.mjs'
 import {createBindingStore} from '../../oh-my-bbff-team/lib/bindings.js'
 
-const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/widgets-idle/',import.meta.url))
+const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/bbff-test-fixtures/widgets-idle/',import.meta.url))
 
 test('known cold view does no timed stats, retries a first failure, and detects peer updates only on viewed reads',async t=>{
  await mkdir(scratch,{recursive:true});const dir=await mkdtemp(join(scratch,'idle-test-'));const listeners=new Map()

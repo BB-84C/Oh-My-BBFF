@@ -67,15 +67,23 @@ export const modelBlockers=error=>error?.status===409&&error.code?.startsWith('M
  * headers, backend URLs, or serialized raw config. */
 export function readProviderComposition(dump){
   if(typeof dump!=='string'||dump.length>4*1024*1024)throw unreadable();
-  const rows=listRows(decode(dump).contents.items), available=new Set(), selected=new Set();
-  let team=false,resident=null,uncertain=false;
+  const rows=listRows(decode(dump).contents.items), available=new Set(), selected=new Set(), providerRows=new Set();
+  let team=false,resident=null,uncertain=false,piEnabled=false;
   for(const row of rows){
     if(!enabled(row))continue;
     const name=row.get('name'), opts=row.get('config',true);
     if(name===pi){
+      piEnabled ||= !notKnown(row.get('disabled',true));
       const catalogue=row.getIn(['config','providers'],true);
       uncertain ||= !!(notKnown(opts)||notKnown(catalogue)||catalogue&&!isMap(catalogue)||notKnown(row.get('disabled',true)));
       for(const provider of providers(row))available.add(provider);
+    }
+    // 0.3 also supports independent provider rows for additive overlays.
+    // A row supplies the route, but only the primary pi-ai adapter serves it.
+    if(name===`${pi}/provider`){
+      const provider=row.getIn(['config','provider'],true);
+      if(id(provider?.value)&&!notKnown(provider)&&!notKnown(row.get('disabled',true)))providerRows.add(provider.value);
+      else uncertain=true;
     }
     // An external plugin declaring an LLM dependency or provider config may
     // register at runtime. Static absence is not proof against that source.
@@ -92,6 +100,7 @@ export function readProviderComposition(dump){
       resident={mode:isMap(opts)?opts.get('residentModelMode'):null,provider:isMap(opts)?opts.get('residentProvider'):null};
     }
   }
+  if(piEnabled)for(const provider of providerRows)available.add(provider);
   return {available,selected,resident,team,uncertain};
 }
 
@@ -119,7 +128,7 @@ export async function sharedTeamModelHints(home,readCatalogues){
     const roles=new Map();
     for(const role of saved.roles)if(id(role?.id)&&Array.isArray(role.models))roles.set(role.id,role.models);
     if(!roles.size)return [];
-    const catalogues=(await readCatalogues()).filter(Boolean), result=[];
+    const catalogues=(await readCatalogues()).filter(x=>x?.providers instanceof Set&&x.groups instanceof Map), result=[];
     for(const [role,models] of roles)for(const [i,tier] of models.entries()){
       const {provider,model}=tier??{};
       if(!id(provider)||typeof model!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,159}$/.test(model))continue;

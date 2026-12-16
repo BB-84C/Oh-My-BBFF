@@ -653,12 +653,24 @@
 
       <!-- This preference is separate from Start and Stop, which act now. -->
       <ul class="prefs" data-ref="prefs" hidden>
-        <li class="pref">
+        <li class="pref" data-ref="autoPref">
           <div class="pref-id">
             <p class="pref-name" data-ref="autoName">Start with the Hub</p>
             <p class="pref-line" data-ref="autoLine"></p>
           </div>
           <button class="switch" type="button" role="switch" aria-checked="false" data-pref="auto" data-ref="auto"><span class="switch-thumb" aria-hidden="true"></span></button>
+        </li>
+        <li class="pref" data-ref="publishPref" hidden>
+          <div class="pref-id">
+            <p class="pref-name" data-ref="publishName">Open from paired devices</p>
+            <p class="pref-line" data-ref="publishLine"></p>
+          </div>
+          <button class="switch" type="button" role="switch" aria-checked="false" data-pref="publish" data-ref="publish" hidden><span class="switch-thumb" aria-hidden="true"></span></button>
+          <div class="pref-url" data-ref="publishExample" hidden>
+            <p class="pref-line">Tailscale Serve example (run it yourself)</p>
+            <code data-ref="publishCommand"></code>
+            <button class="button button-small" type="button" data-pref="copy-publish" data-ref="copyPublish">Copy</button>
+          </div>
         </li>
       </ul>
 

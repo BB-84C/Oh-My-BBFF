@@ -8,7 +8,7 @@
 - insert:
     - id: bbff-memory-worker
       name: oh-my-bbff-memory/dreaming
-      inject: [webServer, tools, sessionPersistence]
+      inject: [webServer, tools, sessionPersistence, agents]
     - id: bbff-memory-worker-persistence
       name: oh-my-bbff-memory/profile-persistence
       config:

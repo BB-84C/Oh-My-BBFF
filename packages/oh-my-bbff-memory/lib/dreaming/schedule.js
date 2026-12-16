@@ -104,12 +104,16 @@ export function createResidentSchedule({ getSchedule, kernel, ensureSession, now
       return view()
     } catch (failure) { if (!closed) error = String(failure.message || failure);throw failure }
   }) }
-  async function run() {
+  async function run({ automaticFor } = {}) {
     stop();await queue;stop()
-    const state = kernel.readState().state
-    if (!state.scheduleTaskId) { await configure();stop() }
+    if (automaticFor === undefined && !kernel.readState().state.scheduleTaskId) { await configure();stop() }
     const id = kernel.readState().state.scheduleTaskId, schedule = api()
     if (!schedule) throw localeError(msg('error.nativeScheduleUnavailable'))
+    if (automaticFor !== undefined) {
+      if (id !== automaticFor) return { id: automaticFor, code: 'schedule_not_active' }
+      const task = await schedule.view({ id });stop()
+      if (task?.id !== id || task.status !== 'active' || kernel.readState().state.scheduleTaskId !== id) return { id, code: 'schedule_not_active' }
+    }
     if (!id) throw localeError(msg('error.nativeScheduleNotAdopted'))
     stop();return schedule.run({ id })
   }

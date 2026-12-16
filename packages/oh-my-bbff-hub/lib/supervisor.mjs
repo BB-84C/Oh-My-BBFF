@@ -18,8 +18,9 @@ const startCauses={
   SHARED_HOME_UNVERIFIED:'The installed bundles could not be checked for shared-home compatibility.',SHARED_HOME_UNSAFE:'An installed bundle does not support safe shared-home use.',
   MEMORY_ROLE_INCOMPATIBLE:'The installed Memory role could not be verified.',UNSUPPORTED:'This machine cannot verify the native DSH process.',
   ACTION_PENDING:'Another profile action has not finished.',START_PROFILE_UNAVAILABLE:'The profile directory could not be verified.',
-  START_RUNTIME_UNSUPPORTED:'The installed DSH version could not be verified.',START_LAUNCH_UNVERIFIED:'The new generation is awaiting exact identity verification.',
+  START_RUNTIME_UNSUPPORTED:'The installed DSH version could not be verified.',START_NODE_UNSUPPORTED:'DSH 0.3 requires a supported Node version (^24.22.3 || >=26.13.1).',START_LAUNCH_UNVERIFIED:'The new generation is awaiting exact identity verification.',
   START_ENDPOINT_UNVERIFIED:'The process is present but its endpoint did not become ready.',
+  START_PROCESS_EXITED:'The verified DSH process exited before its endpoint became ready.',
   LAUNCHD_START_UNVERIFIED:'The macOS LaunchAgent is not yet verified. Check dsh bbff-hub status.',
   LAUNCHD_START_REFUSED:'macOS did not start the LaunchAgent. Check System Settings → General → Login Items & Extensions (Allow in Background), then retry.',
   LAUNCHD_CLEANUP_UNVERIFIED:'The macOS LaunchAgent cleanup could not be verified. Check dsh bbff-hub status.',
@@ -32,21 +33,23 @@ const transient=new Set(['CONFLICT','PORT_CONFLICT','START_CENSUS_UNAVAILABLE','
 const waits=[2000,5000,10000];
 const exitCodes=new Set(['PROCESS_EXITED','PROCESS_BIRTH_MISMATCH','LAUNCH_NOT_OBSERVED']);
 
-export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=Date.now,memoryLimit=0,startupMs=45_000,stableMs=60_000}={}) {
+export const DSH_STARTUP_MS=180_000;
+export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=Date.now,memoryLimit=0,startupMs=DSH_STARTUP_MS,stableMs=60_000}={}) {
   const row=()=>store.snapshot().instances[profile];
-  let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false, verificationFailures=0, competingPids=[],lastStop=null;
+  let status='STOPPED', lastError=null, pending=null, busy=false, closed=false, firstProbe=null, hasBeenHealthy=false, healthySince=null, failures=0, over=0, rss=null, memoryAlert=false, verificationFailures=0, competingPids=[],lastStop=null;
   const iso=n=>new Date(n).toISOString();
   const update=fn=>store.update(fn,profile);
-  const resetObservations=()=>{firstProbe=now();healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;verificationFailures=0;competingPids=[];};
+  const resetObservations=()=>{firstProbe=now();hasBeenHealthy=false;healthySince=null;failures=0;over=0;rss=null;memoryAlert=false;verificationFailures=0;competingPids=[];};
   const clear=(r)=>{r.launch=null;r.process=null;r.operation=null;};
   const retire=async r=>{if(r.launch)await ops.retire?.(r);};
   const conflict=message=>{status='CONFLICT';lastError=message;};
   let blocked=null;
   async function issue(raw,phase,{recheck=false,detail}={}){
-    const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row(), generation=r.launch?.generation??null;
+    const code=Object.hasOwn(startCauses,raw)?raw:'START_UNVERIFIED', r=row();
+    const generation=(code==='START_PROCESS_EXITED'?r.lastExit:r.launch)?.generation??null;
     const attempts=blocked?.generation===generation?blocked.attempts+1:1;
     const wait=recheck&&transient.has(code)?waits[attempts-1]:undefined, at=now();
-    const explanation=(code==='CONFLICT'||code.startsWith('MODEL_'))&&typeof detail==='string'&&detail.length<270?detail.replace('. Stop the competing process','; stop the competing process'):startCauses[code];
+    const explanation=(code==='CONFLICT'||code==='START_NODE_UNSUPPORTED'||code.startsWith('MODEL_'))&&typeof detail==='string'&&detail.length<270?detail.replace('. Stop the competing process','; stop the competing process'):startCauses[code];
     const record={code,phase,atUtc:iso(at),generation,message:`${wait!==undefined?'Start deferred':'Start not verified'}: ${explanation}`,...(wait!==undefined?{retryAtUtc:iso(at+wait)}:{})};
     if(recheck)blocked={generation,attempts,next:wait===undefined?Infinity:at+wait};
     await update(x=>{x.startIssue=record;});lastError=record.message;return record;
@@ -126,10 +129,11 @@ export function makeSupervisor({store,ops,profile='web',exclusive=fn=>fn(),now=D
         delete x.startIssue;
         if(persist&&x.launch?.generation===gen)x.lastModelProviders={generation:gen,ids:modelIds};
       });
-      failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});
+      hasBeenHealthy=true;failures=0;healthySince??=now();status='READY';lastError=null;if(r.retry.consecutiveFailures&&now()-healthySince>=stableMs)await update(x=>{x.retry=zeroRetry();x.lastFailure=null;});
     }
-    else{healthySince=null;failures++;const booting=(status==='STARTING'||status==='STOPPED')&&now()-firstProbe<startupMs;
-      status=booting?'STARTING':sample.outageConfirmed||failures>=3||status==='UNHEALTHY'?'UNHEALTHY':status;
+    else{healthySince=null;failures++;
+      if(!hasBeenHealthy)status=now()-firstProbe<startupMs?'STARTING':'UNHEALTHY';
+      else if(sample.outageConfirmed||failures>=3)status='UNHEALTHY';
       if(status==='UNHEALTHY')lastError='DSH is alive but the native web probe is not responding';}
   }
   let probeWork=null, actionWork=null;

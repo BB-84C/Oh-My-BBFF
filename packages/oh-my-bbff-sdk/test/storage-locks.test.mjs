@@ -10,7 +10,7 @@ import {once} from 'node:events';
 import {withFileLock,withFileLockSync} from '../storage-atomic.js';
 
 const moduleUrl=new URL('../storage-atomic.js',import.meta.url);
-const cap=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/multi-profile/widgets/sdk-lock-tests/',import.meta.url));
+const cap=fileURLToPath(new URL('../../../../.dsh/artifacts/bbff-test-fixtures/multi-profile/widgets/sdk-lock-tests/',import.meta.url));
 const fixture=async()=>{await mkdir(cap,{recursive:true});return mkdtemp(join(cap,'fixture-'));};
 const hash=rec=>createHash('sha256').update(rec).digest('hex').slice(0,16);
 const err=code=>Object.assign(Error(code),{code});

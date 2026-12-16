@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Superpowers
 
+## 1.2.0 — DeepSeek Harness 0.3
+
+- Run the bundled skills against the DSH 0.3 skill runtime. Match DSH 0.3's supported Node.js versions for package checks.
+
 ## 1.0.1 — shared-home compatibility
 
 - Declares shared-home compatibility to Oh-My-BBFF Hub. Superpowers reads skills from the bundle and does not write to the shared DSH home.

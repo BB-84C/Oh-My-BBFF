@@ -5,7 +5,8 @@ import { dirname, join, resolve, basename } from 'node:path'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createRequire } from 'node:module'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
+import fs from 'node:fs'
 import { Readable } from 'node:stream'
 import { hostname } from 'node:os'
 import * as legacy from '../index.js'
@@ -15,8 +16,19 @@ import { commitStage, stageChange } from '../lib/dreaming/changes.js'
 import { dreamingPaths } from '../lib/dreaming/state.js'
 import { recordCandidateDecision } from '../lib/dreaming/candidates.js'
 
-const base = resolve(process.env.BBFF_TEST_ARTIFACTS || fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/p3-memory', import.meta.url)))
+const base = resolve(process.env.BBFF_TEST_ARTIFACTS || fileURLToPath(new URL('../../../../.dsh/artifacts/bbff-test-fixtures/p3-memory', import.meta.url)))
 assert.equal(basename(base), 'p3-memory')
+
+// Model the Host inclusion boundary; the SDK's AgentToolRegistry itself is native.
+function fixtureToolHost() {
+  let source
+  const tools = { include(next){source=next;return()=>{source=undefined}}, get:(name, agent)=>source?.get(name, agent), getAll:agent=>source?.getAll(agent)??[], restrict:()=>()=>{}, guard:()=>()=>{} }
+  return { tools, effect: fn => fn() }
+}
+const executePrivate = (tools, agent, name, args) => {
+  const definition = tools.get(name, agent)
+  return definition.execute(args, { agent, definition })
+}
 
 if (process.argv[2] === 'writer') {
   const [home, label] = process.argv.slice(3)
@@ -63,6 +75,26 @@ if (process.argv[2] === 'writer') {
     const req = Readable.from([]);req.url=route.path+query;req.method='GET';Object.assign(req,properties)
     const res={setHeader(){},end(body){this.data=JSON.parse(body)}};await route.handler(req,res);return res
   }
+  test('Memory contains an Agent hook registration fault and does not stop later serial creation listeners', async t => {
+    const home=fixture(t), before=process.env.DSH_HOME, events=new Map(), warnings=[]
+    process.env.DSH_HOME=home;t.after(()=>{if(before===undefined) delete process.env.DSH_HOME;else process.env.DSH_HOME=before})
+    const ctx=stub({root:home,state:{},registrations:{tools:[],inject:[],events:[]},route:{},persistence:{memoryProfileRole:'interactive'}})
+    ctx.on=(name,fn)=>{events.set(name,fn);return()=>events.delete(name)}
+    ctx.logger.warn=text=>warnings.push(text)
+    const {apply}=await import('../interactive.js'), dispose=apply(ctx)
+    try {
+      const attachFault={id:'fixture-attach-fault',ctx:{on(){throw Error('fixture registration failed')}}}
+      let later=0
+      const ordered=[events.get('agent/created'),()=>{later++}]
+      for(const listener of ordered) if(await listener({agent:attachFault})!==undefined)break
+      assert.equal(later,1)
+      assert(warnings.some(warning=>warning.includes('fixture registration failed')))
+      let installed=0
+      const healthy={id:'fixture-attach-ok',ctx:{on(){installed++;return()=>{}}}}
+      assert.equal(await events.get('agent/created')({agent:healthy}),undefined)
+      assert.equal(installed,1)
+    } finally { await dispose() }
+  })
   test('interactive entry cannot start a Resident for an existing persisted task; legacy remains opt-out compatible', async t => {
     const home = fixture(t), oldHome = process.env.DSH_HOME;process.env.DSH_HOME = home
     t.after(() => { if (oldHome === undefined) delete process.env.DSH_HOME;else process.env.DSH_HOME = oldHome })
@@ -146,8 +178,16 @@ if (process.argv[2] === 'writer') {
     fixtureArmed(paths,'fixture-resident','fixture-task');writeFileSync(paths.statePath,JSON.stringify({residentSessionId:'fixture-resident',scheduleTaskId:'fixture-task'}))
     const dispose=entry.apply(ctx,{...workerConfig,dreamEnabled:false})
     try {
-      const command={action:'wake',confirm:true}, fromLoopback={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+      const command={action:'wake',confirm:true}, fromLoopback={socket:{remoteAddress:'127.0.0.1',localPort:54321},headers:{host:'127.0.0.1:54321',authorization:'Bearer fixture-private-token'}}
       assert.equal(process.env.BBFF_DREAMING_CONTROL_TOKEN,undefined)
+      assert.equal(route.value.kind,'exact');assert.equal(route.value.path,entry.CONTROL_PATH)
+      assert.equal(route.value.auth,'anonymous','only this dedicated route uses its own bearer in place of browser authorization')
+      assert.equal((await get(route.value,'',fromLoopback)).statusCode,200)
+      for (const headers of [{authorization:'Bearer wrong'},{host:'localhost:54321'},{host:'127.0.0.1:54322'},{host:undefined},{origin:''},{forwarded:''},{'x-forwarded-for':''},{'tailscale-user-login':''}]) {
+        const response=await get(route.value,'',{...fromLoopback,headers:{...fromLoopback.headers,...headers}})
+        assert.equal(response.statusCode,403,JSON.stringify(headers));assert.equal(response.data.code,'control-denied')
+      }
+      assert.equal((await get(route.value,'',{...fromLoopback,socket:{...fromLoopback.socket,remoteAddress:'192.0.2.10'}})).statusCode,403)
       assert.equal((await post(route.value,'{',fromLoopback,true)).statusCode,400)
       assert.equal((await post(route.value,{action:'configure',confirm:true,settings:{wakeIntervalHours:'not a duration'}},fromLoopback)).statusCode,400)
       assert.equal((await post(route.value,command)).statusCode,403)
@@ -157,6 +197,11 @@ if (process.argv[2] === 'writer') {
       await assert.rejects(listeners['schedule/resolve-agent']('ordinary',()=>assert.fail('native fallback called')),/foreign session/)
       assert.deepEqual(roles,[])
     } finally { await dispose() }
+    const reapplied=entry.apply(ctx,{...workerConfig,dreamEnabled:false})
+    try {
+      const previousBearer={socket:{remoteAddress:'127.0.0.1',localPort:54321},headers:{host:'127.0.0.1:54321',authorization:'Bearer fixture-private-token'}}
+      assert.deepEqual((await get(route.value,'',previousBearer)).data,{ok:false,code:'control-denied'},'the consumed generation bearer is not available to a re-applied plugin')
+    } finally { await reapplied() }
   })
   test('uncommissioned worker stays inert even with owner auto-wake and rotation enabled', async t => {
     const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
@@ -181,7 +226,7 @@ if (process.argv[2] === 'writer') {
     }}
     const presets={register(){return ()=>{}},mount(){},presetForSession(){return savedPreset},select(){throw Error('forbidden native preset rewrite')}}
     const services={schedule,agents,agentPresets:presets,agentDefaultModel:{currentSelection(){counts.defaults++;throw Error('forbidden fallback')}},llm:{async resolveCallConfig(selected){counts.lookup++;assert.deepEqual(selected,ownedRoute);if(!routeAvailable)throw Error('private adapter diagnostic');return selected}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){route.value=row;return ()=>{}}}}
-    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){listeners[key]=fn;return()=>{delete listeners[key]}}}, local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){listeners[key]=fn;return()=>{delete listeners[key]}}}, local={socket:{remoteAddress:'127.0.0.1',localPort:54321},headers:{host:'127.0.0.1:54321',authorization:'Bearer fixture-private-token'}}
     const config={commissioningId,commissioningResume:true}
     let dispose=entry.apply(ctx,config)
     const restart = async next => { await dispose();process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token';dispose=entry.apply(ctx,next) }
@@ -239,20 +284,24 @@ if (process.argv[2] === 'writer') {
     const home=fixture(t), previousHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
     t.after(()=>{for(const [key,value] of [['DSH_HOME',previousHome],['BBFF_DREAMING_CONTROL_TOKEN',oldToken]])if(value===undefined)delete process.env[key];else process.env[key]=value})
-    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), events={}, hooks={}, definitions=new Map(), http={}
+    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), events={}, hooks={}, http={}, {tools,effect}=fixtureToolHost()
     const id='fixture-resident', taskId='fixture-task', checkpoint={at:42,sessions:{other:{cursor:1,byteOffset:0,complete:true}}}
     fixtureArmed(paths,id,taskId);writeFileSync(paths.statePath,JSON.stringify({residentSessionId:id,scheduleTaskId:taskId,checkpoint}))
     const sourceRoute={provider:'fixture-owner',model:'fixture-model',reasoningEffort:'high'}, cancellations=[]
     let controller=new AbortController()
-    const tools={restrict:()=>()=>{},guard:()=>()=>{},register(def){definitions.set(def.name,def);return ()=>definitions.delete(def.name)},get:name=>definitions.get(name)}
     const prompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
-    const agentCtx={get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(name,fn){hooks[name]=fn;return ()=>{delete hooks[name]}},effect(){return ()=>{}}}
+    const agentCtx={tools,get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(name,fn){hooks[name]=fn;return ()=>{delete hooks[name]}},effect(){return ()=>{}}}
     const agent={id,ctx:agentCtx,session:{id},model:{current:()=>sourceRoute,select(route){assert.deepEqual(route,sourceRoute)}},cancel(cause){cancellations.push(cause);controller.abort()}}
     const task={id:taskId,status:'paused',target:{kind:'session',sessionId:id},title:'BBFF Dreaming Resident 🌙'}, schedule={view:async()=>task,create:()=>assert.fail('must not create'),edit:()=>assert.fail('must not reschedule'),run:()=>assert.fail('must not replay')}
-    const agents={get:()=>undefined,list:()=>[],create:()=>assert.fail('must not replace'),async resume({setup}){await setup(agentCtx,agent);return {agent,async dispose(){}}}}
-    const services={agents,schedule,agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}}}
-    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
-    const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+    let live
+    const agents={get:requested=>requested===id?live:undefined,list:()=>live?[live]:[],create:()=>assert.fail('must not replace'),async resume({setup}){await setup(agentCtx,agent);live=agent;return {agent,async dispose(){live=undefined}}}}
+    const services={agents,schedule,agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'},composedPreset(){return 'oh-my-bbff-memory-dreaming'}},sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}}}
+    const ctx={tools,agents,effect,get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){
+      const before=events[name]
+      events[name]=before?(...args)=>{before(...args);fn(...args)}:fn
+      return ()=>{events[name]=before}
+    }}
+    const local={socket:{remoteAddress:'127.0.0.1',localPort:54321},headers:{host:'127.0.0.1:54321',authorization:'Bearer fixture-private-token'}}
     const storageRoot=join(home,'profiles','fixture','storages');mkdirSync(storageRoot,{recursive:true})
     writeFileSync(join(storageRoot,'workspace.json'),JSON.stringify({unit:{name:'workspace',version:2},global:{initialized:true,workspaceIds:[],archivedSessionIds:[]},tables:{workspaces:{}}}))
     const dreamingArchivePolicy={schemaVersion:1,defaultProfile:'fixture',workspaceRules:[],workProfiles:[{name:'fixture',storageRoot}]}
@@ -276,14 +325,14 @@ if (process.argv[2] === 'writer') {
       assert.equal((await step(1,1,'receipt-loop')).kind,'enter')
       assert.equal(await lastRun(),null,'an in-flight review is not a result')
       const runId=JSON.parse(readFileSync(paths.statePath,'utf8')).activeRun.runId
-      const staged=await definitions.get('dream_stage').execute({file:'fixture-draft.md',content:'# Candidate',reason:'fixture',evidence:'fixture'})
+      const staged=await executePrivate(tools,agent,'dream_stage',{file:'fixture-draft.md',content:'# Candidate',reason:'fixture',evidence:'fixture'})
       assert.equal(staged.staged.changed,1)
       for(let i=2;i<=3;i++)assert.equal((await step(1,i)).kind,'enter')
       assert.equal((await step(1,4)).kind,'reject');assert.equal(calls,3)
       const blocked=JSON.parse(readFileSync(paths.statePath,'utf8'))
       assert.deepEqual(blocked.checkpoint,checkpoint);assert.equal(blocked.scheduleLastMessageId,'receipt-loop');assert.equal(blocked.lastCommitAt,null)
       assert.equal(blocked.activeRun.runId,runId);assert.equal(existsSync(join(paths.memoryRoot,'fixture-draft.md')),false)
-      assert.equal(await definitions.get('dream_status').execute({}).then(s=>s.staging.changed),1)
+      assert.equal(await executePrivate(tools,agent,'dream_status',{}).then(s=>s.staging.changed),1)
       const health=(await get(http.value,'',local)).data.health
       assert.deepEqual(health,{code:'wake-budget-exceeded',at:blocked.wakeBudget.exhaustedAt})
       const loopEnd=turnEnd(1,{kind:'blocked'}), loop=await lastRun()
@@ -303,8 +352,8 @@ if (process.argv[2] === 'writer') {
       assert.equal((await get(http.value,'',local)).data.health.code,'wake-budget-exceeded')
       controller=new AbortController()
       assert.equal((await step(4,1,'receipt-normal')).kind,'enter')
-      await definitions.get('dream_delta').execute({});assert.equal((await step(4,2)).kind,'enter')
-      await definitions.get('dream_commit').execute({note:'No-change fixture'})
+      await executePrivate(tools,agent,'dream_delta',{});assert.equal((await step(4,2)).kind,'enter')
+      await executePrivate(tools,agent,'dream_commit',{note:'No-change fixture'})
       const normal=JSON.parse(readFileSync(paths.statePath,'utf8'))
       assert.ok(normal.lastCommitAt);assert.equal(normal.activeRun,null);assert.equal(calls,8)
       assert.equal((await get(http.value,'',local)).data.health.code,null)
@@ -315,8 +364,8 @@ if (process.argv[2] === 'writer') {
       turnEnd(4,{kind:'blocked'})
       assert.equal((await lastRun()).reasonCode,'wake-budget-exceeded')
       assert.equal((await step(5,1,'receipt-ok')).kind,'enter')
-      await definitions.get('dream_delta').execute({})
-      await definitions.get('dream_commit').execute({note:'Second no-change review'})
+      await executePrivate(tools,agent,'dream_delta',{})
+      await executePrivate(tools,agent,'dream_commit',{note:'Second no-change review'})
       assert.equal((await step(5,2)).kind,'enter')
       const end=turnEnd(5,{kind:'completed'}), good=await lastRun()
       assert.deepEqual(good,{startedAt:JSON.parse(readFileSync(paths.statePath,'utf8')).lastWakeAt,endedAt:end,outcome:'ok',wakeBudget:{used:2,limit:3}})
@@ -344,12 +393,12 @@ if (process.argv[2] === 'writer') {
       assert.equal(interrupted.reasonCode,'interrupted');assert.equal(interrupted.outcome,'failed')
       await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
       assert.equal((await step(9,1,'receipt-clock')).kind,'enter')
-      await definitions.get('dream_commit').execute({note:'Clock moved back'})
+      await executePrivate(tools,agent,'dream_commit',{note:'Clock moved back'})
       const started=JSON.parse(readFileSync(paths.statePath,'utf8')).lastWakeAt
       turnEnd(9,{kind:'completed'},started-1)
       assert.deepEqual(await lastRun(),{startedAt:started,endedAt:started,outcome:'ok',wakeBudget:{used:1,limit:3}})
       assert.equal((await step(10,1,'receipt-no-event-time')).kind,'enter')
-      await definitions.get('dream_commit').execute({note:'Native event has no time'})
+      await executePrivate(tools,agent,'dream_commit',{note:'Native event has no time'})
       turnEnd(10,{kind:'completed'},null)
       assert.equal((await lastRun()).outcome,'ok')
       await dispose()
@@ -370,29 +419,63 @@ if (process.argv[2] === 'writer') {
       assert.equal(recovered.reasonCode,'interrupted');assert.equal(recovered.startedAt,startedAt)
       assert.deepEqual(recovered.wakeBudget,{used:2,limit:3});assert.ok(recovered.endedAt>=startedAt)
       assert.deepEqual(JSON.parse(readFileSync(paths.statePath,'utf8')).activeRun,marker.activeRun,'evidence remains available')
+
+      await events['schedule/resolve-agent'](id,()=>assert.fail('wrong agent'))
+      assert.equal((await step(11,1,'receipt-dispose-on-release')).kind,'enter')
+      await executePrivate(tools,agent,'dream_stage',{file:'committed-before-release.md',content:'# Committed',reason:'fixture',evidence:'fixture'})
+      const readState=()=>JSON.parse(readFileSync(paths.statePath,'utf8'))
+      const expectedCheckpoint=JSON.parse(readFileSync(paths.deltaPath,'utf8')).nextCheckpoint
+      assert(readState().activeRun)
+      const original=fs.promises.unlink, lock=join(paths.dreamingRoot,'mutation.lock'), file=join(paths.memoryRoot,'committed-before-release.md')
+      let released=false, stateAtRelease
+      fs.promises.unlink=async path=>{
+        if(path===lock){
+          assert.equal(readFileSync(file,'utf8'),'# Committed','publication precedes disposal')
+          stateAtRelease=readState()
+          released=true;await dispose()
+        }
+        return original(path)
+      };syncBuiltinESMExports()
+      try { assert.equal((await executePrivate(tools,agent,'dream_commit',{note:'Interrupt during lock release'})).changed,true) }
+      finally { fs.promises.unlink=original;syncBuiltinESMExports() }
+      assert.equal(released,true);assert(stateAtRelease.lastCommitAt);assert.equal(stateAtRelease.activeRun,null)
+      assert.deepEqual(stateAtRelease.checkpoint,expectedCheckpoint)
+      const committed=readState();assert.equal(committed.activeRun,null);assert.equal(committed.lastRun.outcome,'ok');assert.equal(committed.execution.phase,'committed')
     } finally { await dispose() }
+  })
+  test('automatic post-rotation delivery skips native pause while Wake now is an explicit override', async () => {
+    const {createResidentSchedule}=await import('../lib/dreaming/schedule.js')
+    const id='native-resident', rec={id,status:'paused'}, calls=[]
+    const native={view:async()=>rec,create(){assert.fail('Do not create a replacement schedule')},edit(){assert.fail('Do not edit owner activation')},run:async request=>{calls.push(request.id);return rec}}
+    const kernel={readState:()=>({state:{scheduleTaskId:id}})}
+    const schedule=createResidentSchedule({getSchedule:()=>native,kernel})
+    assert.equal((await schedule.run({automaticFor:id})).code,'schedule_not_active')
+    assert.deepEqual(calls,[])
+    assert.equal((await schedule.run()).id,id)
+    assert.deepEqual(calls,[id])
+    rec.status='active';assert.equal((await schedule.run({automaticFor:id})).id,id)
+    assert.deepEqual(calls,[id,id])
   })
   test('versioned private worker management validates owner commands and reports actual application', async t => {
     const home=fixture(t), oldHome=process.env.DSH_HOME, oldToken=process.env.BBFF_DREAMING_CONTROL_TOKEN
     process.env.DSH_HOME=home;process.env.BBFF_DREAMING_CONTROL_TOKEN='fixture-private-token'
     t.after(()=>{for(const [key,value] of [['DSH_HOME',oldHome],['BBFF_DREAMING_CONTROL_TOKEN',oldToken]])if(value===undefined)delete process.env[key];else process.env[key]=value})
-    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), events={}, definitions=new Map(), http={}
+    const entry=await import('../dreaming.js'), paths=dreamingPaths({home}), events={}, http={}, {tools,effect}=fixtureToolHost()
     const id='fixture-resident', taskId='fixture-task', route0={provider:'fixture-owner',model:'initial',reasoningEffort:'high'}, route1={provider:'fixture-owner',model:'replacement',reasoningEffort:'high'}
     fixtureArmed(paths,id,taskId);writeFileSync(paths.statePath,JSON.stringify({residentSessionId:id,scheduleTaskId:taskId,scheduleIntervalHours:6,execution:{actualRoute:route0}}))
     mkdirSync(join(paths.candidateRoot,'session-fixture'),{recursive:true})
     writeFileSync(join(paths.candidateRoot,'session-fixture','review.md'),'Untrusted fixture candidate text.')
     let selected=route0, refuseScheduleEdit=true, status='idle', nativeStatus='paused', updates=0, revision='r1', target=id, replacements=0, failCreate=false, unlistedChecks=0
     const task=()=>({id:taskId,kind:'rrule',rrule:`DTSTART:20261201T020000Z\nRRULE:FREQ=MINUTELY;INTERVAL=${revision==='r1'?360:240}`,status:nativeStatus,updatedAt:revision,target:{kind:'session',sessionId:target},title:'BBFF Dreaming Resident 🌙'})
-    const tools={restrict:()=>()=>{},guard:()=>()=>{},register(def){definitions.set(def.name,def);return ()=>definitions.delete(def.name)},get:name=>definitions.get(name)}
     const prompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
-    const agentCtx={get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(){return ()=>{}},effect(){return ()=>{}}}
+    const agentCtx={tools,get:key=>({tools,systemPrompt:prompt})[key],reflect:{trace:x=>x},on(){return ()=>{}},effect(){return ()=>{}}}
     function makeAgent(id) { return {id,ctx:agentCtx,session:{id},get status(){return status},model:{current:()=>selected,select(route){selected=route}}} }
     let agent=makeAgent(id)
     const services={agents:{get:requested=>requested===agent.id?agent:undefined,list:()=>[agent],async create({sessionId,agentOptions,setup}){
       assert.equal(revision,'r2');assert.deepEqual(agentOptions,route1)
       if(failCreate)throw new Error('fixture replacement cannot be created')
       replacements++;agent=makeAgent(sessionId);await setup(agentCtx,agent);return {agent,async dispose(){}}
-    },resume(){assert.fail('Resident already live')}},agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'}},
+    },resume(){assert.fail('Resident already live')}},agentPresets:{register(){return ()=>{}},mount(){},presetForSession(){return 'oh-my-bbff-memory-dreaming'},composedPreset(){return 'oh-my-bbff-memory-dreaming'}},
       schedule:{view:async()=>task(),create(){assert.fail('must not replace the existing native task')},run(){assert.fail('configuration must not trigger a wake')},async edit(r){
         assert.equal(r.id,taskId);assert.equal(r.expectedUpdatedAt,revision);updates++
         if(Object.hasOwn(r.patch,'active')) nativeStatus=r.patch.active?'active':'paused'
@@ -404,8 +487,8 @@ if (process.argv[2] === 'writer') {
       sessionPersistence:{memoryProfileRole:'dreaming'},webServer:{register(row){http.value=row;return ()=>{}}},llm:{listProviders:()=>[{id:'fixture-owner',name:'Fixture',secret:'never-project'}],listModels:async()=>[{id:'initial',name:'Initial'},{id:'replacement',name:'Replacement'}],
         async resolveModelInfo(provider,model){assert.equal(provider,'fixture-owner');return {provider,id:model,reasoning:{efforts:[{id:'high',name:'High'}],defaultEffort:'high'}}},
         async resolveCallConfig(choice){if(choice.model==='unregistered')unlistedChecks++;return choice}}}
-    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
-    const local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+    const ctx={tools,agents:services.agents,effect,get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(name,fn){events[name]=fn;return ()=>{delete events[name]}}}
+    const local={socket:{remoteAddress:'127.0.0.1',localPort:54321},headers:{host:'127.0.0.1:54321',authorization:'Bearer fixture-private-token'}}
     const config={...workerConfig,dreamAutoWake:false,rotationEnabled:false};let dispose=entry.apply(ctx,config)
     const command=(command,args={},auth=local)=>post(http.value,{action:'manage',version:1,command,...args},auth)
     const view=async()=>{const r=await command('view');assert.equal(r.statusCode,200);return r.data.result}
@@ -496,16 +579,16 @@ if (process.argv[2] === 'writer') {
       if(refusal && state.rotation?.phase==='created') {refusal=false;throw Object.assign(new Error('injected publication failure'),{code:'EPERM'})}
       return successfulWrite(state)
     }
-    const agents=new Map(), scopes=new Map()
+    const agents=new Map(), scopes=new Map(), {tools,effect}=fixtureToolHost()
     function agent(id){
-      const definitions=new Map(), tools={restrict:()=>()=>{},guard:()=>()=>{},register(x){definitions.set(x.name,x);return()=>definitions.delete(x.name)},get:x=>definitions.get(x)}, systemPrompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
-      const a={id,session:{id},status:'idle',model:{current:()=>route,select(value){assert.deepEqual(value,route);selections++}},ctx:{get:key=>({tools,systemPrompt})[key],on:()=>()=>{},effect:()=>()=>{},reflect:{trace:x=>x}}}
+      const systemPrompt={getSectionOrder:()=>0,getContextOrder:()=>0,section:()=>()=>{},context:()=>()=>{}}
+      const a={id,session:{id},status:'idle',model:{current:()=>route,select(value){assert.deepEqual(value,route);selections++}},ctx:{tools,get:key=>({tools,systemPrompt})[key],on:()=>()=>{},effect:()=>()=>{},reflect:{trace:x=>x}}}
       agents.set(id,a);return a
     }
     agent(original)
     const native={id:taskId,status:'paused',title:'BBFF Dreaming Resident 🌙',target:{kind:'session',sessionId:original}}
-    const services={schedule:{view:async()=>native,create(){assert.fail('restore never creates a schedule')},edit(){assert.fail('restore never edits the schedule')},run(){assert.fail('restore never wakes the Resident')}},agentPresets:{register(){return()=>{}},mount(){},presetForSession(){return RESIDENT_PRESET}},agents:{get:id=>agents.get(id),list:()=>[...agents.values()],async create({sessionId,setup}){const a=agent(sessionId);await setup(a.ctx,a);return {agent:a,async dispose(){disposedCreated++;agents.delete(sessionId)}}},async resume({resumeSessionId,setup}){resumed.push(resumeSessionId);const a=agent(resumeSessionId);await setup(a.ctx,a);return {agent:a,async dispose(){agents.delete(resumeSessionId)}}}}}
-    const ctx={get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){scopes.set(key,fn);return()=>scopes.delete(key)}}
+    const services={schedule:{view:async()=>native,create(){assert.fail('restore never creates a schedule')},edit(){assert.fail('restore never edits the schedule')},run(){assert.fail('restore never wakes the Resident')}},agentPresets:{register(){return()=>{}},mount(){},presetForSession(){return RESIDENT_PRESET},composedPreset(){return RESIDENT_PRESET}},agents:{get:id=>agents.get(id),list:()=>[...agents.values()],async create({sessionId,setup}){const a=agent(sessionId);await setup(a.ctx,a);return {agent:a,async dispose(){disposedCreated++;agents.delete(sessionId)}}},async resume({resumeSessionId,setup}){resumed.push(resumeSessionId);const a=agent(resumeSessionId);await setup(a.ctx,a);return {agent:a,async dispose(){agents.delete(resumeSessionId)}}}}}
+    const ctx={tools,agents:services.agents,effect,get:key=>services[key],logger:{warn(){}},reflect:{trace:x=>x},on(key,fn){scopes.set(key,fn);return()=>scopes.delete(key)}}
     const runtime=()=>createDreamingResident({ctx,kernel,getSettings,worker:true,isArmed:()=>armed})
     let resident=runtime()
     try {
@@ -548,7 +631,7 @@ if (process.argv[2] === 'writer') {
     fixtureArmed(paths,id,task.id)
     const dispose=entry.apply(ctx,{...workerConfig,dreamAutoWake:false})
     try {
-      const request={action:'wake',confirm:true}, local={socket:{remoteAddress:'127.0.0.1'},headers:{authorization:'Bearer fixture-private-token'}}
+      const request={action:'wake',confirm:true}, local={socket:{remoteAddress:'127.0.0.1',localPort:54321},headers:{host:'127.0.0.1:54321',authorization:'Bearer fixture-private-token'}}
       const since=Date.now(), blocked=await post(route.value,request,local)
       assert.equal(blocked.statusCode,409)
       assert.deepEqual(blocked.data,{ok:false,code:'writer-held'})

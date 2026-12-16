@@ -14,7 +14,7 @@ import { createConfigStore } from '../lib/config-store.js'
 
 const worker = fileURLToPath(new URL('./shared-storage-worker.mjs', import.meta.url))
 const workspace = resolve(dirname(worker), '../../../..')
-const scratch = join(workspace, '.dsh', 'artifacts', 'next-gen-hub', 'multi-profile', 'team')
+const scratch = join(workspace, '.dsh', 'artifacts', 'bbff-test-fixtures', 'multi-profile', 'team')
 function fixture(t) {
   mkdirSync(scratch, { recursive: true })
   const home = mkdtempSync(join(scratch, 'process-test-'))

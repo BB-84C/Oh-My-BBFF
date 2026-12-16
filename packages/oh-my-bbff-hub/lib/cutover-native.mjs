@@ -153,8 +153,8 @@ async function readSettingsConnections(home,config){
   return effectiveConnections({legacy:config.legacyExposure,connections:config.connections,profile:config.profile},await readSettings(home));
 }
 
-export function cutoverNative({home,port,registration,adapter=platformAdapter(),env=process.env,portPolicy=readPublicPortPolicy}){
-  const {config,entry,exe}=registration, paths=partitionPaths(home), runner=nativeProfileRunner({home,entry,dshNode:exe,env});
+export function cutoverNative({home,port,registration,runtime,adapter=platformAdapter(),env=process.env,portPolicy=readPublicPortPolicy}){
+  const {config}=registration, {entry,exe}=runtime??registration, paths=partitionPaths(home), nativeProfile={home,entry,dshNode:exe,env}, runner=nativeProfileRunner(nativeProfile);
   async function profileFacts(input){
     const rows=JSON.parse(await runner(['profiles','list']));
     const facts={};
@@ -179,7 +179,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
     const state=validateState(await loadPartitionRecord(paths,hubPaths(home).state,{required:true}));
     if(isV2(state)||state.homeId!==b.restore.homeId||state.profile!==b.restore.profile||state.hubPort!==port)throw fail('UNDO_CUSTODY_UNVERIFIED','The legacy topology no longer matches Undo.');
     const archive=await inspectTerminalUndoStorage({home,activationId:b.activationId,migrationId:b.migrationId,custodyId:b.custodyId});
-    await inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:b.input.defaultProfile},{id:b.custodyId,rollbackId:b.custodyRollbackId,exact:false,journalPath:archive.profileState});
+    await inspectProfileCustody({...nativeProfile,sourceProfile:'web',targetProfile:b.input.defaultProfile},{id:b.custodyId,rollbackId:b.custodyRollbackId,exact:false,journalPath:archive.profileState});
     return archive;
   }
   const inlinePolicy={worker:'inline'}, inlineTemplate='work-template';
@@ -284,7 +284,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
       if(!prior){await requireOffline(inspectOffline,home);await vetPartitionPath(home,receipt,{file:true});await writeFile(receipt,JSON.stringify(record.previous)+'\n',{flag:'wx',mode:0o600});}
     }
     const installed=direction==='apply'?(inline?JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile])):await profileFacts(input)):null;
-    const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline};
+    const relocation={...nativeProfile,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline};
     const custody=direction==='apply'?await planProfileState(relocation):await loadPartitionRecord(paths,paths.profileState,{required:true}).then(x=>x.approval);
     if(direction==='rollback'&&inline)await verifyInlineProfileState(relocation,custody.id,await inlineBundleFacts(input));
     const custodyRollback=direction==='rollback'?await timeCutover('exact.rollback.profile-state',()=>planProfileStateRollback(relocation,custody.id)):null;
@@ -312,7 +312,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
   }
   async function boot(record,step,mark){
     const {cutoverInspector,applyHubCutover}=await import('./managed.mjs'), inspectOffline=cutoverInspector(adapter,{hubPort:port});
-    const b=record.exact, {input,own,overlays}=b, relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline,beforeMutation:mark};
+    const b=record.exact, {input,own,overlays}=b, relocation={...nativeProfile,sourceProfile:'web',targetProfile:input.defaultProfile,inspectOffline,beforeMutation:mark};
     const storage={home,ownership:own,memory:input.memory,profileStateId:b.custodyId,inspectOffline,beforeMutation:mark};
     const approved=(actual,expected,label)=>{if(actual!==expected)throw fail('STALE_PLAN',`${label} changed after confirmation.`);};
     await step('verify');await requireOffline(inspectOffline,home);
@@ -475,7 +475,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
       if(forward)await runner(['profiles','stock','web']);
       else await fileHash(join(home,'profiles','web','package.json'));
     });
-    await check('profile-custody','Original Web, raw inbox files and the allowlisted UI rows are in verified custody.',()=>inspectProfileCustody({home,entry,sourceProfile:'web',targetProfile:input.defaultProfile},{id:b.custodyId,rollbackId:forward?null:b.custodyRollbackId,exact,journalPath:archived?.profileState}));
+    await check('profile-custody','Original Web, raw inbox files and the allowlisted UI rows are in verified custody.',()=>inspectProfileCustody({...nativeProfile,sourceProfile:'web',targetProfile:input.defaultProfile},{id:b.custodyId,rollbackId:forward?null:b.custodyRollbackId,exact,journalPath:archived?.profileState}));
     await check('resident',forward?'Only the private worker owns the Resident and its commissioning state.':'The restored native Schedule owns the Resident and its latest receipt.',async()=>{
       const privateWorker=usesPrivateWorker(input.policy), id=b.own.residentTaskId;
       if(!id&&!privateWorker)return;
@@ -492,7 +492,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
       must(same(await overlayRead(input),b.overlays),'Common overlay contents differ from the exact approval.');
       if(!exact)return;
       if(!usesPrivateWorker(input.policy)){
-        const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile};
+        const relocation={...nativeProfile,sourceProfile:'web',targetProfile:input.defaultProfile};
         await verifyInlineProfileState(relocation,b.custodyId,await inlineBundleFacts(input));
         const facts=JSON.parse(await runner(['profiles','composition-facts',input.defaultProfile]));
         must(same(facts,b.installed),'Installed template facts do not match the exact approval.');
@@ -533,7 +533,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
     // Post-commit drift can close Undo without making the active topology
     // unhealthy. The strict same check remains a gate for offline recovery.
     if(report.ok&&forward&&!exact&&state.topology?.kept!==true&&!usesPrivateWorker(input.policy)){
-      const relocation={home,entry,sourceProfile:'web',targetProfile:input.defaultProfile};
+      const relocation={...nativeProfile,sourceProfile:'web',targetProfile:input.defaultProfile};
       try{
         await verifyInlineProfileState(relocation,b.custodyId,await inlineBundleFacts(input));
         report.undoAvailability={available:true};
@@ -550,7 +550,7 @@ export function cutoverNative({home,port,registration,adapter=platformAdapter(),
 
 /** Spawned only by the scheduler-owned Hub bootstrap; no request payload or
  * command-line can bypass the immutable on-disk cutover approval. */
-export async function runCutoverWorker({home,port,registration,serviceId,managedIdentity}){
+export async function runCutoverWorker({home,port,registration,serviceId,managedIdentity,runtime}){
   const j=cutoverJournal(home), adapter=platformAdapter();
   const record=await j.exclusive(async()=>{
     const r=await j.read();if(!['applying','rolling-back'].includes(r?.phase))return r;
@@ -567,7 +567,7 @@ export async function runCutoverWorker({home,port,registration,serviceId,managed
   });
   if(!['applying','rolling-back'].includes(record?.phase))return record;
   try{
-    const w=new Worker(new URL(import.meta.url),{workerData:{home,port,registration,serviceId,approval:record.plan.id,operation:record.operation.id}});
+    const w=new Worker(new URL(import.meta.url),{workerData:{home,port,registration,serviceId,runtime,approval:record.plan.id,operation:record.operation.id}});
     await new Promise((resolve,reject)=>{let acknowledged=false;w.once('message',m=>{acknowledged=m===true;});w.once('error',reject);w.once('exit',code=>{if(code||!acknowledged)reject(Error('The offline cutover worker did not verify its handoff.'));else resolve();});});
   }catch(e){
     await j.exclusive(async()=>{const old=await j.read();if(old?.operation.id===record.operation.id&&old.worker?.creationKey===record.worker.creationKey)await j.save(interruptedCutover(old,e));});
@@ -580,14 +580,14 @@ export function cutoverParentPredatesWorker(parent,worker){
 
 if(!isMainThread&&workerData){
   try{
-    const {home,port,registration,serviceId,approval,operation}=workerData, record=await cutoverJournal(home).read();
+    const {home,port,registration,serviceId,runtime,approval,operation}=workerData, record=await cutoverJournal(home).read();
     const {readManagement,nativeService}=await import('./managed.mjs');
     const saved=await readManagement(home), adapter=platformAdapter(), own=await adapter.inspect(process.pid);
     if(adapter.platform==='linux'||adapter.platform==='darwin'){
       if(!saved||saved.home!==registration.home||saved.taskName!==registration.taskName||!sameIdentity(own,record?.worker)||record?.plan.id!==approval||record?.operation.id!==operation||!record.accepted)throw Error('Invalid managed cutover handoff');
       const verify=adapter.platform==='darwin'?(await import('./darwin-service.mjs')).verifyDarwinHubInstance:(await import('./linux-service.mjs')).verifyLinuxHubInstance;
       await verify(saved,adapter,{port,serviceId});
-      const native=cutoverNative({home,port,registration:saved,adapter});
+      const native=cutoverNative({home,port,registration:saved,adapter,runtime});
       await executeCutover({home,apply:native.boot,rollback:native.boot,onError:e=>console.error(redactLog(e.message))});
       parentPort.postMessage(true);
     }else{
@@ -597,7 +597,7 @@ if(!isMainThread&&workerData){
       parent?.ownerId!==own.ownerId||parent.sessionId!==own.sessionId||!/[\\/]wscript\.exe$/i.test(parent.executable??'')||!parentArg.includes(home.toLowerCase())||!parentArg.includes('run-hidden.vbs')||!parentArg.includes(serviceId))throw Error('Invalid offline cutover handoff.');
     const task=await nativeService(saved)('status');
     if(task.installed!==true||task.enabled!==true||task.runtime?.running!==false)throw Error('The running cutover worker is not associated with the owned scheduled service.');
-    const native=cutoverNative({home,port,registration:saved,adapter});
+    const native=cutoverNative({home,port,registration:saved,adapter,runtime});
     await executeCutover({home,apply:native.boot,rollback:native.boot,onError:e=>console.error(redactLog(e.message))});
     parentPort.postMessage(true);
     }

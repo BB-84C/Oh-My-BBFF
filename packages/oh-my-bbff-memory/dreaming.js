@@ -17,11 +17,12 @@ import { createOwnerControl, MANAGE_VERSION } from './lib/dreaming/owner-control
 import { registerOwnedRoute } from './lib/owned-route.js'
 
 export const name = PACKAGE_NAME + '-worker'
-export const inject = ['webServer', 'tools', 'sessionPersistence']
+export const inject = ['webServer', 'tools', 'sessionPersistence', 'agents']
 export const CONTROL_PATH = '/' + PACKAGE_NAME + '/dreaming/control'
 const hash = text => createHash('sha256').update(text).digest()
 const loopback = address => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address)
 function takeControlToken() {
+  // The token is consumed once per process; re-applying without a restart returns 403 by design.
   const token = process.env.BBFF_DREAMING_CONTROL_TOKEN
   delete process.env.BBFF_DREAMING_CONTROL_TOKEN
   return token ? hash('Bearer ' + token) : null
@@ -40,8 +41,15 @@ export function apply(ctx, config = {}) {
   const resident = createResidentRuntime({ ctx, paths, settings, resolveRoot: root.resolve, sessionReads, sessionBudget, get, warn, worker: true, isArmed: () => commissioning.armed(), archivePolicy: config.dreamingArchivePolicy })
   const commissioning = createWorkerCommissioning({ paths, id: config.commissioningId, resume: config.commissioningResume, readState: () => resident.kernel.readState().state, getSchedule: () => get('schedule'), verifyRoute: resident.verifyCommissioningRoute, isClosed: () => closed })
   const manage = createOwnerControl({ resident, settings, file, legacy: config, get, isArmed: commissioning.armed, isClosed: () => closed })
-  const canControl = req => expected && loopback(req.socket?.remoteAddress) && !req.headers?.origin && typeof req.headers?.authorization === 'string' && timingSafeEqual(expected, hash(req.headers.authorization))
-  const web = get('webServer'), release = registerOwnedRoute(ctx, web, { kind:'exact', path:CONTROL_PATH, async handler(req, res) {
+  const canControl = req => {
+    const headers = req.headers, port = req.socket?.localPort
+    return expected && loopback(req.socket?.remoteAddress) && Number.isInteger(port) && headers?.host === `127.0.0.1:${port}` &&
+      !Object.hasOwn(headers, 'origin') && !Object.keys(headers).some(key => key === 'forwarded' || key.startsWith('x-forwarded-') || key.startsWith('tailscale-')) &&
+      typeof headers.authorization === 'string' && timingSafeEqual(expected, hash(headers.authorization))
+  }
+  // The private worker has no browser authorization service. Only this exact
+  // route reaches its own loopback/generation-bearer check without that service.
+  const web = get('webServer'), release = registerOwnedRoute(ctx, web, { kind:'exact', path:CONTROL_PATH, auth:'anonymous', async handler(req, res) {
     function respond(code, value) { res.statusCode=code;res.setHeader('content-type','application/json; charset=utf-8');res.setHeader('cache-control','no-store');res.end(JSON.stringify(value)) }
     if (closed) return respond(503, { ok:false, code:'unavailable' })
     if (!canControl(req)) return respond(403, { ok:false, code:'control-denied' })

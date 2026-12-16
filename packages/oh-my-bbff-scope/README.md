@@ -1,5 +1,7 @@
 # Oh-My-BBFF Scope
 
+> **Deprecated.** Scope is a legacy plugin for DSH 0.2.2 and is not included in the Oh-My-BBFF 1.2.x bundle. Do not install it on DSH 0.3. Use separate DSH profiles for workspace-specific tools, skills and MCP servers.
+
 Workspace availability rules for DeepSeek Harness. A single DSH profile shares its tools, MCP
 servers and skills across every workspace, so Scope lets you say which of them are available in
 which workspace. Rules are stored in the BBFF settings data and enforced when a session starts.
@@ -19,9 +21,7 @@ dsh plugin --profile <profile> add oh-my-bbff-scope
 
 Or in the DSH Web UI: **Plugins → Add plugin** → **Install** → **Enable now**.
 
-To install the whole family in one step, use the meta bundle instead:
-`dsh plugin --profile <profile> add oh-my-bbff`. It installs Widgets and this package together
-([oh-my-bbff](../oh-my-bbff/README.md)).
+Scope is a separate legacy install. The [Oh-My-BBFF bundle](../oh-my-bbff/README.md) no longer installs it.
 
 ## What you get
 

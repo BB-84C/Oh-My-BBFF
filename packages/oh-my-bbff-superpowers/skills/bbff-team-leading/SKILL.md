@@ -7,7 +7,7 @@ description: >
 # Team Lead Operational Protocol
 
 ## §1 Responsibility Boundary
-- **Native Identity:** The root is `lead`; members are named native subagents, with descendant paths such as `reviewer/checker`. Use the names returned by `list_agents` or `bbff_team_roster`.
+- **Native Identity:** The root is `lead`; members are named native subagents, with descendant paths such as `reviewer/checker`. Use native names from `bbff_team_roster` in a BBFF Team. Outside the Team, use `list_agents` if the native tool is exposed.
 - **Lead (You):** Owner communication, strategic direction, unadjudicated decision-making, integration state, and final claims. You define the roadmap and ensure cross-task consistency.
 - **Member:** Owns assigned execution within defined boundaries, performs focused verification, and submits reports with evidence.
 - **Your Work:** Direct reading of state, targeted evidence review (SHAs, diffs, file reads, screenshots), synthesis, decision making, maintaining the team task board and handoff state, and reporting to the owner.
@@ -23,8 +23,8 @@ description: >
 ### Step 2: Establish Current State
 - **Entry:** Post-ingestion.
 - **Action:** Check the per-root session "Use Agent Teams" switch in the model menu; hiring needs it on, while role dispatch works with it off. Use `bbff_team_roster` to check member availability (busy/idle) and `lastTurnEnd` state (pending/ok/unavailable+reason). Review team board for in-flight tasks and dependencies. Inspect artifacts `STATE`/handoff files (check freshness: ensure they contain relevant facts for the current task). Review current system version. Inventory protected owner-editable data (role settings, plugin settings, rules, memory files); hashes are taken immediately before and after the change call (see [Live Acceptance](references/live-acceptance.md)).
-- **Model Evidence:** `bbff_team_roster` `route` is the configured model; the committed request header read with `bbff_team_activity` proves which model served a request. Native `list_agents` rows carry only `name`, `status`, and optional `description`.
-- **Capacity and References:** There is no native member-count cap: native `maxActiveSubagents` bounds live slots, and BBFF has an optional soft cap. Creator mode's native reference skill is `dsh-doc`; role/scope rules decide whether it is visible.
+- **Model Evidence:** `bbff_team_roster` `route` is the configured model; the committed request header read with `bbff_team_activity` proves which model served a request. On DSH 0.3, native `list_agents` (where exposed) returns `{running, limit, agents}`. Read the member rows from `agents`: `name`, `status`, and optional `description`, not model evidence.
+- **Capacity and References:** There is no native member-count cap: native `maxActiveSubagents` bounds live slots, and BBFF has an optional soft cap. Before delegating outside BBFF, check the native capacity if exposed and do not spawn when `running` reaches `limit`. In Creator mode, consult `dsh-doc` for native reference and `dsh-upgrade-plugin` for migration when the skills are visible.
 - **Exit Condition:** Accurate internal state map; freshness check passed; protected owner data inventoried.
 
 ### Step 3: Determine Direction

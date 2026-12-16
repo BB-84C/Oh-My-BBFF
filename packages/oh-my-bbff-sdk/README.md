@@ -14,7 +14,7 @@ special-cases a module. Anything that registers shows up automatically.
 
 ## Requirements
 
-- DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
+- DeepSeek Harness **0.3.0-rc.1 or later in the 0.3 line** (`engines.dsh`).
 - Node.js ESM (`"type": "module"`). No build step is required by the SDK.
 - [oh-my-bbff-widgets](../oh-my-bbff-widgets/README.md) at runtime for the family root services.
 

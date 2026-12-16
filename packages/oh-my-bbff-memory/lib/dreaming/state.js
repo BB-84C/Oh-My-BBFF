@@ -175,6 +175,8 @@ export function wakeDecision({ state, now, intervalMs }) {
   }
 }
 
+export const STALE_REVIEW = 'dreaming-stale-lease'
+export const staleReviewError = () => Object.assign(new Error('Machine lease or review identity changed; further mutations denied.'), { code: STALE_REVIEW })
 export const WAKE_BUDGET_EXCEEDED = 'wake-budget-exceeded'
 const WAKE_FAILURE_MESSAGES = Object.freeze({
   [WAKE_BUDGET_EXCEEDED]: 'The review reached its model request limit.',

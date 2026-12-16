@@ -59,8 +59,11 @@ const ID_RE = /^[a-z][a-z0-9-]{1,31}$/
 const INDEX_RE = /^[1-9][0-9]*$/
 
 /** Compatibility views. Current family traits are resolved by the execution policy. */
-export const WRITE_TOOLS = Object.freeze([...nativeToolGroup('write').value, ...Object.keys(TEAM_TOOL_EFFECTS).filter(name => TEAM_TOOL_EFFECTS[name] === 'write')])
-export const DELEGATION_TOOLS = Object.freeze([...nativeToolGroup('delegate').value, ...TEAM_DELEGATION_CONTROLS])
+export const writeTools = tools => [...nativeToolGroup('write', tools).value, ...Object.keys(TEAM_TOOL_EFFECTS).filter(name => TEAM_TOOL_EFFECTS[name] === 'write')]
+export const delegationTools = tools => [...nativeToolGroup('delegate', tools).value, ...TEAM_DELEGATION_CONTROLS]
+// Compatibility exports are the deliberately conservative union without a Host capability.
+export const WRITE_TOOLS = Object.freeze(writeTools(undefined))
+export const DELEGATION_TOOLS = Object.freeze(delegationTools(undefined))
 
 /** Built-in seed roles (editable starting point, not a fixed roster; no model pins). */
 const SEED_ROLE_DEFINITIONS = Object.freeze([

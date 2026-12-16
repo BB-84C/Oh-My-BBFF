@@ -1,4 +1,4 @@
-/** Oh-My-BBFF v1.6 DSH convention adapter. Pure data in/out; no runtime I/O or service calls. */
+/** DSH convention adapter. No Host imports, context lookup or storage ownership. */
 import reviewedNativeContent from './native-content-manifest.json' with {type:'json'}
 export const DSH_ADAPTER_CONTRACT = 1
 export const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
@@ -228,49 +228,10 @@ export function modelSelectionFacts(projection,{view} = {}) {
 /** SDK0.1.10: complete reviewed native source coverage; factories have no tool identities. */
 export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
   {
-    "kind": "tool",
-    "names": [
-      "propose_action"
-    ],
-    "naming": "literal",
-    "conditions": [],
-    "id": "@deepseek-ai/dsh-action-cards:propose_action",
-    "effect": "read",
-    "reason": "Shows the user one optional action card under the answer (constant PROPOSE_ACTION = 'propose_action'); presentation only, no workspace or durable-state mutation by the tool itself.",
-    "ownerPackage": "@deepseek-ai/dsh-action-cards",
-    "packageVersion": "0.2.2-rc.2",
-    "sites": [
-      {
-        "file": "lib/index.js",
-        "line": 321,
-        "kind": "definition",
-        "sha256": "556c6d1a579a07d3aac20a9cafe653e10649693d17e2e975baeb4fd9c697af8d"
-      },
-      {
-        "file": "lib/index.js",
-        "line": 321,
-        "kind": "registration",
-        "sha256": "c2a38d86bab0ccf95f40acc8bede627eb6c16d0c02b98559b10ae0b5b590fb88"
-      },
-      {
-        "file": "lib/types/index.js",
-        "line": 133,
-        "kind": "definition",
-        "sha256": "40820fb0b7c44f8159d2fbb1c84e4fc3fa09a3fd1c79cc1a3f5a4b91049a1fbf"
-      },
-      {
-        "file": "lib/types/index.js",
-        "line": 133,
-        "kind": "registration",
-        "sha256": "b6121fe20fe8dfdf524e6b6da6396251a81511c37e1c55cab39e150985c28e70"
-      }
-    ]
-  },
-  {
     "id": "@deepseek-ai/dsh-cordis-host-runner:caller",
     "kind": "factory",
     "ownerPackage": "@deepseek-ai/dsh-cordis-host-runner",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [],
     "effect": "unknown",
     "reason": "Dynamic Cordis harness tool factory accepts caller-supplied name and execute body. The native registration bridge cannot determine that plugin-defined effect.",
@@ -279,19 +240,19 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 489,
+        "line": 529,
         "kind": "definition",
-        "sha256": "39beb3c00c343477a4f1bb98e00cd4bdafc6f0ac65ae9864ca340195cecaee02"
+        "sha256": "ef893c7a76787b4967cc21072d3bc1f43bbc2a9c4a57f4f5cc9099690ecc39ec"
       },
       {
         "file": "lib/index.js",
-        "line": 543,
+        "line": 594,
         "kind": "registration",
         "sha256": "5f9024eeba4cefc836899e831ce17280db5ab8077c3e4c63eeaf44aa06afff4d"
       },
       {
         "file": "lib/types/guard.js",
-        "line": 562,
+        "line": 634,
         "kind": "registration",
         "sha256": "5f9024eeba4cefc836899e831ce17280db5ab8077c3e4c63eeaf44aa06afff4d"
       }
@@ -308,13 +269,38 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "write",
     "reason": "Computer-use tool (const tool = { name: 'cua' }) that drives the desktop through a bridge; it can change external state and run actions, so it is a write capability.",
     "ownerPackage": "@deepseek-ai/dsh-cua",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 2119,
+        "line": 3055,
         "kind": "registration",
-        "sha256": "ee9566c28112b5db91df957f2ef278d34eb61a770f0c736ebe7a6acea60ffa96"
+        "sha256": "4865bdcee2e8182a3d897751d67b5f58f0e5c71b36f3bac653728c0c755f2437"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 3153,
+        "kind": "registration",
+        "sha256": "5a7f2c771446eac18f515129eb389f26cb618fa82b924b878c55110eb69b9de9"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-cua:included-registry",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-cua",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 3055,
+        "kind": "inclusion",
+        "sha256": "0106dcefd19087ee4180e0c12aac0c6feb2ede0b724bd1431aed816c58a0cd00"
       }
     ]
   },
@@ -327,46 +313,92 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Live-share registers confined replacements that shadow an existing deployment tool under that tool's own name; the replacement's effect is the shadowed tool's, which the name alone cannot establish.",
     "ownerPackage": "@deepseek-ai/dsh-experimental-liveshare",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 3683,
+        "line": 4477,
         "kind": "registration",
-        "sha256": "fcf14d66ea774aee95180664abd0132a6c35f36689defb537321335e752e7f20"
+        "sha256": "2b3f81d6e24dde040d222f549fa1d0d837e6d13c2096124592bdc269ee5f181f"
       },
       {
         "file": "lib/index.js",
-        "line": 4004,
+        "line": 4787,
         "kind": "registration",
-        "sha256": "02e2f3b48c38570b75c1fa14fc7a055e29c51f8415484d9f3a624118b3317c93"
+        "sha256": "d00a25fed7e82d9db0199d2f832bde47dae4c0fda2b20f9e5aab9282aae80f2c"
       }
     ]
   },
   {
-    "id": "@deepseek-ai/dsh-experimental-tool-worktree:create_worktree",
     "kind": "tool",
-    "ownerPackage": "@deepseek-ai/dsh-experimental-tool-worktree",
-    "packageVersion": "0.2.2-rc.2",
     "names": [
-      "create_worktree"
+      "enter_worktree"
     ],
-    "effect": "write",
-    "reason": "The named capability can change files, process/runtime control, durable policy or shared state; mixed read/write actions are conservatively classified write.",
     "naming": "literal",
     "conditions": [],
+    "effect": "write",
+    "reason": "Changes the session directory and creates a branch/worktree when needed (src/index.ts:56–68).",
+    "id": "@deepseek-ai/dsh-experimental-tool-worktree:enter_worktree",
+    "ownerPackage": "@deepseek-ai/dsh-experimental-tool-worktree",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 13,
+        "line": 55,
         "kind": "definition",
-        "sha256": "dd4ba209d46f394d29a88b6599fdd4dd89be6104cf7c9c579742ce66f0bfff75"
+        "sha256": "72a47317b8ae43b3c8b0626f779c2fdaa6a2492e7f69aef417bc75183c4cc2ce"
       },
       {
         "file": "lib/index.js",
-        "line": 13,
+        "line": 55,
         "kind": "registration",
-        "sha256": "452971c770eaea1232a46c60f8d736ceea2b2e6ba6cdbd5ed05af99615009bf5"
+        "sha256": "218abcd4f4db837b24188f22f13343a043c2f27b46bc378f9981cfcde20f4b87"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "exit_worktree"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "write",
+    "reason": "Changes the session directory back to the source checkout (src/index.ts:73–82).",
+    "id": "@deepseek-ai/dsh-experimental-tool-worktree:exit_worktree",
+    "ownerPackage": "@deepseek-ai/dsh-experimental-tool-worktree",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 100,
+        "kind": "definition",
+        "sha256": "690005a810dc31e240742a5dfb7f9c7814505b4eed69278d322f93470c73d005"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 100,
+        "kind": "registration",
+        "sha256": "af8dfa1c84cd7cafb1dc1cab0dd403ce15ce31f4d26745396f1f854dadcad488"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-mcp-client:status-contribution",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-mcp-client",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/types/status.js",
+        "line": 16,
+        "kind": "registration",
+        "sha256": "2b5af51eccc10f604be4ef19dc6147031cd128849645ebc79f54caec0ba69e6e"
       }
     ]
   },
@@ -374,7 +406,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-client:upstream",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-client",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [],
     "effect": "unknown",
     "reason": "Dynamic MCP tool proxies execute upstream-provided definitions. Their effect is owned upstream and cannot be inferred from public name/schema alone.",
@@ -383,15 +415,21 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 519,
+        "line": 1101,
+        "kind": "definition",
+        "sha256": "15611b3c30f43a53c593fc9b30654cfd2986c19c7b8ecae4790fa1e21d1ba5fb"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1846,
         "kind": "registration",
         "sha256": "2b5af51eccc10f604be4ef19dc6147031cd128849645ebc79f54caec0ba69e6e"
       },
       {
-        "file": "lib/types/tools.js",
-        "line": 134,
-        "kind": "registration",
-        "sha256": "2b5af51eccc10f604be4ef19dc6147031cd128849645ebc79f54caec0ba69e6e"
+        "file": "lib/types/tool-loading.js",
+        "line": 43,
+        "kind": "definition",
+        "sha256": "e2dd3aca0540883305d44e17c20eeec5bbaa539c7576e1ad232b4c8a3dfac72a"
       }
     ]
   },
@@ -399,7 +437,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-resources:list_mcp_resource_templates",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-resources",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "list_mcp_resource_templates"
     ],
@@ -431,7 +469,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-resources:list_mcp_resources",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-resources",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "list_mcp_resources"
     ],
@@ -463,7 +501,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-resources:read_mcp_resource",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-resources",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "read_mcp_resource"
     ],
@@ -495,7 +533,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-plan-mode:exit_plan_mode",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-plan-mode",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "exit_plan_mode"
     ],
@@ -506,27 +544,52 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 238,
+        "line": 279,
         "kind": "definition",
-        "sha256": "9bffc20d6b2b2bcdaf924caddbfab443e635b79ccf6792b705d2e0cabb1c975f"
+        "sha256": "3bb558a475604f25ace755a1143ec237486c688d890bd6cfd3140f736ec5aa64"
       },
       {
         "file": "lib/index.js",
-        "line": 238,
+        "line": 279,
         "kind": "registration",
-        "sha256": "34c349ef5c656d5563d796faae153ba105cb121f1bb22ae4dae7c3c845911efc"
+        "sha256": "aa76e16e964f51348fab562fbd7b25fa8d0bae509402529eea76747f6deeadf8"
       },
       {
         "file": "lib/types/index.js",
-        "line": 226,
+        "line": 261,
         "kind": "definition",
-        "sha256": "d815c3a5b389549ef97298885c94bacaac0ea32899f8292446cb2007f55f256c"
+        "sha256": "cbd42a39caf15d6d9b0428bfc1a8ce25c42bff0bc149b5b848a726884c78a8e5"
       },
       {
         "file": "lib/types/index.js",
-        "line": 226,
+        "line": 261,
         "kind": "registration",
-        "sha256": "b555287df74a206bdc11a7bd02ff48ac2dea62182a7c95330b2842de667f50f5"
+        "sha256": "ef0a10b85380837a91743efa7d55811e44555bbe9c0948c8fedd643eb1cf3810"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-plan-mode:included-registry",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-plan-mode",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 369,
+        "kind": "inclusion",
+        "sha256": "905648364da7d6e5d8f0ab1f08819bc07a6e79ea61add83b1f719d9c61b9e10b"
+      },
+      {
+        "file": "lib/types/index.js",
+        "line": 364,
+        "kind": "inclusion",
+        "sha256": "905648364da7d6e5d8f0ab1f08819bc07a6e79ea61add83b1f719d9c61b9e10b"
       }
     ]
   },
@@ -534,7 +597,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-plugin-manager:plugin_manager",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-plugin-manager",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "plugin_manager"
     ],
@@ -552,13 +615,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
         "file": "lib/types/tools.js",
         "line": 76,
         "kind": "definition",
-        "sha256": "0a523c321fa30372ecef596722ac70883e1e0384570f0b80a38a280f484110b4"
+        "sha256": "54429249cac2caf0a8127df4c187c4e63841fca0757bc762fa6a29c4f230addb"
       },
       {
         "file": "lib/types/tools.js",
         "line": 76,
         "kind": "registration",
-        "sha256": "010f326f0c9d4bc60d1bb6dbb82a1bc4e6ce29f5596149f335ebdd6bc702f6a9"
+        "sha256": "39cf645cdc9125ebe4a3863dd20b7e1df3b508248b105061a23469c5b52924cf"
       }
     ]
   },
@@ -566,7 +629,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-plugin-market:plugin_market",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-plugin-market",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "plugin_market"
     ],
@@ -586,15 +649,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/types/tools.js",
-        "line": 53,
+        "line": 80,
         "kind": "definition",
-        "sha256": "10a591965a23b40b75e0ab44f6645aec6df19da2578d8685fbd60cdc24fb3c06"
+        "sha256": "d3bb33eee8a7473e6057bada2f40136237df1dfba608f3a37f163b93cb4fb798"
       },
       {
         "file": "lib/types/tools.js",
-        "line": 53,
+        "line": 80,
         "kind": "registration",
-        "sha256": "6db11b67efebf777bca14e981c42567efd1ea26f89c8231b8ba8db430d0941dc"
+        "sha256": "816e9579727a5b72fab3fe25bff690131028ef695de7fe959ebdf0c288003cc0"
       }
     ]
   },
@@ -602,7 +665,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-subagent:structured_output",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-subagent",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "structured_output"
     ],
@@ -618,15 +681,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 1038,
+        "line": 1089,
         "kind": "registration",
-        "sha256": "2d5ce7cf99445a7c3275a2a307c98f5cfeb2dc1d643b18178b922d70b4dd5bf2"
+        "sha256": "f794275cb49c93ff188a236ebcfe56a455312a2cdcdb35e8dab2e68f04f8cb82"
       },
       {
         "file": "lib/types/structured.js",
-        "line": 52,
+        "line": 53,
         "kind": "registration",
-        "sha256": "274f3a129e7a6c2da9c39330ab0e459204b0f4c0ca0cb370fce9557bffa34529"
+        "sha256": "68c5eb9eb606177604ff4cded740c9b5eea6d2466e085e497ed102044dde1c55"
       }
     ]
   },
@@ -641,19 +704,19 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Lists user-controlled side-panel terminals; runs nothing (description).",
     "id": "@deepseek-ai/dsh-terminal-panel:user_terminal_list",
     "ownerPackage": "@deepseek-ai/dsh-terminal-panel",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 546,
+        "line": 555,
         "kind": "definition",
-        "sha256": "a3b91ddad4db3332f476ed81d0c419c23405e629d7cfd10b7d04961bf5cf3af4"
+        "sha256": "6ac4e49147718b381dcfb52a8aea8faa1f8d7490b5b75993fa7cab13d43c6d0d"
       },
       {
         "file": "lib/index.js",
-        "line": 546,
+        "line": 555,
         "kind": "registration",
-        "sha256": "efef6bb2cd425459c59370921840e0abbc47a7052f2956e89a4728df9849f2e0"
+        "sha256": "98cffc1898ec004134b187a32aa065c80b8947596ca2d03885b63f48a89fca28"
       }
     ]
   },
@@ -668,19 +731,173 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Reads the rendered screen of a user-controlled terminal; runs nothing (description).",
     "id": "@deepseek-ai/dsh-terminal-panel:user_terminal_read",
     "ownerPackage": "@deepseek-ai/dsh-terminal-panel",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 601,
+        "line": 610,
         "kind": "definition",
         "sha256": "87d8fc088c9a9184be26af6b52f1b38bb49f492223222e6502558c75b8694b6b"
       },
       {
         "file": "lib/index.js",
-        "line": 601,
+        "line": 610,
         "kind": "registration",
         "sha256": "5306dd70ae5c9dfdf43e12f3f407dc647adccc75927a3013d4bed9767f1c7b81"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "timeline_pull"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "unknown",
+    "reason": "New native identity in 0.3; effect not approved.",
+    "id": "@deepseek-ai/dsh-timeline:timeline_pull",
+    "ownerPackage": "@deepseek-ai/dsh-timeline",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 1665,
+        "kind": "definition",
+        "sha256": "fb9ba2daf71a1a6af343c4e215c6bb39af2abb35efa6b77f3c36eaecd610801b"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1665,
+        "kind": "registration",
+        "sha256": "00cff3bd336839cf638dba2d2f010ac5c49c61665ae575b62e78581474277f75"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "timeline_read"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "read",
+    "reason": "Projects existing Timeline tasks, annotations and progress from session state (src/tools.ts:383–493).",
+    "id": "@deepseek-ai/dsh-timeline:timeline_read",
+    "ownerPackage": "@deepseek-ai/dsh-timeline",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 1727,
+        "kind": "definition",
+        "sha256": "1d3c0ef281795c03ab7cd853ee1d198ea6ba967d1b747ddbc9ffe2ef7f8695c8"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1727,
+        "kind": "registration",
+        "sha256": "8a2c51375c87ef1b75d6d412801375e90bc33bd919cba119b35cc274810d97f7"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "timeline_reply"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "write",
+    "reason": "Appends a durable annotation reply to the session Timeline (src/tools.ts:519–545).",
+    "id": "@deepseek-ai/dsh-timeline:timeline_reply",
+    "ownerPackage": "@deepseek-ai/dsh-timeline",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 1842,
+        "kind": "definition",
+        "sha256": "326da936ffe0ad559d6ce269d07770dae06af1cebe36eced8f3a47fc89fe6b4d"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1842,
+        "kind": "registration",
+        "sha256": "0748e358920e721d9eded01a308751b45cf3c4dc8680c4861c2fc4e5894e16a8"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "timeline_tasks"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "write",
+    "reason": "Patches tasks and appends the updated tree to durable Timeline state (src/tools.ts:192–235).",
+    "id": "@deepseek-ai/dsh-timeline:timeline_tasks",
+    "ownerPackage": "@deepseek-ai/dsh-timeline",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 1525,
+        "kind": "definition",
+        "sha256": "be64b13a514f52050da193b4d913fa71319c240bdd3b632c491d67ada4c86162"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1663,
+        "kind": "registration",
+        "sha256": "5f9024eeba4cefc836899e831ce17280db5ab8077c3e4c63eeaf44aa06afff4d"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "timeline_tree"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "write",
+    "reason": "Creates or selects a tree through durable Timeline records (src/tools.ts:66–109).",
+    "id": "@deepseek-ai/dsh-timeline:timeline_tree",
+    "ownerPackage": "@deepseek-ai/dsh-timeline",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 1445,
+        "kind": "definition",
+        "sha256": "466821938daec008b25ecf0deea29602ad03cf4f76ed79193aba488c139ba884"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1445,
+        "kind": "registration",
+        "sha256": "3e37064653d5d88dcb4c244de0a14b0f348ab98255d807cb4348a5d83dc52f40"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-tool-agent-team:included-registry",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-tool-agent-team",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 350,
+        "kind": "inclusion",
+        "sha256": "d31dfa12be24cb04a44aef2a891f203353c4da8ec6ee2b68cfcfd77775a47831"
       }
     ]
   },
@@ -691,21 +908,21 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "effect": "write",
     "reason": "Creates a shared durable Team board task; this is shared-board mutation, not only the calling session's todo bookkeeping.",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 144,
+        "line": 175,
         "kind": "definition",
-        "sha256": "cd6f3b16f6827e9867c5f0a7a29f1c43503751932b61597437d66297ee68d3c8"
+        "sha256": "dfa69f6e5e4aef060eaf7b890704434b6a013d398b5492dc67ede3ab98dae58b"
       },
       {
         "file": "lib/index.js",
-        "line": 144,
+        "line": 175,
         "kind": "registration",
-        "sha256": "1bd6e63d1912c732fc503c44f12ccf96f6a49098ccc5fce2b902c57dcd8a203c"
+        "sha256": "232fbf9d522564f0c7c2916ade6ff0b704aa625538cf1cb26d6f76c20142640b"
       }
     ],
     "id": "@deepseek-ai/dsh-tool-agent-team:team_task_create",
@@ -718,21 +935,21 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "effect": "read",
     "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 231,
+        "line": 264,
         "kind": "definition",
-        "sha256": "574b7bbde89dbcec0962a9eeeded18f6923ff0d5e8df0dc92241559591455ff7"
+        "sha256": "74a7e0b2a3954d88da03aadb7e55b1079467d4d0e2799c4c90d8a93be98197fb"
       },
       {
         "file": "lib/index.js",
-        "line": 231,
+        "line": 264,
         "kind": "registration",
-        "sha256": "41a5c22618e064f7b51f6c32bddcb305ce45f711b565977568bf1b2697c99b20"
+        "sha256": "bd285d377603f3f99e66a4834cee05575b3c8461f60f6a0be646e0d9a20b42bc"
       }
     ],
     "id": "@deepseek-ai/dsh-tool-agent-team:team_task_get",
@@ -745,21 +962,21 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "effect": "read",
     "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 180,
+        "line": 212,
         "kind": "definition",
-        "sha256": "4c1066b9b5a29be1094c27f6984563b0d364e7a3c86d2d3506ae9473f7279abe"
+        "sha256": "efbf7783540eac3905553535bd8c4c7f2868ad4f4d7687ef599f3a9492331ddf"
       },
       {
         "file": "lib/index.js",
-        "line": 180,
+        "line": 212,
         "kind": "registration",
-        "sha256": "5e85b164239245029f24bb92349a536aaf12cd469565ce5fd1e48dd626b1714e"
+        "sha256": "2e97d1899fa018bbd8c1a8c1ffd798231b631767e149551bfa3d415159e5722a"
       }
     ],
     "id": "@deepseek-ai/dsh-tool-agent-team:team_task_list",
@@ -772,21 +989,21 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "effect": "write",
     "reason": "CAS mutation of a shared durable Team board task (including edit/claim/complete/delete); this is shared-board mutation, not a read/report entitlement.",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 247,
+        "line": 281,
         "kind": "definition",
-        "sha256": "cbe969d98342e03f5b502196d9ba3b20edb61262490a3f7d8fd7e31bed76c38c"
+        "sha256": "c2927b718f3833627d4e9a7448561ccd8cd0306c00c262b29186b7d747eec7df"
       },
       {
         "file": "lib/index.js",
-        "line": 247,
+        "line": 281,
         "kind": "registration",
-        "sha256": "117db3ee2ef242672c478ee552ecfc699cbf4c9d5edc7eca5026d2c14a8f0a52"
+        "sha256": "efba4b4ca2ed634d37a9ef7abe39fa3d4409f4a1ababcfec84c24ebcf31e1efc"
       }
     ],
     "id": "@deepseek-ai/dsh-tool-agent-team:team_task_update",
@@ -796,7 +1013,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-ask-user:ask_user_question",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-ask-user",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "ask_user_question"
     ],
@@ -809,25 +1026,25 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
         "file": "lib/index.js",
         "line": 66,
         "kind": "definition",
-        "sha256": "f793d9fb0469fb18a2d354f3350d962113abd8d2f9e30db5f7a73ea14790d72a"
+        "sha256": "661f98acd277574f810d9768e9166e72a161c3dd8b05b3165e17858e52b716f6"
       },
       {
         "file": "lib/index.js",
         "line": 66,
         "kind": "registration",
-        "sha256": "60752304bbe43ea7c08f0cdf096a531e74cde006b07ea168caea276c7defd7f8"
+        "sha256": "ba622b0f9288b172697506ccafa92d62b8dd7f31d7fa18da78ceb0dbf04e2636"
       },
       {
         "file": "lib/index.js",
-        "line": 223,
+        "line": 224,
         "kind": "definition",
-        "sha256": "9037e635efea04bb6b3777643c4cb0f9e43dc44e0c429a6617abc44206de6856"
+        "sha256": "15684ccaf98767411b55ea19e0dcca7c25ced2dde1535eb38471e1a1fa71507a"
       },
       {
         "file": "lib/index.js",
-        "line": 223,
+        "line": 224,
         "kind": "registration",
-        "sha256": "19c0770820a9ed7e43d204ae3f94876874e5398f5ea9b5180c17234ac743dc14"
+        "sha256": "3211becd6ebb09f74c9beb3bf997744f7f6a50535caeea2eeb569fdf6f3e3efd"
       }
     ]
   },
@@ -835,7 +1052,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-bash:bash",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-bash",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "bash"
     ],
@@ -863,31 +1080,31 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 517,
+        "line": 967,
         "kind": "definition",
-        "sha256": "31175602dc84e37cfcf721600ae0062388f8ad27f2aa48fbfad58d36eeba5af0"
+        "sha256": "9bae0d2b82638d265e72594593541edc01df51db7554304703980c2b4dc02b3a"
       },
       {
         "file": "lib/index.js",
-        "line": 746,
+        "line": 1211,
         "kind": "registration",
         "sha256": "e19e755303fea4a6ab7d54c1ee524ef3ef26b81942ea769be27a9a1adb26d59f"
       },
       {
         "file": "lib/index.js",
-        "line": 749,
+        "line": 1214,
         "kind": "registration",
         "sha256": "e19e755303fea4a6ab7d54c1ee524ef3ef26b81942ea769be27a9a1adb26d59f"
       },
       {
         "file": "lib/index.js",
-        "line": 753,
+        "line": 1218,
         "kind": "registration",
         "sha256": "148699dd70d9aac04aa09d049bf2d7d81c436ec7813019c02876eef3fb97b3b7"
       },
       {
         "file": "lib/index.js",
-        "line": 756,
+        "line": 1221,
         "kind": "registration",
         "sha256": "e19e755303fea4a6ab7d54c1ee524ef3ef26b81942ea769be27a9a1adb26d59f"
       }
@@ -897,7 +1114,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-bash-persistent:bash",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-bash-persistent",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "bash"
     ],
@@ -934,107 +1151,183 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ]
   },
   {
-    "id": "@deepseek-ai/dsh-tool-cordis:cordis_inspect_list",
     "kind": "tool",
-    "ownerPackage": "@deepseek-ai/dsh-tool-cordis",
-    "packageVersion": "0.2.2-rc.2",
     "names": [
-      "cordis_inspect_list"
+      "cordis_inspect"
     ],
-    "effect": "read",
-    "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "naming": "literal",
     "conditions": [],
+    "effect": "read",
+    "reason": "Lists providers or calls the explicitly read-only inspect query contract (src/index.ts:24–28,44–56).",
+    "id": "@deepseek-ai/dsh-tool-cordis:cordis_inspect",
+    "ownerPackage": "@deepseek-ai/dsh-tool-cordis",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 39,
+        "line": 27,
         "kind": "definition",
-        "sha256": "3c1a2e45602b3a7023b5505aad92bc9cece88701633019e4a501b934b955d3b2"
+        "sha256": "04eee26523cf989d5f05fdfdd3bd9d7ccc4f08d32fd015f6ab05393802a11af7"
       },
       {
         "file": "lib/index.js",
-        "line": 39,
+        "line": 27,
         "kind": "registration",
-        "sha256": "4f8dfbbce1bfb8d7423459dc1d5a7b8a3f9a0ba2536dcd3e230bbc3b751a10c5"
-      },
-      {
-        "file": "lib/types/index.js",
-        "line": 15,
-        "kind": "definition",
-        "sha256": "2ba729a4895265f90229c18db1d4411912a93930d0ca77112541902b553f053c"
-      },
-      {
-        "file": "lib/types/index.js",
-        "line": 15,
-        "kind": "registration",
-        "sha256": "1edbf7a03522929079157ad8ee60604bf50d44c011a33cf3f2d3d655e5f6c06b"
+        "sha256": "4eb0b2fad0c381c3a08983bcff0a0d76fcb46f081dfbe906cc9a40f825aef338"
       }
     ]
   },
   {
-    "id": "@deepseek-ai/dsh-tool-cordis:cordis_inspect_query",
     "kind": "tool",
-    "ownerPackage": "@deepseek-ai/dsh-tool-cordis",
-    "packageVersion": "0.2.2-rc.2",
     "names": [
-      "cordis_inspect_query"
+      "document_convert"
     ],
-    "effect": "read",
-    "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "naming": "literal",
     "conditions": [],
+    "effect": "read",
+    "reason": "Renamed Office tool reads an authorized input; images or converted bytes are returned as tool output or a managed temporary artifact, not written to a caller-selected destination.",
+    "id": "@deepseek-ai/dsh-tool-document:document_convert",
+    "ownerPackage": "@deepseek-ai/dsh-tool-document",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 56,
+        "line": 512,
         "kind": "definition",
-        "sha256": "eb1cb346a355cc8eefa14721674fcdd91dae938daf61bbd59481a7b670cf49f8"
+        "sha256": "361a8d1e3655c0c9c8dd953c991d60315d28c47c451e4c7e98dc31b8079bb919"
       },
       {
         "file": "lib/index.js",
-        "line": 56,
+        "line": 512,
         "kind": "registration",
-        "sha256": "9a794ab055fd30e6b39b4d5c806a8406586c89ecec52ac2eb49b31b14fb915ff"
-      },
+        "sha256": "b92759b8997565e492c66c90f96f85f4875cda831c2d8c2f787bede104fc1c37"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "document_recalculate"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "read",
+    "reason": "Renamed Office tool reads an authorized input; images or converted bytes are returned as tool output or a managed temporary artifact, not written to a caller-selected destination.",
+    "id": "@deepseek-ai/dsh-tool-document:document_recalculate",
+    "ownerPackage": "@deepseek-ai/dsh-tool-document",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
       {
-        "file": "lib/types/index.js",
-        "line": 34,
+        "file": "lib/index.js",
+        "line": 531,
         "kind": "definition",
-        "sha256": "560c3dd7dada2bcffea8801f58e851a207ba141318b9b5fd6c5221125f42a213"
+        "sha256": "b5604cb83f3db2f6dea7dc1173932dc40c0675d8e5568ea9f91ecd520d067a5b"
       },
       {
-        "file": "lib/types/index.js",
-        "line": 34,
+        "file": "lib/index.js",
+        "line": 531,
         "kind": "registration",
-        "sha256": "d01cc0a6c5acb2f31e8cf914afea0401cb6123c0bd6015c2228a40614946a9fc"
+        "sha256": "56c910f6eb3e62f2287f21b4da110001db1d7481c633b7a417958e810d2459ce"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "document_render"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "read",
+    "reason": "Renamed Office tool reads an authorized input; images or converted bytes are returned as tool output or a managed temporary artifact, not written to a caller-selected destination.",
+    "id": "@deepseek-ai/dsh-tool-document:document_render",
+    "ownerPackage": "@deepseek-ai/dsh-tool-document",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 454,
+        "kind": "definition",
+        "sha256": "779ac6d041b9a24219fdca466f19689bac2df9e8cebda449daaaf5225aba0d83"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 454,
+        "kind": "registration",
+        "sha256": "bdd3ea118452531bc15cef27833127b542ef9add5a46131c76c8ce40aaec874d"
       }
     ]
   },
   {
     "kind": "transport",
-    "names": [
-      "run_code"
-    ],
-    "naming": "reserved",
+    "names": [],
+    "naming": "caller",
     "conditions": [],
-    "id": "@deepseek-ai/dsh-tool-executor-ptc:run_code",
-    "effect": "write",
-    "reason": "Reserved PTC presentation transport (RUN_CODE_NAME = 'run_code') now defined by the PTC executor; it runs program bindings of other tools, so restrict end-capability tools instead.",
-    "ownerPackage": "@deepseek-ai/dsh-tool-executor-ptc",
-    "packageVersion": "0.2.2-rc.2",
+    "id": "@deepseek-ai/dsh-tool-document:included-registry",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-tool-document",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 285,
+        "line": 550,
+        "kind": "inclusion",
+        "sha256": "d31dfa12be24cb04a44aef2a891f203353c4da8ec6ee2b68cfcfd77775a47831"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "change_host"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-tool-exec-host:change_host",
+    "effect": "write",
+    "reason": "Updates the persisted session execution host or its directory (src/change-host.ts:108–133).",
+    "ownerPackage": "@deepseek-ai/dsh-tool-exec-host",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 150,
         "kind": "definition",
-        "sha256": "6b035b3c98ae7ca3ea29f47b198cfe9654138b503fee93f90e8b5354d5a4b0a3"
+        "sha256": "6cc3421d9e9aee26a077f09727f63d85e548d8f56257ff2208ba5bbb770c6240"
       },
       {
-        "file": "lib/types/ptc.js",
-        "line": 240,
+        "file": "lib/index.js",
+        "line": 914,
+        "kind": "registration",
+        "sha256": "3891bd8839e6cbcaf218cfd7cbb430edc9ca543cda794391214e725634a7c243"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "list_host"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "read",
+    "reason": "Lists configured aliases; does not connect or change selection (src/list-host.ts:5–8,34).",
+    "id": "@deepseek-ai/dsh-tool-exec-host:list_host",
+    "ownerPackage": "@deepseek-ai/dsh-tool-exec-host",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 252,
         "kind": "definition",
-        "sha256": "635f9362c7d8a660903a76dd7551f998758ba654539b61d8f5be38e8f6f29207"
+        "sha256": "368d66ece5dc47132ae2e5c3b3a2accbda36a67859f7b424223df204c710da80"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 910,
+        "kind": "registration",
+        "sha256": "4d68393d64721d8613a6ed84444bc2083e64ba6124f2ed02251a588063d37964"
       }
     ]
   },
@@ -1049,19 +1342,19 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Creates, updates, deletes or moves workspace text files through one patch (dsh-tool-fs lib/index.js apply_patch description); a file mutation capability like edit/write.",
     "id": "@deepseek-ai/dsh-tool-fs:apply_patch",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 1383,
+        "line": 1419,
         "kind": "definition",
-        "sha256": "ed368dea32ddeb4a6c1ca7fe9f8365ec749f8e9b3dba8e56e15affd1ca00eb82"
+        "sha256": "8be87d70d2223ada872be403410573b616a830f370cc08a10ed661a7e4eb12e3"
       },
       {
         "file": "lib/index.js",
-        "line": 1383,
+        "line": 1419,
         "kind": "registration",
-        "sha256": "025a78a2e2694a692c70b910d0c57813a60f0e06e6af9edf670ff7e881bafacd"
+        "sha256": "c00984ab9491b070adff0a36dbc144522f0e21c47ebe4708da002ec61549a426"
       }
     ]
   },
@@ -1069,7 +1362,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:edit",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "edit"
     ],
@@ -1085,15 +1378,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 1459,
+        "line": 1496,
         "kind": "definition",
-        "sha256": "08b20f4f26e09bde5c21785ccd45297db92d7f26630053c3c7b76ecdf8c6dede"
+        "sha256": "21bd5229949772f5ad99950f1bafd8e2fb993f30c55e579d178358d69c07c43d"
       },
       {
         "file": "lib/index.js",
-        "line": 1459,
+        "line": 1496,
         "kind": "registration",
-        "sha256": "db28d0fe4aa8e1ebf0161c50b8aa0a04c13ae93c006a347987daa0f3d6d89722"
+        "sha256": "791d721842e7ec988b29adb5ce5e655c5651d0af0faeb67811ad8cb0e787430d"
       }
     ]
   },
@@ -1101,7 +1394,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:read",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "read"
     ],
@@ -1117,15 +1410,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 254,
+        "line": 278,
         "kind": "definition",
-        "sha256": "d94a4987ac944f594dc57d5a551da40f193cb7f84e12cb8ef5fcac719d1bc8b6"
+        "sha256": "32536db9d444356872765541b499a5f5c3f633e0d35e056ffe309eb06122da9c"
       },
       {
         "file": "lib/index.js",
-        "line": 254,
+        "line": 278,
         "kind": "registration",
-        "sha256": "144a503671c868531f5c9e062f49876a998ebc12fc58ef06afc7bda600cbb458"
+        "sha256": "accebd0a12d280afac34e5af3109d42c4559761b2f7a5a29d9e107a952610ed0"
       }
     ]
   },
@@ -1133,7 +1426,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:read_image",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "read_image"
     ],
@@ -1149,15 +1442,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 1814,
+        "line": 1861,
         "kind": "definition",
-        "sha256": "1ebe0eb933feef476a79a4e1b867de1ea112bc3ac5fa3c6b3e5ec32a4eabc118"
+        "sha256": "576e6c0e13152e655f55d788e2a65f9eb3f40a3eb3c3529611e55770a9603c73"
       },
       {
         "file": "lib/index.js",
-        "line": 1814,
+        "line": 1861,
         "kind": "registration",
-        "sha256": "af7676690e8d7188c7ed237d3ee1ba29982cf1a4eb678720a235a75f3e8cbb55"
+        "sha256": "b4aa3228d31f3ff734e2e39bab9447a070137479e378ca2a335b7bc5abe468d8"
       }
     ]
   },
@@ -1165,7 +1458,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:write",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "write"
     ],
@@ -1181,15 +1474,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 549,
+        "line": 578,
         "kind": "definition",
-        "sha256": "19ccff5c299285e58e1001d93e60fbf21626c90b07d3a97b90810b6cb69b000b"
+        "sha256": "3c249bfeb3ffa6f81fca1c42d11330e8c8bc3b3fd46f4c536e5d27ece185a88d"
       },
       {
         "file": "lib/index.js",
-        "line": 549,
+        "line": 578,
         "kind": "registration",
-        "sha256": "945471069ea0fb79b6e6be3000a7acb9cd303cd00386a2981fc8949c22c7d067"
+        "sha256": "8b3b6532034718ea68ff87f7793fa0bbf6d22e580e87a0932d7afbd4498ceda3"
       }
     ]
   },
@@ -1197,7 +1490,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs-search:glob",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs-search",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "glob"
     ],
@@ -1208,13 +1501,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 765,
+        "line": 919,
         "kind": "definition",
-        "sha256": "4a19ec1d645a2b471d312205cc99d9534fa1fe351d63a6d4c451f4893a22c313"
+        "sha256": "72175793e43fca703d422bedf367bab9db678579eedc51e9dd3c259055a60e35"
       },
       {
         "file": "lib/index.js",
-        "line": 832,
+        "line": 996,
         "kind": "registration",
         "sha256": "5f9024eeba4cefc836899e831ce17280db5ab8077c3e4c63eeaf44aa06afff4d"
       }
@@ -1224,7 +1517,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs-search:grep",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs-search",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "grep"
     ],
@@ -1235,13 +1528,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 1076,
+        "line": 1236,
         "kind": "definition",
-        "sha256": "012b53def6d5ee4e52b1f59ae2e37238dfc4780979e349f2fc44707bd21b23b8"
+        "sha256": "65b36f242e7ab98d749904d97753df53794ec86f4c00c894aafc71d7f3363d4b"
       },
       {
         "file": "lib/index.js",
-        "line": 1146,
+        "line": 1323,
         "kind": "registration",
         "sha256": "5f9024eeba4cefc836899e831ce17280db5ab8077c3e4c63eeaf44aa06afff4d"
       }
@@ -1251,7 +1544,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-goal:create_goal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-goal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "create_goal"
     ],
@@ -1262,15 +1555,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 274,
+        "line": 329,
         "kind": "definition",
-        "sha256": "ca10fa8e8e75f57f0a8bc12ddbed2a77d1a00c3dc75b270ad588f31f862925ee"
+        "sha256": "180c259772b72c7ed97603f1bce15ce0d9b365f604a7b8020a57197423d3e555"
       },
       {
         "file": "lib/index.js",
-        "line": 274,
+        "line": 329,
         "kind": "registration",
-        "sha256": "40e707a2fa48cb0aeffd792ebe533f4821e6a48ec09d4320749f8ffaee471478"
+        "sha256": "041bca3bd12e6b9a8c121df4b9a41ceb2255ea013e041c19ddd8bd682073cc49"
       }
     ]
   },
@@ -1278,7 +1571,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-goal:get_goal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-goal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "get_goal"
     ],
@@ -1289,15 +1582,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 263,
+        "line": 317,
         "kind": "definition",
-        "sha256": "bbd1a8cbc36684a1cc14c4b8125a8d67359beaa597d0ec6f8b130b338ff7b92f"
+        "sha256": "3415f1fb60c653ca51b1e96c2541710c7b4a502c36bc6cf106f700d06854c708"
       },
       {
         "file": "lib/index.js",
-        "line": 263,
+        "line": 317,
         "kind": "registration",
-        "sha256": "3883ac51ae82d157eabf894c566d151b754c773fc7e6d6c7bb708bc7f4389808"
+        "sha256": "1ff7241cfd7f418d1f65226447ded729580d4274bfe14a5edcf35d2faff6d58e"
       }
     ]
   },
@@ -1305,7 +1598,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-goal:update_goal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-goal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "update_goal"
     ],
@@ -1316,15 +1609,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 300,
+        "line": 356,
         "kind": "definition",
-        "sha256": "efb1741b8e48a0cc30e5ce603aa5c4cda8c7fb50f9a00dd4eebb98822a2da348"
+        "sha256": "faf8330a188061d02fe23e6021669b74049cbd54233332130adbcd7d17771709"
       },
       {
         "file": "lib/index.js",
-        "line": 300,
+        "line": 356,
         "kind": "registration",
-        "sha256": "49774418223fd7efc7343c3d68456ec468236d676db7641452447fa062eef797"
+        "sha256": "732fab5e46eac72614bdbf424ad666ff63fa6ad70999029879fbac21bbf50b46"
       }
     ]
   },
@@ -1332,7 +1625,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-jobs:job_kill",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-jobs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "job_kill"
     ],
@@ -1343,15 +1636,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 487,
+        "line": 490,
         "kind": "definition",
-        "sha256": "0a21b1f6eacc5d401d0a4c7d21b900ad05a77e0fcd5441269786cb914e31367a"
+        "sha256": "aad50283809fd8aa0cf7cbcbca0dc36e32e25c0903d7f625ffc3b68a6a16a49a"
       },
       {
         "file": "lib/index.js",
-        "line": 487,
+        "line": 490,
         "kind": "registration",
-        "sha256": "333a8a59504d7fd804634088a894a82c01f4ba3e815c15cbce26ef0aea44acdd"
+        "sha256": "d1cf9862438acff93bd844b69e6cdd541bbda424b3fdc180c5b4043db2d77f19"
       }
     ]
   },
@@ -1359,7 +1652,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-jobs:job_list",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-jobs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "job_list"
     ],
@@ -1370,15 +1663,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 466,
+        "line": 468,
         "kind": "definition",
-        "sha256": "425ae3b86d24592ea0e3240187eab24977cae32082b072bf1f2da9030a0676b5"
+        "sha256": "415f6a4beea8123b6e7763b5926ee7b1b9d49688e89933c0321e6e7ca0aed3af"
       },
       {
         "file": "lib/index.js",
-        "line": 466,
+        "line": 468,
         "kind": "registration",
-        "sha256": "ff186fe395568fbb8352887f36ed37b5af0017cd18b30ed52a2e4196dbfb0aeb"
+        "sha256": "097bac708f23c7c655d1d1583642761802f85d3b5c4e31516d5faa62806c1cdf"
       }
     ]
   },
@@ -1386,7 +1679,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-jobs:job_output",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-jobs",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "job_output"
     ],
@@ -1397,96 +1690,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 373,
+        "line": 374,
         "kind": "definition",
-        "sha256": "e3d334c1213ea72a1033d12c3cbd083095c594329d28f4d3d233bd3183fb2253"
+        "sha256": "a6e9353176e3be3d744ca29f1829054f10f332094f0d3dfb6422a509aa4ab719"
       },
       {
         "file": "lib/index.js",
-        "line": 373,
+        "line": 374,
         "kind": "registration",
-        "sha256": "bff719dd5847c0993afc89cba0b4c856f9b6ca8987b3d5e7386aca7a4791fae6"
-      }
-    ]
-  },
-  {
-    "kind": "tool",
-    "names": [
-      "office_convert"
-    ],
-    "naming": "literal",
-    "conditions": [],
-    "effect": "read",
-    "reason": "Converts a document into a harness-owned temporary output file the caller must copy with the shell; it does not modify the source or the workspace (dsh-tool-office description).",
-    "id": "@deepseek-ai/dsh-tool-office:office_convert",
-    "ownerPackage": "@deepseek-ai/dsh-tool-office",
-    "packageVersion": "0.2.2-rc.2",
-    "sites": [
-      {
-        "file": "lib/index.js",
-        "line": 454,
-        "kind": "definition",
-        "sha256": "e538633e79c05f4b0f30f320ae342ca6e1dd8488980584c84ff10d2796a4bfa9"
-      },
-      {
-        "file": "lib/index.js",
-        "line": 454,
-        "kind": "registration",
-        "sha256": "f2dc1d13323bb93ea799a02dbabdd6a8410c704184c11e14951106d5cfe6e3a0"
-      }
-    ]
-  },
-  {
-    "kind": "tool",
-    "names": [
-      "office_recalculate"
-    ],
-    "naming": "literal",
-    "conditions": [],
-    "effect": "read",
-    "reason": "Recalculates formulas into a harness-owned temporary workbook the caller must copy with the shell; the source workbook and workspace are unchanged (dsh-tool-office description).",
-    "id": "@deepseek-ai/dsh-tool-office:office_recalculate",
-    "ownerPackage": "@deepseek-ai/dsh-tool-office",
-    "packageVersion": "0.2.2-rc.2",
-    "sites": [
-      {
-        "file": "lib/index.js",
-        "line": 473,
-        "kind": "definition",
-        "sha256": "ec92c728254242aa1a108a844aa1b5ac8328490abef630acc14d977d3442677c"
-      },
-      {
-        "file": "lib/index.js",
-        "line": 473,
-        "kind": "registration",
-        "sha256": "b036b07ad0c45a8b0f4447a819e90a310b8d851024115f64959608449f74db59"
-      }
-    ]
-  },
-  {
-    "kind": "tool",
-    "names": [
-      "office_render"
-    ],
-    "naming": "literal",
-    "conditions": [],
-    "effect": "read",
-    "reason": "Renders document pages, slides or worksheet areas as images for viewing; no workspace mutation.",
-    "id": "@deepseek-ai/dsh-tool-office:office_render",
-    "ownerPackage": "@deepseek-ai/dsh-tool-office",
-    "packageVersion": "0.2.2-rc.2",
-    "sites": [
-      {
-        "file": "lib/index.js",
-        "line": 401,
-        "kind": "definition",
-        "sha256": "ab50d7429e608defd9211bbb37d4894d9cff9f800c2d0c2f2388cb9eb416e1ad"
-      },
-      {
-        "file": "lib/index.js",
-        "line": 401,
-        "kind": "registration",
-        "sha256": "d7abf1156053da2def13f14fffbdaf83118f406edc806f7be8605d4256d814a6"
+        "sha256": "ee604b7e0f5ab8cceed47f55ece1cef9df7308cb1c705a02932130e9ba80a105"
       }
     ]
   },
@@ -1494,7 +1706,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-present:present",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-present",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "present"
     ],
@@ -1533,7 +1745,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-pwsh:pwsh",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-pwsh",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "pwsh"
     ],
@@ -1561,31 +1773,31 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 490,
+        "line": 501,
         "kind": "definition",
-        "sha256": "f96df3bae13812926fcaad4d1ba18d081f28313562a90607a4925077a0d5ef8f"
+        "sha256": "05cd800156ef7428eb46b86111c19e435f2c1b55d25f6d953bd5d45d8eb96e6e"
       },
       {
         "file": "lib/index.js",
-        "line": 751,
+        "line": 764,
         "kind": "registration",
         "sha256": "b8c75e04398e9e4e656457b314709273cefb656f606f69dd8e1f2f5a373868bd"
       },
       {
         "file": "lib/index.js",
-        "line": 754,
+        "line": 767,
         "kind": "registration",
         "sha256": "b8c75e04398e9e4e656457b314709273cefb656f606f69dd8e1f2f5a373868bd"
       },
       {
         "file": "lib/index.js",
-        "line": 758,
+        "line": 771,
         "kind": "registration",
         "sha256": "8d67e8dde833b9cdf2cb44215f451f70d8855df909f65270872600871621e386"
       },
       {
         "file": "lib/index.js",
-        "line": 761,
+        "line": 774,
         "kind": "registration",
         "sha256": "b8c75e04398e9e4e656457b314709273cefb656f606f69dd8e1f2f5a373868bd"
       }
@@ -1595,7 +1807,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-pwsh-persistent:pwsh",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-pwsh-persistent",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "pwsh"
     ],
@@ -1635,7 +1847,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-ralph:ralph",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-ralph",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "ralph"
     ],
@@ -1646,15 +1858,74 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 300,
+        "line": 323,
         "kind": "definition",
-        "sha256": "ed75ab4d09b1671265c9c005d7b6e9656d2f32b6cfaf43c796696774227a5f35"
+        "sha256": "9690d5a300b61b77e00bdeca04308a83ab3b47a04fc6980d9f770930922a7f4d"
       },
       {
         "file": "lib/index.js",
-        "line": 300,
+        "line": 323,
         "kind": "registration",
-        "sha256": "eb6104e8dcfb09370c09fae40363d1d0375d7d32750bcb055dd1f2d817c44f60"
+        "sha256": "8a52dca62c3d60d87ff2324c167e5853274813d4a507124379c8348a220f5759"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-tool-registry-native:native-root",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-tool-registry-native",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 13,
+        "kind": "root",
+        "sha256": "7ca45e58b572710c07034f956017af62bb0770ca696d358ac6b3e47b3b027fe9"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [
+      "run_code"
+    ],
+    "naming": "reserved",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-tool-registry-ptc:run_code",
+    "effect": "unknown",
+    "reason": "The selected root advertises the reserved program entry; sub-dispatch effects depend on the individual bound tool.",
+    "reserved": true,
+    "ownerPackage": "@deepseek-ai/dsh-tool-registry-ptc",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 460,
+        "kind": "definition",
+        "sha256": "6a13202e19c71156368c3ef8311b40f0c566cbfea13fa8d9a18d4bee11d4a332"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 1379,
+        "kind": "root",
+        "sha256": "41a9c669bd6f3ae9f996588170ba85681e8b52d15b376cec147924385070cc40"
+      },
+      {
+        "file": "lib/types/index.js",
+        "line": 145,
+        "kind": "root",
+        "sha256": "41a9c669bd6f3ae9f996588170ba85681e8b52d15b376cec147924385070cc40"
+      },
+      {
+        "file": "lib/types/ptc.js",
+        "line": 260,
+        "kind": "definition",
+        "sha256": "6067674e036da82377e1332e804b1e5bece8814c37773bf088100b47299088e5"
       }
     ]
   },
@@ -1662,7 +1933,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_create",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "schedule_create"
     ],
@@ -1673,15 +1944,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 517,
+        "line": 519,
         "kind": "definition",
-        "sha256": "4a948b4578eaecc6b8b0d0d62437de2480457d9ef28f365747d4c567de8c461c"
+        "sha256": "245c9fa04fd36032d72db632dc133648606a80e886e4758803cb3f0cfe4be646"
       },
       {
         "file": "lib/index.js",
-        "line": 517,
+        "line": 519,
         "kind": "registration",
-        "sha256": "58194448ec987869654c0986129c946118ebff634f3faf2d6ab589a2e27c11ce"
+        "sha256": "6c648ddaf3830af4a9c439203b7ce68504b9a5a0c73a497fab8e47736a413cb7"
       }
     ]
   },
@@ -1696,19 +1967,19 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Updates, pauses, resumes or deletes a durable scheduled task; replaces 0.2.1 schedule_update/schedule_delete.",
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_edit",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 612,
+        "line": 618,
         "kind": "definition",
-        "sha256": "8d44d166be42fa79ee155bf2c26f68412bc0c5449422b930041d04823d0e4595"
+        "sha256": "c3a396d966a3aa828c107be8dd4d12d4aee9d82a5601d9ae6076f67ac2af2f45"
       },
       {
         "file": "lib/index.js",
-        "line": 612,
+        "line": 618,
         "kind": "registration",
-        "sha256": "1940f995924f2efdaf3616ab67fae9ca31e0c041c5d863f002d47d1d7135235b"
+        "sha256": "83f27f77176b177514d22d911ad524221bdac47585924995b0c30f08b3a82b39"
       }
     ]
   },
@@ -1716,7 +1987,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_list",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "schedule_list"
     ],
@@ -1727,15 +1998,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 560,
+        "line": 564,
         "kind": "definition",
-        "sha256": "08c153345f51cc596ee9142ba1715c78f36ed59dd3e13e522ccc0bd4f95c3d6e"
+        "sha256": "2c87afc03492276a9e387dd85542566ad9adf58488c3fdd09dd74d020efa9a7a"
       },
       {
         "file": "lib/index.js",
-        "line": 560,
+        "line": 564,
         "kind": "registration",
-        "sha256": "26f9d050923e11a16fa74fd2d33fef77b1fa06d068199e6a17593072f164bf50"
+        "sha256": "a36f9b947dd90b1f5f669bee55174c39092d859f6fde6c3215d6c8ec3c639479"
       }
     ]
   },
@@ -1750,19 +2021,46 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Reads one scheduled task by id.",
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_view",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 594,
+        "line": 599,
         "kind": "definition",
-        "sha256": "134c70a8582c3d976806de1de9a1e19def62dc8cfe70cde9477bcad35b8ba484"
+        "sha256": "d93448353ded8098df7db92340e33e6e093671bb04f66907f829e4ecd6979582"
       },
       {
         "file": "lib/index.js",
-        "line": 594,
+        "line": 599,
         "kind": "registration",
-        "sha256": "882fd604b7408c12050499785c4d0c677d4e0b11c7c3d20347e2e449b893a5da"
+        "sha256": "2c4f516b4e2936d87253fb493e5d6c86606ca5bce0b9d4ce013694c8ae0c6162"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "session_send_message"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "write",
+    "reason": "Resolves the other session and steers its Agent with a new relay message (src/index.ts:100–128).",
+    "id": "@deepseek-ai/dsh-tool-session-control:session_send_message",
+    "ownerPackage": "@deepseek-ai/dsh-tool-session-control",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 55,
+        "kind": "definition",
+        "sha256": "8ef6a4bdda7974219490061a8feba003fde0408fa656baf7a2bd10348e03e3fa"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 55,
+        "kind": "registration",
+        "sha256": "a3c677909446a4739802b97191f02076525d16a378ae5ff8fce94e49be216fab"
       }
     ]
   },
@@ -1770,7 +2068,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_event_read",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "session_event_read"
     ],
@@ -1781,15 +2079,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 997,
+        "line": 1002,
         "kind": "definition",
-        "sha256": "9b89b78f38f0fd9e0aac03dbf809dbb1e6d80398108ee7b82a86039618dd8f41"
+        "sha256": "02176ce4174bb416226ad5edb7a3e456b1282e45ea359d8e355ef7267d1a8f0d"
       },
       {
         "file": "lib/index.js",
-        "line": 997,
+        "line": 1002,
         "kind": "registration",
-        "sha256": "9f75702af92aa696f55d52fcf973d788f321e17292d4ea6ed3483f69376cb427"
+        "sha256": "6ce1613da06b18570562faf37efd5976a54a2f42366f1ecb53df3fcd9fe4786e"
       }
     ]
   },
@@ -1797,7 +2095,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_event_search",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "session_event_search"
     ],
@@ -1808,15 +2106,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 963,
+        "line": 965,
         "kind": "definition",
-        "sha256": "39f934a575cdff3c1ccde6850c74b419a8c052fc540222963c1596adac7e5405"
+        "sha256": "8e3f0d6bc02a597cfcfefd978c1f90c57648c21e5c26ad5d3688cecd6ce23059"
       },
       {
         "file": "lib/index.js",
-        "line": 963,
+        "line": 965,
         "kind": "registration",
-        "sha256": "3916d82729f55bbdb599e028acd4b288341795af1e62dd64db62fda08f433383"
+        "sha256": "7fe6f44b20074dbd492d309ed0f0bae742cc830ae45de8220695358792817952"
       }
     ]
   },
@@ -1824,7 +2122,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_event_trace",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "session_event_trace"
     ],
@@ -1835,15 +2133,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 981,
+        "line": 985,
         "kind": "definition",
-        "sha256": "753943bee6094aad6b5af601702ff9a18e6d210fa5128db0450b7dddc798d765"
+        "sha256": "7f441a5b77861bc33805281f1400436d4a1e2a8c4ce78def998a5d73a8de303b"
       },
       {
         "file": "lib/index.js",
-        "line": 981,
+        "line": 985,
         "kind": "registration",
-        "sha256": "8279c6f1cb563045efe95cee80b2ff9cb4328b44bca84374c9133d0e93bfadaf"
+        "sha256": "8a1f89a4cfaf8e108c3fd0d98d95023d8a8541f2a81fcaad89fe7253021bc2f7"
       }
     ]
   },
@@ -1851,7 +2149,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_search",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "session_search"
     ],
@@ -1862,15 +2160,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 954,
+        "line": 955,
         "kind": "definition",
-        "sha256": "39cf36fb16e920fd9d226c82a150c42aaca99aeca0b5112602a2695d631e65b1"
+        "sha256": "5350359481c68f047384fa3dfcdeca23637c52ce8d73204e0c0119f0a5e1d3e5"
       },
       {
         "file": "lib/index.js",
-        "line": 954,
+        "line": 955,
         "kind": "registration",
-        "sha256": "b18649482f1d8e4f6ced6338ce13c22678fcab122dcf72504dc4b65602ba0951"
+        "sha256": "930de0e8c1fac90635366f5db0c5bb2569ae31952825275d9e77436302f9a276"
       }
     ]
   },
@@ -1878,7 +2176,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_trace",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "session_trace"
     ],
@@ -1889,15 +2187,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 972,
+        "line": 975,
         "kind": "definition",
-        "sha256": "30c21cb60aedf35815ddda0ce8c38e74c870296180a608149260e53fc5d939ea"
+        "sha256": "e1db15cf3571a86bbb4fd4782ac6f831474087bb15542e747e512a328f5fb4a2"
       },
       {
         "file": "lib/index.js",
-        "line": 972,
+        "line": 975,
         "kind": "registration",
-        "sha256": "0b2481bb9d2a0792f2331d32e1b2fe8b201383861effae17c1bd7221cdf653ba"
+        "sha256": "a924f29bbf8dfcebb6d25172f57ad582497531be064ea9a9e7912ae0b2352a09"
       }
     ]
   },
@@ -1905,7 +2203,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-skill:skill",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-skill",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "skill"
     ],
@@ -1916,13 +2214,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 788,
+        "line": 732,
         "kind": "definition",
-        "sha256": "f3b1954e5c3985757ec1a0d31b8eb13b977983544d7958b81f132f362bc483ce"
+        "sha256": "287c9bb6e13a2ca192dc303249fdb0dbb68c56d6cd86f8fb957bf6d7d263bbac"
       },
       {
         "file": "lib/index.js",
-        "line": 896,
+        "line": 838,
         "kind": "registration",
         "sha256": "6ba59c22b2e7c4e551402626cc88faa85ee8fefe5f1b520a4600edc7fd6a85df"
       }
@@ -1932,7 +2230,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-str-replace-editor:str_replace_editor",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-str-replace-editor",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "str_replace_editor"
     ],
@@ -1959,7 +2257,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent:list_subagent_models",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "list_subagent_models"
     ],
@@ -1975,15 +2273,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 208,
+        "line": 166,
         "kind": "definition",
-        "sha256": "4e583b3994c05f12c29b3b22b95eda12b96bf1c71b3c8a1ef9500d8f07705a21"
+        "sha256": "7f5097ec3a1520ba2b6a185339f6b9e8256dd0ae068634b339e35319c19bc2cd"
       },
       {
         "file": "lib/index.js",
-        "line": 208,
+        "line": 166,
         "kind": "registration",
-        "sha256": "ce30e2c73edfdae0098aee9bc9688ce7c571f7193581c16f38df22a33afc08ab"
+        "sha256": "b063ef2cc73a5cbf3f0558bb127b8b8437154ac3ab8b20a969efd600342a2642"
       }
     ]
   },
@@ -1991,7 +2289,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent:subagent+subagent_fork",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "subagent",
       "subagent_fork"
@@ -2010,25 +2308,61 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "@deepseek-ai/dsh-base/cordis.patch.yml",
-        "line": 395,
+        "line": 416,
         "kind": "configuration",
         "sha256": "94a168d2da574b00ec6c787377278465271cf2b97e68af076fc3eee87eba8664"
       },
       {
         "file": "@deepseek-ai/dsh-base/cordis.patch.yml",
-        "line": 405,
+        "line": 426,
+        "kind": "configuration",
+        "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
+      },
+      {
+        "file": "@deepseek-ai/dsh-sdk-preset/presets/cordis.patch.yml",
+        "line": 97,
+        "kind": "configuration",
+        "sha256": "94a168d2da574b00ec6c787377278465271cf2b97e68af076fc3eee87eba8664"
+      },
+      {
+        "file": "@deepseek-ai/dsh-sdk-preset/presets/cordis.patch.yml",
+        "line": 104,
+        "kind": "configuration",
+        "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
+      },
+      {
+        "file": "@deepseek-ai/dsh-sdk-preset/presets/ptc.patch.yml",
+        "line": 101,
+        "kind": "configuration",
+        "sha256": "94a168d2da574b00ec6c787377278465271cf2b97e68af076fc3eee87eba8664"
+      },
+      {
+        "file": "@deepseek-ai/dsh-sdk-preset/presets/ptc.patch.yml",
+        "line": 108,
+        "kind": "configuration",
+        "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
+      },
+      {
+        "file": "@deepseek-ai/dsh-sdk-preset/presets/standard.patch.yml",
+        "line": 101,
+        "kind": "configuration",
+        "sha256": "94a168d2da574b00ec6c787377278465271cf2b97e68af076fc3eee87eba8664"
+      },
+      {
+        "file": "@deepseek-ai/dsh-sdk-preset/presets/standard.patch.yml",
+        "line": 108,
         "kind": "configuration",
         "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
       },
       {
         "file": "@deepseek-ai/dsh-web-app/presets/cordis.patch.yml",
-        "line": 99,
+        "line": 96,
         "kind": "configuration",
         "sha256": "94a168d2da574b00ec6c787377278465271cf2b97e68af076fc3eee87eba8664"
       },
       {
         "file": "@deepseek-ai/dsh-web-app/presets/cordis.patch.yml",
-        "line": 106,
+        "line": 103,
         "kind": "configuration",
         "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
       },
@@ -2046,25 +2380,25 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
       },
       {
         "file": "@deepseek-ai/dsh-web-app/presets/standard.patch.yml",
-        "line": 103,
+        "line": 100,
         "kind": "configuration",
         "sha256": "94a168d2da574b00ec6c787377278465271cf2b97e68af076fc3eee87eba8664"
       },
       {
         "file": "@deepseek-ai/dsh-web-app/presets/standard.patch.yml",
-        "line": 110,
+        "line": 107,
         "kind": "configuration",
         "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
       },
       {
         "file": "lib/index.js",
-        "line": 365,
+        "line": 337,
         "kind": "definition",
-        "sha256": "aff076062133bf78e41e07efacb9f21aad906c933f047bd4ea4fc8a2f44ea2bf"
+        "sha256": "70e0778bdd6b6c6b4f926026df8f3965c95ee37287789e700bf5d65259d2b8cb"
       },
       {
         "file": "lib/index.js",
-        "line": 483,
+        "line": 461,
         "kind": "registration",
         "sha256": "2b5af51eccc10f604be4ef19dc6147031cd128849645ebc79f54caec0ba69e6e"
       }
@@ -2074,7 +2408,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent-control:interrupt_agent",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent-control",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "interrupt_agent"
     ],
@@ -2085,15 +2419,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 284,
+        "line": 305,
         "kind": "definition",
-        "sha256": "3961797762e646a9fced596723586e61bcffec30bad25f7774c1de301de8c128"
+        "sha256": "2614bbdab905d1ef571c6b00fc28b1339e97109097e137f0291f76de459b1f85"
       },
       {
         "file": "lib/index.js",
-        "line": 284,
+        "line": 305,
         "kind": "registration",
-        "sha256": "54ef71092be40db5915a2d3eab3ef5eaccf42a12bd71064fed1b42bcb102b6cc"
+        "sha256": "2fc8e10fbd9c8e24a6024cf2636467e364556cf7fb198965859ea87d180b6922"
       }
     ]
   },
@@ -2101,7 +2435,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent-control:list_agents",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent-control",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "list_agents"
     ],
@@ -2114,11 +2448,11 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
         "file": "lib/index.js",
         "line": 31,
         "kind": "definition",
-        "sha256": "42fa2274bedb8ee6543d5c77f4e7227551bf06ad4ed50d5eccdc1ffd5830ae29"
+        "sha256": "8546855b1eb1d2409487d9d9349910ceb5f75933380d9af9db1a7c04ede0789f"
       },
       {
         "file": "lib/index.js",
-        "line": 79,
+        "line": 98,
         "kind": "registration",
         "sha256": "2b5af51eccc10f604be4ef19dc6147031cd128849645ebc79f54caec0ba69e6e"
       }
@@ -2128,7 +2462,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent-control:send_message",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent-control",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "send_message"
     ],
@@ -2139,13 +2473,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 221,
+        "line": 241,
         "kind": "definition",
-        "sha256": "eac233087a89e990a41ea4b293399b31d747d6e6e46671d68b7461844924c3e9"
+        "sha256": "f57ab283e3982fba52a3dce1d450f6d890a720b05d5d142e594a539641838597"
       },
       {
         "file": "lib/index.js",
-        "line": 261,
+        "line": 282,
         "kind": "registration",
         "sha256": "40156045070657f4d9adf095ea6ffd9663a1424a89267a0eedea7939ce303f7b"
       }
@@ -2158,21 +2492,21 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "effect": "read",
     "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 163,
+        "line": 182,
         "kind": "definition",
-        "sha256": "41c0d3998aab75623636d62261114d8557bab47f379229ccbda8d91e3f83f223"
+        "sha256": "d819d8e44d7de1ab724194751b0dc3e70b727622886fcc773f051fc8e1052d7f"
       },
       {
         "file": "lib/index.js",
-        "line": 163,
+        "line": 182,
         "kind": "registration",
-        "sha256": "14eab1cbfd9d7bfac5556c7ab0bef4d9d7d859a308cc8930c0501889ac132e2c"
+        "sha256": "329183bb0ac52e542197993c7a3ce327c9fd6c675e993f1a459a0130fe972cd3"
       }
     ],
     "id": "@deepseek-ai/dsh-tool-subagent-control:wait_agent",
@@ -2182,7 +2516,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_close",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "terminal_close"
     ],
@@ -2193,13 +2527,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 585,
+        "line": 595,
         "kind": "definition",
         "sha256": "0c1c26b052cf8c93577002cb4e14456ebe89ac57b4af50a37206cc07276fbc4a"
       },
       {
         "file": "lib/index.js",
-        "line": 585,
+        "line": 595,
         "kind": "registration",
         "sha256": "2d220ce887ea7e8829491cc5cd82e64e5fb2e61a948a8354336f1ba4031e5398"
       }
@@ -2209,7 +2543,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_list",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "terminal_list"
     ],
@@ -2220,13 +2554,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 628,
+        "line": 638,
         "kind": "definition",
         "sha256": "bce619f6d97e6bc222d5e5aa971b727c0231168cc3e4182f7d04f94710f3022b"
       },
       {
         "file": "lib/index.js",
-        "line": 628,
+        "line": 638,
         "kind": "registration",
         "sha256": "33bf57bc52c422fd48ed1dcc3144efc2d66e38a9fc6ebda52aeb2b0e1ec74c63"
       }
@@ -2236,7 +2570,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_open",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "terminal_open"
     ],
@@ -2247,15 +2581,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 264,
+        "line": 274,
         "kind": "definition",
-        "sha256": "797426869986ed0cfa6f695a7e0fbd3c46aea9de0a57ca580c6373cd3180ae1c"
+        "sha256": "6bf5f1aefab0488181f03bf5046a72f941a23761404b9a735b9a76bd59565569"
       },
       {
         "file": "lib/index.js",
-        "line": 264,
+        "line": 274,
         "kind": "registration",
-        "sha256": "ed006f5aa2d486eb61544bfd752addbaea34f9bc9c13549cadae695cb18f8f88"
+        "sha256": "85eba148e5723d821ddb4726306cb01e4fd8378ad9b56a217e56aa47e880bd8a"
       }
     ]
   },
@@ -2263,7 +2597,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_read",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "terminal_read"
     ],
@@ -2274,13 +2608,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 466,
+        "line": 476,
         "kind": "definition",
         "sha256": "d9d37dda7e606a3b5f51f71504357ac87cd55f7fa8724598139e5526187f360f"
       },
       {
         "file": "lib/index.js",
-        "line": 466,
+        "line": 476,
         "kind": "registration",
         "sha256": "312d83fd883b01fde6acf0487ea5ec4ba3e6716945d2d1adad5fb1aded5d5332"
       }
@@ -2290,7 +2624,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_send",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "terminal_send"
     ],
@@ -2301,15 +2635,15 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 319,
+        "line": 329,
         "kind": "definition",
-        "sha256": "719033fe230dbed36b2bdef6f80d189c1d0abbad55b61e8d7fe22b1cf4aa9da5"
+        "sha256": "16fd0f624fb8b62613e724c9218a8eada6a83c17779801eee8a5f7929e25a0eb"
       },
       {
         "file": "lib/index.js",
-        "line": 319,
+        "line": 329,
         "kind": "registration",
-        "sha256": "26ac421a6cf7a2c4abe0a49e22ec6ae5557ee26996d049e876388b61182305df"
+        "sha256": "8163ada404129ee036cd48bd779b2f1f9531b42970cee970e30c5316a2b5a3d0"
       }
     ]
   },
@@ -2317,7 +2651,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_signal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "terminal_signal"
     ],
@@ -2328,13 +2662,13 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 531,
+        "line": 541,
         "kind": "definition",
         "sha256": "1c3dcbd5e2aad271d4230e8f1c431c5c9defb49d10cd2ef875953d503ceaf492"
       },
       {
         "file": "lib/index.js",
-        "line": 531,
+        "line": 541,
         "kind": "registration",
         "sha256": "47c425c39e225ddf7e80053e622b2413f9c23e16e77b5a0344ed9d661d79cf65"
       }
@@ -2344,7 +2678,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-todo:todo_write",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-todo",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "todo_write"
     ],
@@ -2355,27 +2689,65 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 97,
+        "line": 235,
         "kind": "definition",
-        "sha256": "f13886764d5fffa41c375befe0970ed334fd74dfaf3624860bcdc7de8eeef5dc"
+        "sha256": "3de6ffaa52116c04ad0459e3b44b0154ec81684f367808b9e14c29e14a6acc9a"
       },
       {
         "file": "lib/index.js",
-        "line": 97,
+        "line": 235,
         "kind": "registration",
-        "sha256": "645a9bc544cdba37042254293ff44e5ddd4100496dada9ec2c5912f3a847f4d6"
+        "sha256": "2582bad67423011069fb59f65f4b4335063281394d2b9d9b096a06c1565e1eb0"
       },
       {
         "file": "lib/types/index.js",
-        "line": 102,
+        "line": 113,
         "kind": "definition",
-        "sha256": "ca8dcd776905533f25ebf7453b74aa9c13dff7e012caf6c2c47b30f72d0ba4ae"
+        "sha256": "68f2dfdfbbff413e114bc142e49a315bca8421e76cc862c1d00959510161596e"
       },
       {
         "file": "lib/types/index.js",
-        "line": 102,
+        "line": 113,
         "kind": "registration",
-        "sha256": "16e8cea69c5691c8c67fc9fb9f557ac6c5b12b52302caf2c069dd988fa3a4199"
+        "sha256": "ff8ca0558b02c6a5084b6ef0b3e20f26697d7465077df23b8fb74ed4cc40c102"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-tool-web:included-registry",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-tool-web",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 35,
+        "kind": "inclusion",
+        "sha256": "c69962086814e33ee96e5ebb3c5b46ef014d62df9bc8c70f3d84b9b72679b058"
+      }
+    ]
+  },
+  {
+    "kind": "transport",
+    "names": [],
+    "naming": "caller",
+    "conditions": [],
+    "id": "@deepseek-ai/dsh-tool-web:registry-tools",
+    "effect": "unknown",
+    "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
+    "ownerPackage": "@deepseek-ai/dsh-tool-web",
+    "packageVersion": "0.3.0-rc.1",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 34,
+        "kind": "registration",
+        "sha256": "5a7f2c771446eac18f515129eb389f26cb618fa82b924b878c55110eb69b9de9"
       }
     ]
   },
@@ -2383,7 +2755,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-web:web_fetch",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-web",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "web_fetch"
     ],
@@ -2399,15 +2771,9 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 766,
+        "line": 841,
         "kind": "definition",
-        "sha256": "08c30c136c1d63edd7e7c9226723da77417f9ee22bb6e8ba03f531c7c19e9082"
-      },
-      {
-        "file": "lib/index.js",
-        "line": 766,
-        "kind": "registration",
-        "sha256": "f51a6b9de25a4aa7dad646b0b40520ef9c123b186c4a14618c0617e4a7647ba0"
+        "sha256": "0444597c912143f7785639dd0565fc7cd93037962522da62f12a33a1b85c153b"
       }
     ]
   },
@@ -2415,7 +2781,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-web:web_search",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-web",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "web_search"
     ],
@@ -2431,17 +2797,9 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 288,
+        "line": 357,
         "kind": "definition",
-        "sha256": "746cf8397d9625f3c3774c686ce06e135e7c901dab714c28ac98902cf2c78ae4",
-        "reviewedAlternatives": [{ "line": 292, "sha256": "fe4328eba5befe0e1cb81fc9087bbf4e5997d9bb126bb7154befe5dc958fd21d" }]
-      },
-      {
-        "file": "lib/index.js",
-        "line": 288,
-        "kind": "registration",
-        "sha256": "d2eb1a96600f8922c09b6647a493da04ed82010e4869126f47768b7ca6a704ae",
-        "reviewedAlternatives": [{ "line": 292, "sha256": "21b91a61cfeed37744c60194244d9aa15edf61c06e169a17b42e842c8f3624e9" }]
+        "sha256": "0db54171baf3d32aa142f3585a207964f9caad5863b3ebf396ad877ebfdb44e4"
       }
     ]
   },
@@ -2449,7 +2807,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-workflow:workflow",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-workflow",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "workflow"
     ],
@@ -2467,54 +2825,27 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 270,
+        "line": 272,
         "kind": "definition",
-        "sha256": "9195b84f36977aee18f20a583561943aad4e1a39a2655572112fe7d6e6304e7d"
+        "sha256": "18224914022994d1b7fd919f1e86850614fa5c59c54684cd499327b3bbef6169"
       },
       {
         "file": "lib/index.js",
-        "line": 270,
+        "line": 272,
         "kind": "registration",
-        "sha256": "08611bf88929955a96684d913005d3d05ac1740a9c4702981d7582a1d92c5559"
+        "sha256": "5176ef02a905751777c2c9098369de014e6ba612badbd472c2de2be5eb91e91d"
       },
       {
         "file": "lib/types/index.js",
-        "line": 247,
+        "line": 249,
         "kind": "definition",
-        "sha256": "3d5f7dc11a1852a4a67809110f3ef10d7a5ab197454823da8401e3881f0d3f43"
+        "sha256": "123ad0722e96f27a3610986859cc140fb96d4850017d6d505742f4ae81933c20"
       },
       {
         "file": "lib/types/index.js",
-        "line": 247,
+        "line": 249,
         "kind": "registration",
-        "sha256": "e648b558da141e0fec9617fbde4c1c53fe467c0f777f4ca325c6182a0ff0dcbe"
-      }
-    ]
-  },
-  {
-    "id": "@deepseek-ai/dsh-tool-working-directory:working_directory",
-    "kind": "tool",
-    "ownerPackage": "@deepseek-ai/dsh-tool-working-directory",
-    "packageVersion": "0.2.2-rc.2",
-    "names": [
-      "working_directory"
-    ],
-    "effect": "write",
-    "reason": "May read or set the calling session working directory. Because cd changes runtime execution context, name-level mixed capability is write.",
-    "naming": "literal",
-    "conditions": [],
-    "sites": [
-      {
-        "file": "lib/index.js",
-        "line": 16,
-        "kind": "definition",
-        "sha256": "d0ad01e89cae36e2b150310e74f15f0aa4b0979a8ee01692fdfe36cc69d28dfb"
-      },
-      {
-        "file": "lib/index.js",
-        "line": 16,
-        "kind": "registration",
-        "sha256": "bac2c474c2f829012a3965be135fb06336d9649c5fe6e27251934d87c72fc7fa"
+        "sha256": "fcb454d919e190b24ac2bcf2320012ddf9b4c21c8146cc7c92459826472ec28a"
       }
     ]
   },
@@ -2522,7 +2853,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-workspace-dependencies:load_workspace_dependencies",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-workspace-dependencies",
-    "packageVersion": "0.2.2-rc.2",
+    "packageVersion": "0.3.0-rc.1",
     "names": [
       "load_workspace_dependencies"
     ],
@@ -2547,25 +2878,32 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 238,
+        "line": 277,
         "kind": "definition",
-        "sha256": "bb2f184cb91098da02acab6bded26b2d946da128441537501835fad84c6a7bfa"
+        "sha256": "385db26e395f683cf37bf75022a484c4a7002aa56d011ac7e300a4a2095420f7"
       },
       {
         "file": "lib/index.js",
-        "line": 238,
+        "line": 277,
         "kind": "registration",
-        "sha256": "d3433dc26118f7e4ac37c70d1e31f194ab46fadf7916f98f4ad55ec4f6a15000"
+        "sha256": "e4d4bd88f321cbd7a5245c4155893b7ac606547bc2dbcb4477a324fed696e27e"
       }
     ]
   }
 ])
-const NATIVE_ROWS = /* @__PURE__ */ freeze(NATIVE_TOOL_EFFECTS.flatMap(row=>row.names.map(name=>[name,row.effect,row.ownerPackage,row.reason])))
+const flattenEffects = table => table.flatMap(row=>row.names.map(name=>[name,row.effect,row.ownerPackage,row.reason]))
+const NATIVE_ROWS = /* @__PURE__ */ freeze(flattenEffects(NATIVE_TOOL_EFFECTS))
+export function nativeRuntimeGeneration(tools) {
+  if (['get','getAll','include'].every(key=>typeof tools?.[key]==='function')) return '0.3'
+}
+function nativeEffects(tools) {
+  return nativeRuntimeGeneration(tools)==='0.3'?{table:NATIVE_TOOL_EFFECTS,rows:NATIVE_ROWS}:{table:[],rows:[]}
+}
 const TEAM_REPORT_NAMES = /* @__PURE__ */ Object.freeze(['send_message','list_agents','team_task_list','team_task_get','team_task_update','wait_agent'])
-export function nativeToolTrait(name) {
-  const rows = NATIVE_ROWS.filter(row=>row[0] === name)
+export function nativeToolTrait(name, tools) {
+  const facts=nativeEffects(tools), rows = facts.rows.filter(row=>row[0] === name)
   if (!rows.length) {
-    const upstream=parseMcpToolName(name).value?NATIVE_TOOL_EFFECTS.find(row=>row.naming==='upstream'):undefined
+    const upstream=parseMcpToolName(name).value?facts.table.find(row=>row.naming==='upstream'):undefined
     const reason=upstream
       ? msg('diag.native-tool-classes.upstream-effect-is-user-setting', undefined, SDK_NAMESPACE)
       : msg('diag.native-tool-classes.unverified-custom-effect-is-not-read-only', undefined, SDK_NAMESPACE)
@@ -2576,14 +2914,19 @@ export function nativeToolTrait(name) {
   if(effects.length!==1||effects[0]==='unknown')diagnostics.push(...missing('native-tool-classes', msg("diag.native-tool-classes.native-name-has-unresolved-or-conflicting-effects")))
   return result({...(effects.length===1&&effects[0]!=='unknown'?{effect:effects[0]}:{}),...(owners.length===1?{ownerPackage:owners[0]}:{}),reason:msg('diag.native-tool-classes.verified-native-effect', { evidence }, SDK_NAMESPACE)},diagnostics)
 }
-export function nativeToolGroup(group) {
-  if (group === 'team-spawn') return result(sorted(NATIVE_TOOL_EFFECTS.filter(row=>row.groups?.includes('team-spawn')).flatMap(row=>row.names)))
+export function nativeToolGroup(group, tools) {
+  const facts=nativeEffects(tools)
+  if (group === 'team-spawn') return result(sorted(facts.table.filter(row=>row.groups?.includes('team-spawn')).flatMap(row=>row.names)))
   if (group === 'team-report') return result(TEAM_REPORT_NAMES.slice())
-  if (group === 'write' || group === 'delegate') return result(sorted(NATIVE_ROWS.filter(row=>row[1] === group).map(row=>row[0])))
+  if (group === 'write' || group === 'delegate') {
+    // These groups produce denials, not entitlements: missing capability evidence
+    // must not remove existing restrictions before the Host connects its registry.
+    return result(sorted(NATIVE_ROWS.filter(row=>row[1]===group).map(row=>row[0])))
+  }
   return result([],missing('native-tool-classes', msg("diag.native-tool-classes.unknown-native-tool-class")))
 }
-export function nativeToolSource(name) {
-  const owners = sorted(NATIVE_ROWS.filter(row=>row[0] === name).map(row=>row[2]))
+export function nativeToolSource(name, tools) {
+  const owners = sorted(nativeEffects(tools).rows.filter(row=>row[0] === name).map(row=>row[2]))
   return owners.length === 1 ? result({packageName:owners[0]}) : result({},missing('native-tool-classes',owners.length
     ? msg('diag.native-tool-classes.multiple-native-owners-share-this-name')
     : msg('diag.native-tool-classes.unknown-custom-tool-name-has-no-verified-owner')))
@@ -2600,7 +2943,57 @@ export function sessionHeaderFacts(header) {
   if (header.parentSession !== undefined && (!string(header.parentSession)||!header.parentSession)) diagnostics.push(diag('session-header', msg("diag.session-header.invalid-parent-session-identity")))
   if (header.cwd !== undefined && !string(header.cwd)) diagnostics.push(diag('session-header', msg("diag.session-header.invalid-header-workspace-path")))
   if (header.delegationDepth !== undefined && (!Number.isSafeInteger(header.delegationDepth)||header.delegationDepth < 0)) diagnostics.push(diag('session-header', msg("diag.session-header.invalid-delegation-depth")))
-  return result({sessionId:header.id,...(string(header.parentSession)&&header.parentSession ? {parentId:header.parentSession} : {}),...(string(header.cwd)?{cwd:header.cwd}:{}),isSubagent:header.origin === 'subagent',...(Number.isSafeInteger(header.delegationDepth)&&header.delegationDepth>=0 ? {depth:header.delegationDepth} : {}),...(string(header.agentPreset)?{presetId:header.agentPreset}:{})},diagnostics)
+  return result({sessionId:header.id,...(string(header.parentSession)&&header.parentSession ? {parentId:header.parentSession} : {}),...(string(header.cwd)?{cwd:header.cwd}:{}),...(string(header.origin)&&header.origin?{origin:header.origin}:{}),isSubagent:header.origin === 'subagent',...(Number.isSafeInteger(header.delegationDepth)&&header.delegationDepth>=0 ? {depth:header.delegationDepth} : {}),...(string(header.agentPreset)?{presetId:header.agentPreset}:{})},diagnostics)
+}
+
+function recordedRoute(header) {
+  const config=header?.config
+  if (!object(config)||!string(config.provider)||!config.provider||!string(config.model)||!config.model||(config.reasoningEffort!==undefined&&(!string(config.reasoningEffort)||!config.reasoningEffort))) return null
+  return {provider:config.provider,model:config.model,...(config.reasoningEffort!==undefined?{effort:config.reasoningEffort}:{})}
+}
+function recordedContext(data) {
+  if (!object(data)||!string(data.provider)||!data.provider||!string(data.model)||!data.model) return null
+  if (data.contextWindow!==undefined&&(!Number.isSafeInteger(data.contextWindow)||data.contextWindow<=0)) return null
+  if (data.systemPromptUpdate!==undefined&&data.systemPromptUpdate!=='in-history') return null
+  return {provider:data.provider,model:data.model,...(data.contextWindow!==undefined?{contextWindow:data.contextWindow}:{}),...(data.systemPromptUpdate!==undefined?{systemPromptUpdate:data.systemPromptUpdate}:{})}
+}
+
+/** Read request evidence from an already owned Session or ReadonlySessionData; never open or retain storage. */
+export async function readSessionRequestFacts(subject, {toSeqExclusive,signal} = {}) {
+  const unavailable=()=>result({},missing('session-log-events',msg('diag.session-log-events.session-event-envelope-is-unavailable')))
+  try {
+    signal?.throwIfAborted()
+    if (toSeqExclusive===undefined&&typeof subject?.requestHeader==='function') {
+      const header=subject.requestHeader(), metadata=subject.requestContext?.()
+      const route=header===undefined?undefined:recordedRoute(header)
+      const context=metadata===undefined?undefined:recordedContext(metadata)
+      if (route===null||context===null) return unavailable()
+      return result({...route&&{route},...context&&{context}})
+    }
+    const data=subject?.readonlyView?.()??subject
+    const count=data?.seq, end=toSeqExclusive??count
+    if (typeof data?.readEvents!=='function'||!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(end)||end<0||end>count) return unavailable()
+    let route,context
+    // Reverse scan at a fixed capture boundary; do not materialize a full log.
+    for (let to=end;to>0&&(!route||!context);) {
+      const from=Math.max(0,to-256), events=await data.readEvents(from,to)
+      signal?.throwIfAborted()
+      if (!Array.isArray(events)||events.length!==to-from||events.some((event,i)=>event?.seq!==from+i)) return unavailable()
+      for (let i=events.length-1;i>=0&&(!route||!context);i--) {
+        const event=events[i]
+        if ((event.type!=='request/header'||route)&&(event.type!=='request/context'||context)) continue
+        const decoded=sessionEventFacts(event)
+        if (!decoded.complete||!decoded.value) return unavailable()
+        if (event.type==='request/header') route=decoded.value.route
+        else context=decoded.value.context
+      }
+      to=from
+    }
+    return result({...route&&{route},...context&&{context}})
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason
+    return unavailable()
+  }
 }
 export function orchestratorServiceName() { return 'orchestrator' }
 export function superagentIdentity({sessionId,presetId,orchestrator} = {}) {
@@ -2809,9 +3202,12 @@ function decodeSessionEventFacts(input) {
     return result({kind:'model-selection',route:{provider:data.provider,model:data.model,...(data.reasoningEffort !== undefined ? {effort:data.reasoningEffort} : {})}})
   }
   if (event.type === 'request/header') {
-    const config = data?.header?.config
-    if (!object(config)||!string(config.provider)||!string(config.model)) return invalid()
-    return result({kind:'request-header',route:{provider:config.provider,model:config.model,...(string(config.reasoningEffort)?{effort:config.reasoningEffort}:{})}})
+    const route=recordedRoute(data?.header)
+    return route?result({kind:'request-header',route}):invalid()
+  }
+  if (event.type === 'request/context') {
+    const context=recordedContext(data)
+    return context?result({kind:'request-context',context}):invalid()
   }
   // SDK0.1.12: parent-owned discovery fact, distinct from the child's descriptor.
   // SDK0.1.14: catalog payload v3 (DSH 0.2.2) adds the sibling-unique agent name.
@@ -2941,10 +3337,14 @@ const BASIS_ROWS = /* @__PURE__ */ Object.freeze([
   ['superagent-identity','unresolved:optional-orchestrator-owner','Legacy preset/worker/service hints are not verified owning-package evidence.'],
 ])
 const reviewed = /* @__PURE__ */ freeze(reviewedNativeContent)
-export function nativePackageFiles(name) { return Object.hasOwn(reviewed,name) ? reviewed[name].files : undefined }
-export function verifyNativeContent(basis, evidence) {
+/** Restrict candidate recipes to the runtime's observed registry generation. */
+export function nativePackageEvidenceRecipes(name,generation) {
+  if (!Object.hasOwn(reviewed,name)||(generation!=='0.3')) return []
+  return (reviewed[name].recipes??[]).filter(row=>row.generation===generation)
+}
+export function verifyNativeContent(basis,evidence,generation) {
   const name=basis?.ownerPackage
-  return typeof name==='string' && evidence?.name===name && Object.hasOwn(reviewed,name) && reviewed[name].hashes.includes(evidence.sha256)
+  return typeof name==='string' && evidence?.name===name && evidence.generation===generation && nativePackageEvidenceRecipes(name,generation).some(row=>row.hashes.includes(evidence.sha256))
 }
 const makeManifest = () => [
   ...BASIS_ROWS.map(([inference,ownerPackage,convention])=>({inference,ownerPackage,convention,evidenceRequired:convention})),
@@ -2953,67 +3353,3 @@ const makeManifest = () => [
 export const DSH_CONVENTIONS = /* @__PURE__ */ freeze(makeManifest().map(row=>({...row,verifiedPackageVersions:reviewed[row.ownerPackage]?.observedVersions??[]})))
 /** @deprecated Descriptive versions of reviewed specimens only; use verifyNativeContent. */
 export const VERIFIED_PACKAGE_VERSIONS = /* @__PURE__ */ freeze(Object.fromEntries(Object.entries(reviewed).map(([name,row])=>[name,row.observedVersions])))
-export function selfCheck(evidence) {
-  const checks=[],diagnostics=[]
-  if (!object(evidence)) return freeze({complete:false,checks,diagnostics:missing('registration-provenance', msg("diag.registration-provenance.adapter-evidence-is-unavailable"))})
-  const schemas=Array.isArray(evidence.toolSchemas)?evidence.toolSchemas:[]
-  const names=new Set(schemas.map(row=>row.name))
-  const loader=scanConfiguredServers(evidence.loaderRows,{traversalComplete:evidence.loaderTraversalComplete})
-  const sections=serversFromSections(evidence.sectionViews)
-  const resourceSections=(Array.isArray(evidence.sectionViews)?evidence.sectionViews:[]).flatMap(view=>Array.isArray(view.sections)?view.sections.filter(section=>section.name===MCP_RESOURCE_SECTION_NAME):[])
-  const resourceResults=resourceSections.map(parseResourceSection)
-  const known=sorted([...loader.value.map(row=>row.name),...sections.value,...resourceResults.flatMap(item=>item.value)])
-  const mcpResults=schemas.filter(row=>string(row.name)&&row.name.startsWith('mcp__')).map(row=>parseMcpToolName(row.name,known))
-  const configuredApplicable=(Array.isArray(evidence.loaderRows)?evidence.loaderRows:[]).some(row=>row.packageName===MCP_CLIENT||row.moduleName===MCP_CLIENT)
-  const additional=object(evidence.conventionEvidence)?evidence.conventionEvidence:{}
-  for (const basis of DSH_CONVENTIONS) {
-    let applicable=false, observed=true, local=[]
-    const id=basis.inference
-    if (id==='configured-mcp') { applicable=configuredApplicable||!evidence.loaderTraversalComplete; observed=configuredApplicable; local=loader.diagnostics }
-    else if (id==='mcp-section-name') { applicable=sections.value.length>0||sections.diagnostics.length>0; local=sections.diagnostics }
-    else if (id==='mcp-tool-name') { applicable=mcpResults.length>0; local=mcpResults.flatMap(item=>item.diagnostics) }
-    else if (id==='resource-section') { applicable=resourceSections.length>0; local=resourceResults.flatMap(item=>item.diagnostics) }
-    else if (id==='resource-tool-names') {
-      applicable=resourceResults.some(item=>item.value.length)||MCP_RESOURCE_TOOL_NAMES.some(name=>names.has(name))
-      if (applicable && MCP_RESOURCE_TOOL_NAMES.some(name=>!schemas.some(row=>row.name===name&&object(row.parameters?.properties?.server)))) local=missing(id, msg("diag.check.positive-resource-evidence-lacks-the-expected-resour"))
-    }
-    else if (id==='reserved-transport') { applicable=(evidence.nonNativeToolSchemas||[]).some(row=>row.name===RESERVED_TRANSPORT); observed=applicable }
-    else if (id==='restriction-error') { applicable=string(evidence.restrictionFailureMessage); if(applicable) local=unknownRestrictionNames(evidence.restrictionFailureMessage).diagnostics }
-    else if (id==='registration-provenance') {
-      applicable=(evidence.registrationEffects||[]).length>0||!evidence.registrationTraversalComplete
-      if(applicable) local=auditRegistrationEvidence(evidence.registrationEffects,{traversalComplete:evidence.registrationTraversalComplete,familyPackages:evidence.familyPackages,declaredFamilyPackages:evidence.declaredFamilyPackages}).diagnostics
-    }
-    else if (id==='native-tool-classes') applicable=NATIVE_ROWS.some(row=>row[2]===basis.ownerPackage&&names.has(row[0]))
-    else if (id==='skill-dispatch') {
-      applicable=names.has(SKILL_TOOL_NAME)
-      if(applicable&&!schemas.some(row=>row.name===SKILL_TOOL_NAME&&object(row.parameters?.properties?.name))) local=missing(id, msg("diag.check.skill-tool-schema-does-not-expose-its"))
-    }
-    else if (additional[id] !== undefined) {
-      applicable=true
-      const item=additional[id]
-      if (id==='context-pressure') local=contextPressureFacts(item?.value,{view:item?.view}).diagnostics
-      else if (id==='model-selection') local=modelSelectionFacts(item?.value,{view:item?.view}).diagnostics
-      else if (id==='session-header') local=sessionHeaderFacts(item).diagnostics
-      else if (id==='session-log-events') {
-        const event=item?.type === 'event' ? item.event : item
-        applicable=basis.ownerPackage === '@deepseek-ai/dsh-goal' ? event?.type === 'goal/change' : basis.ownerPackage === '@deepseek-ai/dsh-api-session-controller' ? event?.type === 'user/message' : true
-        if(applicable) local=sessionEventFacts(item).diagnostics
-      }
-      else if (id==='resource-address') {
-        applicable=basis.ownerPackage === '@deepseek-ai/dsh-client-resources' ? item?.kind !== 'session' : ['@deepseek-ai/dsh-util-workspace-path','@deepseek-ai/dsh-client-ui-sidebar-documentpreview'].includes(basis.ownerPackage) ? item?.kind === 'file' : basis.ownerPackage === '@deepseek-ai/dsh-client-ui-subagent' ? item?.kind === 'subagent' : ['session','subagent'].includes(item?.kind)
-        if(applicable) local=resourceAddress(item).diagnostics
-      }
-      else if (id==='retained-composition' && item?.complete !== true) local=missing(id, msg("diag.check.retained-live-composition-coverage-is-incomplete"))
-      else if (id==='instruction-loader') local=instructionLoaderFacts(item).diagnostics
-      else if (id==='goal-defaults') local=resolvedGoalDefaults(item).diagnostics
-      else if (id==='superagent-identity') local=superagentIdentity(item).diagnostics
-      else if (item?.complete === false) local=missing(id, msg("diag.check.applicable-convention-evidence-is-incomplete"))
-    }
-    if (!applicable) { checks.push({inference:id,ownerPackage:basis.ownerPackage,state:'not-observed',evidence:'No applicable positive evidence; no mutating probe was made.'}); continue }
-    const content=evidence.packageContent?.[basis.ownerPackage],version=content?.version??evidence.packageVersions?.[basis.ownerPackage]
-    if (!verifyNativeContent(basis,content)) local=[...local,diag(id,msg('diag.check.owning-package-content-unverified', { package: basis.ownerPackage }))]
-    diagnostics.push(...local)
-    checks.push({inference:id,ownerPackage:basis.ownerPackage,...(string(version)?{actualVersion:version}:{}),state:local.length?'fail':observed?'pass':'not-observed',evidence:local.length?'Applicable evidence or owning-package verification failed.':basis.evidenceRequired})
-  }
-  return freeze({complete:diagnostics.length===0,checks,diagnostics})
-}

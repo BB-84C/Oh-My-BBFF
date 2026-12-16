@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-superpowers",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "oh-my-bbff": { "sharedHome": 1 },
   "type": "module",
   "description": "Oh-My-BBFF Superpowers - practical team leadership, planning, review, debugging, testing, and verification skills for DeepSeek Harness.",
@@ -26,12 +26,12 @@
   ],
   "main": "./index.js",
   "exports": { ".": "./index.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg", "./package.json": "./package.json" },
-  "files": ["index.js", "lib/", "skills/", "scripts/check-package.mjs", "scripts/package-gate.js", "scripts/dsh-runtime.mjs", "cordis.patch.yml", "locale/", "icon.svg", "README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "payload-manifest.json"],
+  "files": ["index.js", "lib/", "skills/", "scripts/check-package.mjs", "scripts/package-gate.js", "scripts/dsh-runtime.mjs", "cordis.patch.yml", "locale/", "icon.svg", "README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "payload-manifest.json"],
   "scripts": {
     "test": "node --import ./scripts/dsh-runtime.mjs --test test/*.test.js",
     "check-package": "node scripts/dsh-runtime.mjs",
     "prepack": "node scripts/dsh-runtime.mjs --release --write-manifest"
   },
-  "engines": { "node": ">=24.9", "dsh": ">=0.2.2-rc.2" },
+  "engines": { "node": "^24.22.3 || >=26.13.1", "dsh": ">=0.3.0-rc.1 <0.4" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

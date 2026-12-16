@@ -3,11 +3,10 @@
 import {createRequire} from 'node:module';
 import {basename,dirname,join,resolve} from 'node:path';
 import {lstat,mkdir,readFile,readdir,rename,unlink} from 'node:fs/promises';
-import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
 import {digest,fingerprint,partitionPaths,requireOffline,vetPartitionPath,loadPartitionRecord} from './migrate-storages.mjs';
-import {entryPath} from './launch.mjs';
+import {nativeProfileRunner} from './profiles.mjs';
 import {isInstanceProfile} from './state.mjs';
 
 const Y=createRequire(import.meta.url)('yaml');
@@ -29,23 +28,15 @@ const allowed=Object.freeze({
   locale: ['@deepseek-ai/dsh-client-locale',{preference:v=>string(v)&&/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(v)}],
 });
 
-async function nativeFor(entry){
-  const req=createRequire(await entryPath(entry));
-  const load=name=>import(pathToFileURL(req.resolve(name)).href);
-  const [boot,official]=await Promise.all([load('@deepseek-ai/dsh-app-boot'),load('@deepseek-ai/dsh-official-bundles')]);
-  return {boot,templates:official.PROFILE_TEMPLATES};
-}
 async function setup(config,{readOnly=false,verifyTarget=true}={}){
   const paths=partitionPaths(config.home), {sourceProfile,targetProfile}=config;
   if(sourceProfile!=='web')throw Error('Only the shipped web profile can be reset');
   if(!isInstanceProfile(targetProfile)||targetProfile.toLowerCase()===sourceProfile)throw Error('Expected a distinct target profile name');
   const offline=()=>requireOffline(config.inspectOffline,paths.home);
   if(!readOnly)await offline();
-  const {boot,templates}=await nativeFor(config.entry);
-  const stock=templates.web?.bundles;
-  if(!Array.isArray(stock))throw Error('Installed DSH has no shipped Web template');
-  const profiles=join(paths.home,boot.PROFILES_DIR), source=boot.resolveProfileDir(sourceProfile,paths.home), target=boot.resolveProfileDir(targetProfile,paths.home);
-  const c={...paths,offline,boot,Y,stock,sourceProfile,targetProfile,profiles,source,target,patch:boot.PROFILE_PATCH_FILENAME,
+  const run=nativeProfileRunner({home:paths.home,entry:config.entry,dshNode:config.dshNode,env:config.env});
+  const {profiles,source,target,patch,stock}=JSON.parse(await run(['profiles','custody-layout',targetProfile]));
+  const c={...paths,offline,run,Y,stock,sourceProfile,targetProfile,profiles,source,target,patch,
     stateFile:join(paths.meta,'profile-state.json'),stateLock:join(paths.meta,'profile-state-transaction'),beforeMutation:config.beforeMutation};
   await vetPartitionPath(c.home,profiles,{required:true});
   await vetPartitionPath(c.home,c.meta);
@@ -339,7 +330,7 @@ export async function applyProfileState(config,id){
         if(!initial.has(name))throw Error('Unexpected entry in stock staging directory');
         await vetPartitionPath(c.home,join(p.stage,name),{file:true,required:true});
       }
-      await c.offline();c.boot.initProfile(p.stage,c.stock);await proveStock(c,p.stage);
+      await c.offline();await c.run(['profiles','custody-init',p.stage]);await proveStock(c,p.stage);
       await move(c,p.stage,c.source);
     }
     await proveOriginal(c,a,p.backup);await proveStock(c,c.source);

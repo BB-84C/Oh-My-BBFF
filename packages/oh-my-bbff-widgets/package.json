@@ -1,9 +1,9 @@
 {
   "name": "oh-my-bbff-widgets",
-  "version": "1.0.18",
+  "version": "1.2.0",
   "oh-my-bbff": { "sharedHome": 1, "foreignSessionRoutingNoRevisionRestore": 1 },
   "engines": {
-    "dsh": ">=0.2.2-rc.2"
+    "dsh": ">=0.3.0-rc.1 <0.4"
   },
   "type": "module",
   "description": "Oh-My-BBFF Widgets — family root for DeepSeek Harness: right-sidebar status cards, global notes, the BBFF settings panel with DSH language switching, and the family contract modules register into.",

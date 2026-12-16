@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-sdk",
-  "version": "1.0.4",
+  "version": "1.2.0",
   "type": "module",
   "sideEffects": false,
   "description": "Open contract SDK for Oh-My-BBFF modules: family registry (host), UI card/settings registration and locale dictionaries (client) for the Oh-My-BBFF Widgets root.",
@@ -14,7 +14,7 @@
     "url": "https://github.com/BB-84C/Oh-My-BBFF/issues"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2"
+    "dsh": ">=0.3.0-rc.1 <0.4"
   },
   "main": "./index.js",
   "types": "./index.d.ts",
@@ -31,6 +31,10 @@
       "types": "./dsh-adapter.d.ts",
       "default": "./dsh-adapter.js"
     },
+    "./dsh-host": {
+      "types": "./dsh-host.d.ts",
+      "default": "./dsh-host.js"
+    },
     "./native-content": {
       "types": "./native-content.d.ts",
       "default": "./native-content.js"
@@ -46,6 +50,8 @@
     "contract.js",
     "dsh-adapter.js",
     "dsh-adapter.d.ts",
+    "dsh-host.js",
+    "dsh-host.d.ts",
     "native-content.js",
     "native-content.d.ts",
     "native-content-manifest.json",
@@ -64,7 +70,15 @@
     "examples/"
   ],
   "scripts": {
-    "sync": "node scripts/sync-into.mjs"
+    "sync": "node scripts/sync-into.mjs",
+    "check:native-release": "node scripts/check-native-release.mjs",
+    "test": "node --test test/agent-tool-set.test.mjs test/native-content.test.mjs test/native-030.test.mjs test/session-data.test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": { "optional": true }
   },
   "keywords": [
     "oh-my-bbff",

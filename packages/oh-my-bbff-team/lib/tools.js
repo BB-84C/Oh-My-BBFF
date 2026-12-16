@@ -50,9 +50,13 @@ function formationForModel(value) {
   return Array.isArray(value?.roles)?{...value,roles:value.roles.map(role=>({...role,title:modelRoleTitle(role),models:(role.models||[]).map(tier=>({...tier,use:modelTierGuidance(tier.use)}))}))}:value
 }
 
-export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings = () => ({}), pendingFile = null, formationsFile = null, reportFile = null, reportImportFile = null, sessionRoot = null, memberFactsFile = null, tree = null }) {
+export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings = () => ({}), isLead, pendingFile = null, formationsFile = null, reportFile = null, reportImportFile = null, sessionRoot = null, memberFactsFile = null, tree = null }) {
   const get = (name) => { try { return ctx.get(name) } catch { return undefined } }
   const settings = () => normalizeTeamSettings(getTeamSettings())
+  const requireLead = (caller, action) => {
+    assertPosition(caller, get, settings(), action)
+    if (isLead && !isLead(caller)) throw new Error('This session must be in Team Leader mode to ' + action)
+  }
   const nativeTree = tree || createTree(get, { bindings })
   const ops = createTeamOps(ctx, { getCatalog, bindings, getTeamSettings: settings, getEnforcementStatus:(id,agent)=>enforcer?.enforcementStatus?.(id,agent) || {state:'missing',reason:'Team policy observer is unavailable'}, pendingFile, reportFile, reportImportFile, sessionRoot, memberFactsFile, tree: nativeTree })
   const formations = createFormationManager(ctx, { path: formationsFile, bindings, getCatalog, getTeamSettings: settings, enforcer, ops, sessionModes, tree: nativeTree })
@@ -92,7 +96,7 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
     if (!own) throw new Error('only role-bound members and children may dispatch; you were started without a team role')
     const policy = own.delegation || { mode: 'none' }
     if (policy.mode === 'none') throw new Error(`role "${own.id}" may not delegate`)
-    if (policy.mode === 'oneshot' && Array.isArray(policy.roles) && policy.roles.length && !policy.roles.includes(target.id)) {
+    if (target && policy.mode === 'oneshot' && Array.isArray(policy.roles) && policy.roles.length && !policy.roles.includes(target.id)) {
       throw new Error(`role "${own.id}" may only dispatch: ${policy.roles.join(', ')}`)
     }
     return { ...cls, maxDepth: depth.effectiveDepth }
@@ -123,7 +127,7 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
     },
   })
 
-  /** One native activation for both one-shot role children and durable members (flat 0.2.2 spec). */
+  /** One native activation for both one-shot role children and durable members. */
   /** The native subagent service and its canonical provider, checked before any model preflight. */
   function nativeStarter() {
     const subagents = get('subagents')
@@ -320,7 +324,7 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
     async execute(args, exec) {
       const caller = exec.agent
       if (!caller) throw new Error('bbff_team_assign requires a calling agent')
-      assertPosition(caller, get, settings(), 'assign roles')
+      requireLead(caller, 'assign roles')
       const name = String(args.name)
       const member = nativeTree.childrenOf(caller).find((entry) => entry.name === name || entry.id === name)
       if (!member) throw new Error(`no teammate or other agent named "${name}" among the agents you started (bbff_team_roster shows names)`)
@@ -386,7 +390,7 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
     description: 'Team Lead only: request compaction of an idle teammate before reuse. A loaded member compacts immediately; an unloaded idle member gets a persisted pending request, applied before its next manager-owned turn. Never cold-resumes solely for compaction and never compacts a running member. Roster exposes pending state, errors and before/after context; a null result is a no-op.',
     parameters: { name: { type: 'string', required: true, description: 'Idle teammate name from bbff_team_roster.' } },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
-    async execute(args, exec) { return JSON.stringify(compactionForModel(await ops.compact(exec.agent, args.name, exec.signal))) },
+    async execute(args, exec) { requireLead(exec.agent, 'compact members'); return JSON.stringify(compactionForModel(await ops.compact(exec.agent, args.name, exec.signal))) },
   })
 
   const teamFormation = defineTool({
@@ -400,7 +404,7 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
       label: { type: 'string', description: 'Optional label for a draft.' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
-    async execute(args, exec) { return JSON.stringify(formationForModel(await formations.execute(exec.agent, args, exec.signal)), null, 2) },
+    async execute(args, exec) { requireLead(exec.agent, 'manage formations'); return JSON.stringify(formationForModel(await formations.execute(exec.agent, args, exec.signal)), null, 2) },
   })
   const teamActivity = defineTool({
     name: 'bbff_team_activity',
@@ -427,7 +431,12 @@ export function createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, s
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(args, exec) { return JSON.stringify(await ops.killDescendantJob(exec.agent, args, exec.signal), null, 2) },
   })
-  return { tools: [teamRoles, teamDispatch, teamHire, teamAssign, teamRoster, teamSteer, teamCompact, teamFormation, teamActivity, teamJobKill], resolveRoute, active, ops, formations }
+  const canDispatch = caller => {
+    if (!caller) return false
+    try { assertMayDispatch(caller, null, getCatalog(caller)); return true }
+    catch { return false }
+  }
+  return { tools: [teamRoles, teamDispatch, teamHire, teamAssign, teamRoster, teamSteer, teamCompact, teamFormation, teamActivity, teamJobKill], canDispatch, resolveRoute, active, ops, formations }
 }
 
 export { roleTitle }

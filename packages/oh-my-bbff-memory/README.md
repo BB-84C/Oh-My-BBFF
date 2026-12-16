@@ -9,7 +9,7 @@ and can merge, rewrite or archive entries while keeping history and a revert pat
 
 ## Requirements
 
-- DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
+- DeepSeek Harness **0.3.0-rc.1 or later in the 0.3 line** (`engines.dsh`).
 - [oh-my-bbff-widgets](../oh-my-bbff-widgets/README.md) for the Memory and Dreaming cards and the
   settings page.
 - A DSH model route for Dreaming. A newly created Resident can inherit the DSH default. An
@@ -151,7 +151,9 @@ would have fired. Memory rotates the session before that line.
   the threshold it rotates onto a fresh session, retires the old one (kept on disk, retitled), and
   re-points the adopted native schedule task at the new session. The first review of the new session
   carries a handoff note: previous session, checkpoint position, and any review that was unresolved.
-  The wake is re-delivered once the interrupted turn settles, so no review is silently lost.
+  The wake is re-delivered once the interrupted turn settles, but only while the native schedule
+  is active. While paused, the next review waits for a later scheduled occurrence or an explicit
+  **Wake now**. **Wake now** runs one review without resuming the automatic schedule.
 - **Manual** — *Rotate session* on the Dreaming card (explicit confirmation) does the same on demand.
   Nobody has to hand-edit the Resident state file.
 - **Route continuity** — the replacement session inherits the retired session's model route

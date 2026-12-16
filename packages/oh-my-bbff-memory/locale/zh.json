@@ -310,7 +310,7 @@
     "routeResidentSelection": "Resident 会话自身选择",
     "routeOwnerUnavailable": "Owner 路由不可用（不回退）",
     "wakeNow": "立即唤醒（需确认）",
-    "wakeNowDialog": "明确唤醒一次 Resident？这会调用实际模型并可能按其合同整理记忆。",
+    "wakeNowDialog": "即使自动调度已暂停，也要立即唤醒 Resident 一次吗？这会调用模型，可能整理记忆，但不会恢复自动调度。",
     "rotateSession": "轮换会话（确认）",
     "rotateSessionDialog": "把 Resident 轮换到新会话？当前会话会退役并保留在磁盘上，新会话带交接说明开始，正在进行的复盘不会被打断。",
     "historyRestore": "历史 / 恢复",

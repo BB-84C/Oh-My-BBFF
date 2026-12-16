@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.2.0 — DeepSeek Harness 0.3
+
+- Read the DSH 0.3 tool inventory and goal defaults from native services. Apply exposure rules to each agent's tool set, and use the DSH 0.3 Web client and React 19.
+
 ## 1.0.18 — verify DSH conventions by content
 
 - Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.

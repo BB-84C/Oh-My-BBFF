@@ -116,7 +116,7 @@ export function createFormationManager(ctx, { path = null, bindings, getCatalog,
     const memberCount = members.filter(member => bindings.get(String(member.id))).length
     const dshHeadroom = overview.dshCap === null ? null : Math.max(0, overview.dshCap - memberCount)
     const bbffHeadroom = overview.bbffCap === null ? null : Math.max(0, overview.bbffCap - memberCount)
-    // Each known cap limits headroom; DSH 0.2.2 exposes no member cap, so the soft cap alone may apply.
+    // Each known cap limits headroom. If no native member cap is exposed, only the soft cap applies.
     const knownHeadroom = [dshHeadroom, bbffHeadroom].filter(value => value !== null)
     const headroom = knownHeadroom.length ? Math.min(...knownHeadroom) : null
     // Validate final helper ownership too: busy/unseated bindings are retained.

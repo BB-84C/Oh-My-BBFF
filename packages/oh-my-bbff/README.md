@@ -13,8 +13,8 @@ individual packages, not both.
 
 ## Requirements
 
-- DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
-- Node.js **24.9 or newer** for the package's own checks.
+- DeepSeek Harness **0.3.0-rc.1 or later in the 0.3 line**. Use Oh-My-BBFF 1.2.x on DSH 0.3 and stay on 1.1.x for DSH 0.2.2.
+- Node.js **24.22.3 or later in the 24.x line, or 26.13.1 or later**, as required by DSH 0.3.
 - A workspace selected in DSH, and Agent Teams on in the conversation before the Lead hires core
   seats.
 

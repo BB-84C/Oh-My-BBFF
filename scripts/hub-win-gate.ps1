@@ -61,6 +61,7 @@ if(Select-String -LiteralPath (Join-Path $src 'test/profile-lineage.test.mjs') -
 if(Test-Path -LiteralPath (Join-Path $src 'test/workspace-review.test.mjs')){$expected+=5}
 if(Select-String -LiteralPath (Join-Path $src 'test/workspace-move-controller.test.mjs') -SimpleMatch "test('a fresh-target Move with native outputs but no rule commit"){$expected++}
 if(Select-String -LiteralPath (Join-Path $src 'test/cutover-native-chain.test.mjs') -SimpleMatch 'for(const kept of [false,true])test(`partitioned live Hub adopts'){$expected++}
+if(Select-String -LiteralPath (Join-Path $src 'test/model-startup.test.mjs') -SimpleMatch "test('unknown or invalid instance release never guesses"){$expected+=5}
 if($manifest.name -cne 'oh-my-bbff-hub' -or $manifest.version -notin @('0.8.13','0.9.0','0.9.1','0.9.2','0.9.3','0.9.4')){throw 'Unexpected candidate package identity'}
 $tgz="oh-my-bbff-hub-$($manifest.version).tgz"
 $oldLock=((git -C $repo show "${base}:$pkg/package-lock.json") -join "`n")|ConvertFrom-Json -AsHashtable
@@ -97,7 +98,10 @@ foreach($dependency in @('yaml','koffi',"@koromix/koffi-win32-$arch")){
  $depProof[$dependency]=@($rows|Sort-Object)
 }
 $depProof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Evidence 'dependencies.json')
-$trap=Join-Path $run 'trap'; Copy-Item -LiteralPath (Join-Path $workspace '.dsh/artifacts/next-gen-hub/p2/trap-4ca67be18efe/tailscale.exe') -Destination (Join-Path $trap 'tailscale.exe')
+$trap=Join-Path $run 'trap'
+$trapFixture=$env:BBFF_GATE_TAILSCALE_FIXTURE
+if(!$trapFixture -or ![IO.Path]::IsPathFullyQualified($trapFixture) -or !(Test-Path -LiteralPath $trapFixture -PathType Leaf)){throw 'Set BBFF_GATE_TAILSCALE_FIXTURE to the reviewed synthetic Tailscale test executable.'}
+Copy-Item -LiteralPath $trapFixture -Destination (Join-Path $trap 'tailscale.exe')
 $env:DSH_HUB_TRAP_DIR=$trap;$env:PATH="$trap;$env:PATH"
 & node.exe -e "const r=require('node:child_process').spawnSync('tailscale',['--positive-control'],{windowsHide:true});if(r.status!==197)process.exit(1)"
 if($LASTEXITCODE -or !(Test-Path -LiteralPath (Join-Path $trap 'positive.txt'))){throw 'Missing Tailscale positive control'}

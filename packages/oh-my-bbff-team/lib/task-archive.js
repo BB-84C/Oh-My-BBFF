@@ -341,7 +341,7 @@ export async function runArchive({ tasks, taskIds = null, allCompleted = false, 
   const candidates = plan.order
   if (dryRun) return { dryRun: true, archived: [], wouldArchive: candidates.map(task => String(task.id)), skipped }
   const archived = []
-  for (const task of candidates) {
+  for (const [index, task] of candidates.entries()) {
     const id = String(task.id)
     // The pending snapshot is durable before the native delete can lose it.
     const entry = archiveEntry(task, { teamId, rootSessionId, archivedBy, archivedBySessionId, archivedAt: now() })
@@ -356,6 +356,7 @@ export async function runArchive({ tasks, taskIds = null, allCompleted = false, 
         const reason = shortReason(code)
         await team.discard(id, reason)
         skipped.push({ id, reason })
+        if (code === 'TEAM_TASK_UNAUTHORIZED') return { dryRun: false, archived, skipped, notAttempted: candidates.slice(index + 1).map(task => String(task.id)) }
         continue
       }
       // Anything else may have been raised AFTER the append (for example
@@ -494,7 +495,7 @@ export function queryArchive(entries, { text = '', owner = '', from = '', to = '
  * the decision inbox uses. The text is derived from live board counts each time,
  * so it disappears as soon as the completed tasks are archived.
  */
-export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getTeamSettings, isLead, logger = null, now } = {}) {
+export function setupTaskArchive(ctx, { directory, get, tree, getTeamSettings, isLead, canArchive = isLead, toolVisible = () => true, logger = null, now } = {}) {
   const store = createTaskArchiveStore({ directory, logger, now })
   const enqueue = createQueue()
   const attached = new Map()
@@ -523,6 +524,7 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
           ok: req(b), code: req(s), dryRun: b, archived: list(s), wouldArchive: list(s),
           archivedCount: i, wouldArchiveCount: i, skippedCount: i, skipped: list(idList),
           skippedTruncated: i, archivedTruncated: i, wouldArchiveTruncated: i,
+          notAttempted: list(s), notAttemptedCount: i, notAttemptedTruncated: i,
           pendingResolved: obj({ archived: i, dropped: i, failed: i }), remaining: obj({ active: i, completed: i }), cap: i,
         }),
         render: (_args, value) => [{ type: 'text', text: value?.ok === false ? 'task archive unavailable (' + value.code + ')' : JSON.stringify(value) }],
@@ -532,7 +534,7 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
         const caller = exec.agent
         if (!caller) throw new Error('bbff_team_task_archive requires a calling agent')
         const cls = classify(caller, get, settings())
-        if (cls.position !== 'lead') throw positionRefusal(cls, 'archive team tasks', { alternative: cls.position === 'solo-root' ? 'Agent Teams is off in this conversation, so there is no team task board to archive.' : '' })
+        if (!canArchive(caller)) throw positionRefusal(cls, 'archive team tasks', { alternative: cls.position === 'solo-root' ? 'Agent Teams is off in this conversation, so there is no team task board to archive.' : '' })
         const service = teams()
         if (!service || typeof service.updateTask !== 'function' || typeof service.listTasks !== 'function') throw new Error('The native Agent Teams service is unavailable, so there is no task board to archive')
         if (service.isEnabled(caller) !== true) throw new Error('Agent Teams is off in this conversation, so there is no team task board to archive')
@@ -569,7 +571,10 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
               rootSessionId: rootId,
               archivedBy,
               archivedBySessionId: String(caller.id),
-              remove: (taskId, expectedRevision) => service.updateTask(caller, { taskId, expectedRevision, action: 'delete' }),
+              remove: (taskId, expectedRevision) => {
+                if (!canArchive(caller)) throw Object.assign(new Error('Task archive authority was withdrawn before deletion'), { code: 'TEAM_TASK_UNAUTHORIZED' })
+                return service.updateTask(caller, { taskId, expectedRevision, action: 'delete' }, exec.signal)
+              },
               read: id => service.getTask(caller, id),
               ...(now ? { now } : {}),
             })
@@ -577,6 +582,7 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
             const boundedArchived = boundedIds(archivedIds)
             const boundedWould = boundedIds(result.wouldArchive ?? [])
             const boundedSkipped = boundedIds(result.skipped.map(item => item.id))
+            const unattempted = result.notAttempted && boundedIds(result.notAttempted)
             const reasons = new Map(result.skipped.map(item => [item.id, item.reason]))
             const after = dryRun ? tasks : service.listTasks(caller)
             return {
@@ -590,6 +596,8 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
               ...(boundedSkipped.truncated ? { skippedTruncated: boundedSkipped.truncated } : {}),
               ...(boundedArchived.truncated ? { archivedTruncated: boundedArchived.truncated } : {}),
               ...(boundedWould.truncated ? { wouldArchiveTruncated: boundedWould.truncated } : {}),
+              ...(unattempted ? { notAttempted: unattempted.ids, notAttemptedCount: result.notAttempted.length } : {}),
+              ...(unattempted?.truncated ? { notAttemptedTruncated: unattempted.truncated } : {}),
               pendingResolved,
               remaining: { active: after.length, completed: after.filter(task => task.status === 'completed').length },
               cap: effectiveTaskLimit(get),
@@ -652,7 +660,6 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
   }
 
   const tools = [archiveTool(), queryTool()]
-  for (const definition of tools) ctx.effect(() => ctx.tools.register(definition), 'team:task-archive-tool:' + definition.name)
 
   function detach(agent) {
     const dispose = attached.get(agent)
@@ -672,7 +679,7 @@ export function setupTaskArchive(ctx, { directory, get, tree, sessionModes, getT
       text: assembly => {
         if (assembly.scope !== agent) return ''
         try {
-          if (!isLead(agent)) return ''
+          if (!isLead(agent) || !toolVisible(agent, 'bbff_team_task_archive')) return ''
           const tasks = boardTasks(agent)
           if (!tasks) return ''
           // Only tasks that could actually leave the board count: a completed task

@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { realpathSync } from 'node:fs'
 import { dreamingPaths, loadState } from './dreaming/state.js'
 import { sessionHeaderFacts } from './dsh-adapter.js'
+import { rootContext } from './dsh-host.js'
 import { DEFAULT_DATA } from './defaults.js'
 
 function canonical(path) {
@@ -59,7 +60,8 @@ export async function apply(ctx, config) {
   const { role, ...nativeConfig } = config
   const allowedRole = role === 'interactive' || role === 'dreaming'
   if (!allowedRole) throw new Error('Memory persistence requires a fixed interactive/dreaming profile role.')
-  const root = ctx.root
+  const root = rootContext(ctx)
+  if (!root) throw new Error('The Cordis Host root is unavailable for split Memory persistence.')
   if (mountedRoots.has(root) || ctx.get('sessionPersistence')) throw new Error('Split Memory persistence is restart-only; do not replace a live Session provider.')
   mountedRoots.add(root)
   try {

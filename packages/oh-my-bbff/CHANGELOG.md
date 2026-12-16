@@ -1,9 +1,9 @@
 # Changelog — oh-my-bbff
 
-## 1.1.1 — Team task archive for DSH 0.2.2
+## 1.2.0 — DeepSeek Harness 0.3
 
-- Pin Team 1.0.15. The bundle now carries the same 10,000-task limit as the standalone Team plugin. Team Leads can move completed tasks off the active board into a queryable archive.
-- Widgets, Memory and Superpowers are unchanged. Hub 0.9.5 is available separately and is not installed by the bundle.
+- Install Widgets, Team, Memory and Superpowers at exactly 1.2.0. The 1.2.x line requires DSH 0.3.0-rc.1 or later in the 0.3 line. DSH 0.2.2 users should stay on the 1.1.x maintenance line.
+- Scope remains retired and is not included. The separately installed Hub continues to support both DSH lines.
 
 ## 1.1.0 — shared storage across profiles, Hub-split Dreaming, Scope retired
 

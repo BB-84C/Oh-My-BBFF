@@ -2,8 +2,9 @@ import {execFile} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {lstat,mkdir,readFile,readdir,realpath} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {isAbsolute,join,resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
+import {partitionPaths,vetPartitionPath} from './migrate-storages.mjs';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {isMap,isScalar,isSeq,parse as parseYaml,parseDocument} from 'yaml';
 import {withFileLock,writeFileAtomic} from './atomic.mjs';
@@ -11,6 +12,7 @@ import {DREAMING_PROFILE,isInstanceProfile,newInstance} from './state.mjs';
 import {entryPath} from './launch.mjs';
 import {WIDGETS_ROW,widgetsSupportsRouting} from './foreign-routing.mjs';
 import {ADMIN_BUNDLE,verifyAdminPackage} from './admin-provision.mjs';
+import {bootstrapPinsFor} from './model-catalogue.mjs';
 import {readNpmArchive} from './upgrade-impact.mjs';
 import {profilePackageEnv,pnpmFailure} from './profile-package-store.mjs';
 import {bootstrapEscrowSeal,bootstrapSourceStamp,readBootstrapSource,sourceBlocked} from './bootstrap-copy.mjs';
@@ -72,6 +74,23 @@ function proveCopyStorage(dump){
  * `profiles` is an adapter protocol (DSH rc.2 has no profile-list CLI);
  * only plugin add/remove and composition inspection invoke the native CLI. */
 export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=process.env}){
+  // app-boot owns native libraries as well as configuration parsing. A Hub
+  // on an older carrier must not import those libraries into its own process.
+  if(comparable(resolve(dshNode))!==comparable(resolve(process.execPath))){
+    const worker=fileURLToPath(new URL('./native-profile-worker.mjs',import.meta.url));
+    return async argv=>new Promise((complete,reject)=>{
+      const child=execFile(dshNode,[worker,home,entry??env.DSH_BIN??''],{cwd:home,env,windowsHide:true,timeout:argv[1]==='runtime-identity'?8000:120000,maxBuffer:8*1024*1024},(failure,stdout)=>{
+        if(failure){reject(error('NATIVE_PROFILE_PROBE_FAILED'));return;}
+        let wire;try{wire=JSON.parse(stdout);}catch{reject(error('NATIVE_PROFILE_PROBE_FAILED'));return;}
+        if(wire?.ok===true&&typeof wire.value==='string'){complete(wire.value);return;}
+        if(wire?.error&&typeof wire.error.message==='string'){
+          const {cause,...facts}=wire.error;reject(Object.assign(Error(facts.message),facts,cause?{cause}:{}));return;
+        }
+        reject(error('NATIVE_PROFILE_PROBE_FAILED'));
+      });
+      child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(argv));
+    });
+  }
   let native;
   async function load(){
     const bin=await entryPath(entry??env.DSH_BIN), req=createRequire(bin);
@@ -110,11 +129,23 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     return {name,isWeb:fixed.every(x=>bundles.includes(x)),bundles:rows};
   }
+  function bundleLayer(n,dir,packageName){
+    const packageDir=n.boot.resolveBundleDir('Hub',packageName,n.bin,dir), info=n.boot.readProfileManifest('Hub',packageDir);
+    const patchPaths=n.boot.bundlePatchPaths(packageDir,info.dsh.bundle);
+    // DSH's read-only resolver needs the actual ordered inserts, not just
+    // package locations. Do not use loadProfileDirectory: it can rewrite the manifest.
+    return {packageName,packageDir,patchPaths,patches:patchPaths.flatMap(path=>n.boot.loadOverlayPatches('Hub',path))};
+  }
+  function profileResolution(n,dir,name,layers,bundles){
+    const patchPath=join(dir,n.boot.PROFILE_PATCH_FILENAME);
+    return n.boot.createRuntimeResolution({installAnchor:n.installAnchor(),home,profile:{name,dir,layers,patchPath,
+      patches:n.boot.loadOptionalPatches('Hub',patchPath)??[],skippedBundles:bundles.filter(x=>!x.enabled).map(x=>({packageName:x.id,reason:'Bundle did not verify'}))}});
+  }
   async function capabilityManifest(n,dir,profile,id){
     const declared=profile.bundles.find(x=>x.id===id);
     if(declared&&!declared.enabled)throw error('COMPOSITION_UNVERIFIED');
-    const layers=profile.bundles.filter(x=>x.enabled).map(({id:packageName})=>({packageName,packageDir:n.boot.resolveBundleDir('Hub',packageName,n.bin,dir)}));
-    const resolution=await n.boot.createRuntimeResolution({installAnchor:n.installAnchor(),home,profile:{dir,layers,skippedBundles:profile.bundles.filter(x=>!x.enabled).map(x=>({packageName:x.id}))}});
+    const layers=profile.bundles.filter(x=>x.enabled).map(({id})=>bundleLayer(n,dir,id));
+    const resolution=await profileResolution(n,dir,profile.name,layers,profile.bundles);
     const chosen=resolution.entries.find(x=>x.name===id);
     const root=chosen?.packageDir??(declared?n.boot.resolveBundleDir('Hub',id,n.bin,dir):null);
     return root?n.boot.readProfileManifest('Hub',root):null;
@@ -123,12 +154,26 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     const m=n.boot.readProfileManifest('Hub',dir), selected=m.dsh?.profile?.bundles, deps=Object.keys(m.dependencies??{}), bare=n.templates.web.bundles;
     if(JSON.stringify(selected)===JSON.stringify(bare)&&!deps.length)return false;
     if(JSON.stringify(selected)!==JSON.stringify([...bare,ADMIN_BUNDLE])||deps.length!==1||deps[0]!==ADMIN_BUNDLE)throw error('STOCK_NOT_PRISTINE');
-    try{await verifyAdminPackage(await realpath(n.boot.resolveBundleDir('Hub',ADMIN_BUNDLE,n.bin,dir)));}
+    try{return await verifyAdminPackage(await realpath(n.boot.resolveBundleDir('Hub',ADMIN_BUNDLE,n.bin,dir)));}
     catch{throw error('ADMIN_BUNDLE_UNVERIFIED');}
-    return true;
   }
   return async argv=>{
     const n=await (native??=load().catch(e=>{native=null;throw e;}));
+    if(argv[0]==='profiles'&&argv.length===2){
+      if(argv[1]==='runtime-release')return (await n.launcher(['--version'])).trim();
+      if(argv[1]==='runtime-identity')return JSON.stringify({exe:await realpath(process.execPath),entry:n.bin,release:n.boot.readProfileManifest('Hub',resolve(n.installAnchor(),'..')).version,node:process.version});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='custody-layout'&&argv.length===3){
+      const target=argv[2], stock=n.templates.web?.bundles;
+      if(!isInstanceProfile(target)||target.toLowerCase()==='web'||!Array.isArray(stock))throw error('PROFILE_UNSAFE');
+      return JSON.stringify({profiles:n.registry,source:n.boot.resolveProfileDir('web',home),target:n.boot.resolveProfileDir(target,home),patch:n.boot.PROFILE_PATCH_FILENAME,stock});
+    }
+    if(argv[0]==='profiles'&&argv[1]==='custody-init'&&argv.length===3){
+      const stage=argv[2], root=dirname(stage), stock=n.templates.web?.bundles;
+      if(basename(stage)!=='web'||dirname(root)!==partitionPaths(home).meta||!/^\.bbff-web-[\dTZ-]+-[a-f\d]{64}$/.test(basename(root))||!Array.isArray(stock))throw error('PROFILE_UNSAFE');
+      n.boot.initProfile(await vetPartitionPath(home,stage,{required:true}),stock);
+      return '';
+    }
     if(argv[0]==='profiles'&&argv[1]==='list'&&argv.length===2){
       const names=(await readdir(n.registry).catch(e=>{if(e.code==='ENOENT')return [];throw e;})).filter(name=>!name.startsWith('.'));const profiles=[];
       for(const name of names.filter(isInstanceProfile).sort()){
@@ -154,15 +199,14 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       const name=argv[2], dir=await profileDir(n,name,true), {bundles}=await describe(n,name,true), layers=[], hashes=[];
       for(const bundle of bundles.filter(x=>x.enabled)){
         if(!bundle.version)throw error('COMPOSITION_UNVERIFIED');
-        const packageDir=n.boot.resolveBundleDir('Hub',bundle.id,n.bin,dir);
-        const info=n.boot.readProfileManifest('Hub',packageDir);
-        layers.push({packageName:bundle.id,packageDir});
-        for(const p of n.boot.bundlePatchPaths(packageDir,info.dsh.bundle)){
+        const layer=bundleLayer(n,dir,bundle.id);
+        layers.push(layer);
+        for(const p of layer.patchPaths){
           const f=await lstat(p);if(!f.isFile()||f.isSymbolicLink()||f.size>16*1024*1024)throw error('COMPOSITION_UNVERIFIED');
           hashes.push(createHash('sha256').update(await readFile(p)).digest('hex'));
         }
       }
-      const resolution=await n.boot.createRuntimeResolution({installAnchor:n.installAnchor(),home,profile:{dir,layers,skippedBundles:bundles.filter(x=>!x.enabled).map(x=>({packageName:x.id}))}});
+      const resolution=await profileResolution(n,dir,name,layers,bundles);
       return JSON.stringify({bundles:bundles.map(({id,version,enabled})=>({id,version,enabled})),bundleLayers:hashes,
         versions:Object.fromEntries([...bundles.map(x=>[x.id,x.version]),...resolution.entries.map(x=>[x.name,x.version??null])])});
     }
@@ -263,7 +307,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         });
       }
       if(plan&&plan.seal!==expectedSeal)throw error('STALE_SOURCE');
-      if(kind==='clean-dsh-bbff'&&!/^\d+\.\d+\.\d+$/.test(pin))throw error('BBFF_NOT_AVAILABLE');
+      if(kind==='clean-dsh-bbff'&&bootstrapPinsFor((await n.launcher(['--version'])).trim())?.umbrella!==pin)throw error('BOOTSTRAP_RUNTIME_UNVERIFIED');
       await mkdir(n.registry,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});await direct(n.registry,'dir');
       if((await readdir(n.registry)).some(k=>k.toLowerCase()===name.toLowerCase()))throw error('PROFILE_EXISTS');
       const dest=n.boot.resolveProfileDir(name,home);
@@ -288,7 +332,7 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
         if(!/^- id: webserver\s*$/m.test(effective)||!/^- id: web-runtime\s*$/m.test(effective))throw error('PROFILE_WEB_LAYERS_MISSING');
         step='installed-bundles';
         const verified=await describe(n,name);
-        if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id)))throw error('PROFILE_BUNDLES_UNVERIFIED');
+        if(!verified.isWeb||verified.bundles.some(x=>!x.enabled)||plan?.ids.some(id=>!verified.bundles.some(x=>x.id===id))||kind==='clean-dsh-bbff'&&!verified.bundles.some(x=>x.id==='oh-my-bbff'&&x.version===pin&&x.enabled))throw error('PROFILE_BUNDLES_UNVERIFIED');
         step='patch-readback';
         if(patch&&!patch.equals(await readFile(patchFile)))throw error('PROFILE_PATCH_CHANGED');
         if(localCopy)proveCopyStorage(effective);
@@ -327,13 +371,13 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
       return '';
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-recovery'&&argv.length===3){
-      const dir=await profileDir(n,argv[2]), adminInstalled=await stockPackages(n,dir);
+      const dir=await profileDir(n,argv[2]), adminVersion=await stockPackages(n,dir), adminInstalled=!!adminVersion;
       if(await readFile(join(dir,n.boot.PROFILE_PATCH_FILENAME),'utf8')!==recoveryPatch)throw error('STOCK_NOT_PRISTINE');
       const root=join(dir,'storages');await direct(root,'dir');
       const homePatch=join(home,n.boot.PROFILE_PATCH_FILENAME);
       try{await direct(homePatch,'file');if(n.boot.loadOverlayPatches('Hub',homePatch).length)throw error('STOCK_NOT_PRISTINE');}
       catch(e){if(e.code!=='ENOENT')throw e;}
-      return JSON.stringify({profileDir:dir,storageRoot:root,adminInstalled});
+      return JSON.stringify({profileDir:dir,storageRoot:root,adminInstalled,...(adminInstalled?{adminVersion}:{})});
     }
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-escrow-seal'&&argv.length===3)return bootstrapEscrowSeal(await profileDir(n,argv[2]));
     if(argv[0]==='profiles'&&argv[1]==='bootstrap-escrow-check'&&argv.length===4){
@@ -382,14 +426,14 @@ export function nativeProfileRunner({home,entry,dshNode=process.execPath,env=pro
     }
     if(argv[0]==='profiles'&&argv[1]==='worker'&&argv.length===2)return JSON.stringify(await describe(n,DREAMING_PROFILE,true));
     if(argv[0]==='profiles'&&argv[1]==='stock'&&argv.length===3){
-      const dir=await profileDir(n,argv[2]), adminInstalled=await stockPackages(n,dir);
+      const dir=await profileDir(n,argv[2]), adminVersion=await stockPackages(n,dir), adminInstalled=!!adminVersion;
       for(const p of [join(home,n.boot.PROFILE_PATCH_FILENAME),join(dir,n.boot.PROFILE_PATCH_FILENAME)]){
         try{await direct(p,'file');}catch(e){if(e.code==='ENOENT')continue;throw e;}
         // No expressions or inherited provider/app rows. The native patch
         // reader is the authority on the YAML file's semantics.
         if(n.boot.loadOverlayPatches('Hub',p).length)throw error('STOCK_NOT_PRISTINE');
       }
-      return JSON.stringify({adminInstalled});
+      return JSON.stringify({adminInstalled,...(adminInstalled?{adminVersion}:{})});
     }
     if(argv[0]==='plugin'&&argv[1]==='--profile'&&argv.length===5&&['add','remove'].includes(argv[3])){
       await profileDir(n,argv[2],true);

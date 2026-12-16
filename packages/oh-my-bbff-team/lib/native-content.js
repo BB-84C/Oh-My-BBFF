@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto'
 import {readFileSync,realpathSync,statSync} from 'node:fs'
 import {isAbsolute,join,relative,sep} from 'node:path'
-import {nativePackageFiles} from './dsh-adapter.js'
+import {nativePackageEvidenceRecipes} from './dsh-adapter.js'
 
 const cache=new Map()
 const stamp=s=>`${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`
@@ -33,8 +33,16 @@ export function fingerprintNativePackage(dir,name,files){
   return hash.digest('hex')
 }
 /** Package identity comes from the loader, not from a version or a caller-selected search root. */
-export function readNativeContent(info){
-  const files=nativePackageFiles(info?.name)
-  if(!files?.length||typeof info.dir!=='string'||!isAbsolute(info.dir))return undefined
-  try{return {name:info.name,version:info.version,sha256:fingerprintNativePackage(info.dir,info.name,files)}}catch{return undefined}
+export function readNativeContent(info,generation){
+  if(typeof info?.dir!=='string'||!isAbsolute(info.dir))return undefined
+  let observed
+  for(const {files,hashes} of nativePackageEvidenceRecipes(info.name,generation)) {
+    try {
+      const sha256=fingerprintNativePackage(info.dir,info.name,files)
+      const evidence={name:info.name,version:info.version,generation,sha256}
+      if(hashes.includes(sha256))return evidence
+      observed??=evidence
+    } catch { /* Other releases may put the same contract in different files. */ }
+  }
+  return observed
 }

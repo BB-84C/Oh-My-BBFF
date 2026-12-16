@@ -14,10 +14,9 @@ const option = obj({ id: req(s), label: req(s), description: s, recommended: b }
 const question = obj({ title: req(s), referenceMarkdown: req(s), kind: req({ type: 'string', enum: ['single', 'multi'] }), allowCustom: req(b), options: req(list(option)) })
 const item = obj({ ...question.properties, id: req(s), createdAt: req(s) })
 
-export function setupDecisionInbox(ctx, { directory, isLead, get }) {
+export function setupDecisionInbox(ctx, { directory, isLead, get, toolVisible }) {
   const store = createDecisionStore(directory)
   const eligible = createDecisionGate(isLead)
-  const when = context => { try { return eligible(context?.agent) } catch { return false } }
   const attached = new Map()
   const activeBatches = new Set()
   let stopping = false
@@ -39,7 +38,6 @@ export function setupDecisionInbox(ctx, { directory, isLead, get }) {
     tool('query', { limit: i, cursor: s }, { items: list(item), pendingCount: i, nextCursor: s }, (id, args) => store.query(id, args)),
     tool('clear', { ids: req(list(s)) }, { cleared: list(s), unchanged: list(s), pendingCount: i }, (id, args) => store.clear(id, args.ids)),
   ]
-  for (const definition of tools) ctx.effect(() => ctx.tools.register(definition, { when }), 'team:decision-tool:' + definition.name)
 
   function mark(agent, batchId, status) {
     try { store.mark(String(agent.id), batchId, status) } catch (error) { warn(error) }
@@ -97,7 +95,7 @@ export function setupDecisionInbox(ctx, { directory, isLead, get }) {
     const systemPrompt = bound.get('systemPrompt')
     if (!systemPrompt) return
     const dispose = systemPrompt.context({ name: 'bbff-team.decision-count', order: 90, interpolate: false, required: true, text: assembly => {
-      if (assembly.scope !== agent || !eligible(agent)) return ''
+      if (assembly.scope !== agent || !eligible(agent) || !toolVisible(agent, 'bbff_team_decision_query')) return ''
       try { return decisionReminder(store.count(String(agent.id))) } catch { return '' }
     } })
     attached.set(agent, [dispose, bound.on('agent/inbox/discarded', ({ message }) => {
@@ -144,17 +142,15 @@ export function setupDecisionInbox(ctx, { directory, isLead, get }) {
       },
     }), 'team:decision-submit')
   })
-  ctx.inject(['connection', 'webServer'], scope => {
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: DECISION_ROUTE, handler(request, response) {
+  ctx.inject(['webServer'], scope => {
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: DECISION_ROUTE, auth: 'required', handler(request, response, peer) {
       const json = (status, body, extra = {}) => {
         response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra })
         response.end(JSON.stringify(body))
       }
-      // A named route outside /api does not inherit Connection's auth. Use the
-      // same admission and owner check as its shared exact Fetch routes.
-      const admission = scope.connection.admit(request)
-      if ('rejection' in admission) return json(admission.rejection, { error: 'unauthorized' })
-      if (admission.peer.principal.kind !== 'owner') return json(403, { error: 'forbidden' })
+      // The 0.3 web server admits the request and supplies the authenticated
+      // peer. Do not re-interpret its IncomingMessage as a trust request.
+      if (peer?.principal?.kind !== 'owner') return json(403, { error: 'forbidden' })
       if (request.method !== 'GET') return json(405, { error: 'method' }, { allow: 'GET' })
       const sessionId = new URL(request.url, 'http://localhost').searchParams.get('sessionId')
       if (!sessionId) return json(400, { error: 'invalid' })

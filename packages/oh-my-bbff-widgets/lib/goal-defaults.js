@@ -1,27 +1,29 @@
-import { wmsg as msg } from './locale-keys.js'
-/** Project resolved public Fiber configs; never read GoalService private resolved state. */
-import {DSH_CONVENTIONS,resolvedGoalDefaults,verifyNativeContent} from './dsh-adapter.js'
+import {wmsg as msg} from './locale-keys.js'
+import {DSH_CONVENTIONS,nativeRuntimeGeneration,resolvedGoalDefaults,verifyNativeContent} from './dsh-adapter.js'
 import {readNativeContent} from './native-content.js'
+import {rootContext} from './dsh-host.js'
+
+/** Project the exact active goal provider's resolved config, never its private state. */
 export function readGoalDefaults(ctx){
- const fallback=()=>({...resolvedGoalDefaults(undefined),source:msg('goal.defaults.source')})
+ const source=msg('goal.defaults.source'),fallback=()=>({...resolvedGoalDefaults(undefined),source})
  try{
-  if(!ctx.get('goals'))return fallback()
-  const basis=DSH_CONVENTIONS.find(row=>row.inference==='goal-defaults'),packages=ctx.get('pluginPackages'),store=ctx.reflect?.store
-  if(!basis||!packages||!store)return fallback()
-  const configs=[]
-  for(const key of Object.getOwnPropertySymbols(store)){
-   const impl=store[key]
-   if(impl?.name!=='goals'||!impl.value||!impl.fiber?.entry)continue
-   const entry=impl.fiber.entry,anchors=[entry.parent?.tree?.ctx?.baseUrl,ctx.baseUrl,ctx.root?.baseUrl].filter(Boolean)
-   let owner
-   for(const base of new Set(anchors)){try{owner=packages.packageOf(entry.options.name,base);if(owner)break}catch{}}
-   if(!verifyNativeContent(basis,readNativeContent(owner)))continue
-   const projected=resolvedGoalDefaults(impl.fiber.config)
-   if(!projected.complete)return fallback()
-   configs.push(projected.value.maxGoalRounds)
+  const root=rootContext(ctx),packages=ctx.get('pluginPackages'),store=root?.reflect?.store
+  const basis=DSH_CONVENTIONS.find(row=>row.inference==='goal-defaults'),generation=nativeRuntimeGeneration(ctx.get('tools'))
+  if(!ctx.get('goals')||!basis||!packages||!store||!generation)return fallback()
+  // ctx.get gives a traceable proxy, not the store's value. Use Cordis's
+  // public isolation map to select the provision this caller can see.
+  const isolation=ctx[Symbol.for('cordis.isolate')]?.goals
+  if(typeof isolation!=='symbol')return fallback()
+  const impl=store[isolation],fiber=impl?.ctx?.fiber,entry=fiber?.entry
+  if(impl?.name!=='goals'||!impl.value||!entry||entry.fiber?.ctx?.fiber!==fiber)return fallback()
+  fiber.assertActive()
+  let owner
+  for(const base of new Set([entry.parent?.tree?.ctx?.baseUrl,fiber.ctx?.baseUrl,ctx.baseUrl,root.baseUrl].filter(Boolean))){
+   try{owner=packages.packageOf(entry.options.name,base);if(owner)break}catch{}
   }
-  // If isolated providers disagree, no current-composition default is invented.
-  if(!configs.length||new Set(configs).size!==1)return fallback()
-  return {...resolvedGoalDefaults({defaultMaxGoalRounds:configs[0]}),source:msg('goal.defaults.source')}
+  if(!verifyNativeContent(basis,readNativeContent(owner,generation),generation))return fallback()
+  // Cordis keeps raw loader input in config; effectiveConfig is what the
+  // active provider received after schema defaults and config hooks.
+  return {...resolvedGoalDefaults(fiber.effectiveConfig),source}
  }catch{return fallback()}
 }

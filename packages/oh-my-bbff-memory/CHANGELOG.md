@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.2.0 — DeepSeek Harness 0.3
+
+- Read native instruction budgets through DSH 0.3's Host services. Give Dreaming its own seven-tool set, keep those tools out of interactive agents, and preserve review ownership when saving the checkpoint.
+
 ## 1.0.16 — verify DSH conventions by content
 
 - Verify native package source content rather than matching package versions. Includes reviewed DSH 0.2.2-rc.2 and 0.2.2-rc.5 evidence.

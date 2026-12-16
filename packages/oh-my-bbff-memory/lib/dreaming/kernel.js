@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { initialState, loadState, markCommit, markWake, recordError, saveState, stateSnapshot, wakeDecision } from './state.js'
+import { initialState, loadState, markCommit, markWake, recordError, saveState, staleReviewError, stateSnapshot, wakeDecision } from './state.js'
 import { commitStage, describeStage, discardStage, listMemoryFiles, readMemoryFile, stageChange, runStageDir, listStagedRuns } from './changes.js'
 import { computeDelta, deltaManifest, pageDelta } from './sessions.js'
 import { candidateInventory, readCandidate, recordCandidateDecision } from './candidates.js'
@@ -174,10 +174,17 @@ export function createDreamingKernel({ paths, config = {}, getSettings, now = ()
       if (!active) throw new Error('There is no active review to commit.')
       const delta = await ensureDelta({})
       if (state.activeRun.deltaId && state.activeRun.deltaId !== delta.deltaId) throw new Error('Review and delta identities do not match.')
-      verifyLease?.()
-      const result = await commitStage({ paths, runId: active, now: now(), workspaceDirs: settings().workspaceMemoryDirs, settings: settings(), verifyLease, extra: { note: typeof note === 'string' ? note : undefined, wakeAt: state.lastWakeAt } })
       const progress = reviewedCheckpoint(delta, state.checkpoint)
-      verifyLease?.();const next = markCommit(readState().state, { now: now(), checkpoint: progress.checkpoint });write(next)
+      let next
+      const result = await commitStage({ paths, runId: active, now: now(), workspaceDirs: settings().workspaceMemoryDirs, settings: settings(), verifyLease,
+        extra: { note: typeof note === 'string' ? note : undefined, wakeAt: state.lastWakeAt },
+        saveCheckpoint() {
+          verifyLease?.()
+          const latest = readState().state
+          if (latest.stateUnavailable || latest.activeRun?.runId !== active || latest.activeRun.deltaId !== state.activeRun.deltaId) throw staleReviewError()
+          next = write(markCommit(latest, { now: now(), checkpoint: progress.checkpoint }))
+        },
+      })
       return { runId: active, ...result, checkpointAt: progress.checkpoint.at ?? null, lastWakeAt: next.lastWakeAt, nextDueAt: next.lastWakeAt + intervalMs(), intervalMs: intervalMs(), unreviewedSessions: progress.unreviewedSessions }
     },
     history(options = {}) { const value = settings();return historyPage({ paths, settings: value, workspaceDirs: value.workspaceMemoryDirs, cursor: options.cursor, limit: Number.isSafeInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, value.changelogPageSize) : value.changelogPageSize }) },

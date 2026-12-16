@@ -17,15 +17,15 @@ export function effectFacts(name,family,known={}) {
     if(entry?.effect) { effects.add(entry.effect);sources.push(entry.effectBasis?.source || 'Family catalog') }
   } catch(error) { diagnostics.push({code:'family-traits',reason:String(error?.message||error)}) }
   if(!effects.size) {
-    const native=nativeToolTrait(name)
+    const native=nativeToolTrait(name, known.tools)
     if(native.value.effect)effects.add(native.value.effect)
     sources.push(native.value.reason);diagnostics.push(...native.diagnostics)
   }
   if(effects.size>1)diagnostics.push({code:'conflicting-tool-traits',reason:'Multiple declared effects apply to '+name})
   return {effects:[...effects],sources,diagnostics}
 }
-export function delegationControls(role) {
-  const names=[...nativeToolGroup('delegate').value,...TEAM_DELEGATION_CONTROLS]
+export function delegationControls(role, tools) {
+  const names=[...nativeToolGroup('delegate',tools).value,...TEAM_DELEGATION_CONTROLS]
   return role?.delegation?.mode==='none'?names:names.filter(name=>name!=='bbff_team_dispatch')
 }
 export function mcpAttribution(name,family,hints=[],agent) {
@@ -40,28 +40,27 @@ export function serverDenied(role,server) {
   if(Array.isArray(filter.allow)&&!filter.allow.includes(server))return `role "${role.id}" only allows MCP servers: ${filter.allow.join(', ')}`
   return null
 }
-export function roleToolDenied(role,toolName,{family,agent,settings={},onDiagnostic=()=>{}}={}) {
+export function roleToolDenied(role,toolName,{family,agent,tools,settings={},onDiagnostic=()=>{}}={}) {
   if(!role)return null
   const name=String(toolName||'')
   if(reservedTool(name))return null // transport only; terminal calls retain the guard.
   if(TEAM_ROOT_ONLY_TOOLS.includes(name))return 'Team administration and activity tools are root-session only'
-  if(delegationControls(role).includes(name))return `role "${role.id}" may not use ${name} (delegation policy: ${role.delegation?.mode || 'none'})`
+  if(delegationControls(role,tools).includes(name))return `role "${role.id}" may not use ${name} (delegation policy: ${role.delegation?.mode || 'none'})`
   const filter=role.tools || {}
   if(Array.isArray(filter.deny)&&filter.deny.includes(name))return `role "${role.id}" denies ${name}`
   const strict=role.readOnly&&normalizeTeamSettings(settings).unknownToolEffect==='deny'
-  // An explicit strict policy uses the caller's installed registration layer,
-  // never a picker snapshot taken from a different composition. Older roots
-  // retain their existing snapshot/native trait fallbacks.
+  // A live Agent uses its own registration ownership, not a picker snapshot
+  // collected for a different composition. Standalone uses the native contract.
   let snapshot
-  if(strict&&agent&&typeof family?.catalog?.nativeToolOwner==='function'){
-    const owner=family.catalog.nativeToolOwner(name,{agent})
+  if(agent){
+    const owner=family?.catalog?.nativeToolOwner?.(name,{agent})
     snapshot={entries:owner?[{kind:'tool',name,owner}]:[]}
   }
-  const capability=capabilityFacts(name,{family,snapshot}),blacklist=roleCapabilityDenies(role)
+  const capability=capabilityFacts(name,{family,snapshot,tools}),blacklist=roleCapabilityDenies(role)
   const deniedCapabilities=capability.managed?capability.capabilities.filter(effect=>blacklist.includes(effect)):[]
   if(deniedCapabilities.length)return `role "${role.id}" ${role.readOnly?'is read-only; ':''}denies native capabilities ${deniedCapabilities.join('/')} for ${name}`
-  if(role.readOnly && capability.managed) {
-    const facts=effectFacts(name,family,{snapshot})
+  if(role.readOnly && capability.owner === 'dsh') {
+    const facts=effectFacts(name,family,{snapshot,tools})
     for(const diagnostic of facts.diagnostics)onDiagnostic({...diagnostic,tool:name})
     if(!facts.effects.length && strict)return `role "${role.id}" rejects unknown native tool effect for ${name} (settings.unknownToolEffect)`
   }

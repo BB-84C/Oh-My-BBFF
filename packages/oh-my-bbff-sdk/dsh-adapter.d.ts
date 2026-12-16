@@ -1,5 +1,5 @@
-/** FROZEN v1.6 API for future dsh-adapter.js; no runtime/export yet.
- * Pure projected-data primitives only: no Context, I/O, service calls or discovery orchestration.
+/** Projected-data primitives and read-only access to already-owned Session data.
+ * No Context, storage ownership or discovery orchestration.
  */
 import type { BbffCatalogDiagnostic, BbffCatalogReason, BbffCatalogSource, BbffCatalogToolAttribution } from './index.js'
 export type DshInferenceId = 'mcp-tool-name' | 'reserved-transport' | 'configured-mcp'
@@ -40,9 +40,11 @@ export function isMessageRef(value: unknown): boolean
 export const DSH_CONVENTIONS: readonly DshConventionBasis[]
 /** Each value is resolved from pluginPackages.packageOf(...).version; no global CLI-version switch. */
 export type DshPackageVersions = Readonly<Record<string, string | undefined>>
-export interface DshNativeContent { readonly name: string; readonly version?: string; readonly sha256: string }
-export function nativePackageFiles(name: string): readonly string[] | undefined
-export function verifyNativeContent(basis: DshConventionBasis, evidence: DshNativeContent | undefined): boolean
+export type DshRuntimeGeneration = '0.3'
+export interface DshNativeContent { readonly name: string; readonly version?: string; readonly generation: DshRuntimeGeneration; readonly sha256: string }
+export function nativeRuntimeGeneration(tools: unknown): DshRuntimeGeneration | undefined
+export function nativePackageEvidenceRecipes(name: string, generation: DshRuntimeGeneration | undefined): readonly { readonly generation: DshRuntimeGeneration; readonly files: readonly string[]; readonly hashes: readonly string[] }[]
+export function verifyNativeContent(basis: DshConventionBasis, evidence: DshNativeContent | undefined, generation: DshRuntimeGeneration | undefined): boolean
 /** @deprecated Descriptive versions of reviewed specimens; never use for verification. */
 export const VERIFIED_PACKAGE_VERSIONS: Readonly<Record<string, readonly string[]>>
 export const MCP_RESOURCE_TOOL_NAMES: readonly string[]
@@ -102,8 +104,8 @@ export interface DshNativeToolTrait extends BbffCatalogReason {
   readonly ownerPackage?: string
 }
 /** Unknown effect stays unknown with diagnostics, NEVER defaults to read. */
-export function nativeToolTrait(name: string): DshAdapterResult<DshNativeToolTrait>
-export function nativeToolGroup(group: 'write' | 'delegate' | 'team-report' | 'team-spawn'): DshAdapterResult<readonly string[]>
+export function nativeToolTrait(name: string, tools?: unknown): DshAdapterResult<DshNativeToolTrait>
+export function nativeToolGroup(group: 'write' | 'delegate' | 'team-report' | 'team-spawn', tools?: unknown): DshAdapterResult<readonly string[]>
 /** SDK0.1.10 exhaustive installed-native source coverage. Factories name no tool identities. */
 export interface DshNativeToolEffectEvidence {
   readonly id: string
@@ -119,21 +121,35 @@ export interface DshNativeToolEffectEvidence {
   readonly reserved?: true
   readonly conditional?: { readonly configProperty: string; readonly configured: 'write'; readonly absent: 'read' }
   readonly conditions: readonly { readonly source: string; readonly reason: string }[]
-  readonly sites: readonly { readonly file: string; readonly line: number; readonly kind: 'definition' | 'registration' | 'configuration'; readonly sha256: string; readonly reviewedAlternatives?: readonly { readonly line: number; readonly sha256: string }[] }[]
+  readonly sites: readonly { readonly file: string; readonly line: number; readonly kind: 'definition' | 'registration' | 'configuration' | 'inclusion' | 'root'; readonly sha256: string; readonly reviewedAlternatives?: readonly { readonly line: number; readonly sha256: string }[] }[]
 }
 export const NATIVE_TOOL_EFFECTS: readonly DshNativeToolEffectEvidence[]
-export function nativeToolSource(name: string): DshAdapterResult<{ readonly packageName?: string }>
+export function nativeToolSource(name: string, tools?: unknown): DshAdapterResult<{ readonly packageName?: string }>
 export function nativeSubagentProvider(): string
 export function nativeCompactCommand(): { readonly name: string; readonly definitionId: string }
 export function isNativeCompactCommand(definition: unknown): DshAdapterResult<boolean>
 export interface DshHeaderFacts {
   readonly sessionId?: string; readonly parentId?: string; readonly cwd?: string
-  readonly isSubagent: boolean; readonly depth?: number; readonly presetId?: string
+  readonly isSubagent: boolean; readonly depth?: number; readonly presetId?: string; readonly origin?: string
 }
 export function sessionHeaderFacts(header: unknown): DshAdapterResult<DshHeaderFacts>
 export function superagentIdentity(input: { readonly sessionId?: string; readonly presetId?: string; readonly orchestrator?: unknown }): DshAdapterResult<{ readonly foreign: boolean; readonly basis: string }>
 export function orchestratorServiceName(): string
 export interface DshRouteFact { readonly provider: string; readonly model: string; readonly effort?: string }
+export interface DshRequestContextFact {
+  readonly provider: string; readonly model: string; readonly contextWindow?: number; readonly systemPromptUpdate?: 'in-history'
+}
+/** Read-only structural input; callers own any SessionObservation lease and its cursor. */
+export interface DshSessionDataView {
+  readonly seq: number
+  readEvents(fromSeq?: number, toSeqExclusive?: number): Promise<readonly unknown[]>
+}
+export type DshRequestSubject = DshSessionDataView | {
+  requestHeader(): unknown
+  requestContext?(): unknown
+  readonlyView?(): DshSessionDataView
+}
+export function readSessionRequestFacts(subject: DshRequestSubject, options?: { readonly toSeqExclusive?: number; readonly signal?: AbortSignal }): Promise<DshAdapterResult<{ readonly route?: DshRouteFact; readonly context?: DshRequestContextFact }>>
 export interface DshAssistantMessageFact { readonly text: string }
 export const DSH_PROJECTION_KEYS: Readonly<Record<'context-pressure' | 'model-selection', string>>
 export function projectionKey(kind: keyof typeof DSH_PROJECTION_KEYS): string
@@ -162,7 +178,8 @@ export type DshEventFacts = DshEventMetadata & (
   | { readonly kind: 'turn-start'; readonly turn: number }
   | { readonly kind: 'todo-write'; readonly todos: readonly { readonly content: string; readonly status: 'pending' | 'in_progress' | 'completed' }[] }
   | { readonly kind: 'goal-change'; readonly goal: DshGoalFact | null; readonly clearedId?: string; readonly revision?: number; readonly updatedAt?: number }
-  | { readonly kind: 'request-header'; readonly route?: DshRouteFact }
+  | { readonly kind: 'request-header'; readonly route: DshRouteFact }
+  | { readonly kind: 'request-context'; readonly context: DshRequestContextFact }
   | { readonly kind: 'model-selection'; readonly route: DshRouteFact }
   | { readonly kind: 'assistant-message'; readonly message: DshAssistantMessageFact }
   | { readonly kind: 'subagent-catalog'; readonly child: { readonly sessionId: string; readonly createdAt: number; readonly mode: 'one-shot' | 'continuable' | 'external' | 'unknown'; readonly label?: string; /** Catalog v3 (DSH 0.2.2) sibling-unique agent name. */ readonly name?: string } }
@@ -226,27 +243,3 @@ export function instructionLoaderFacts(input: { readonly resolvedConfig?: unknow
 export function resolvedGoalDefaults(resolvedConfig: unknown): DshAdapterResult<{ readonly maxGoalRounds?: number }>
 /** Wire next may be lastUsed; never reinterpret it as a pending user override. */
 export function modelSelectionFacts(projection: unknown, options: { readonly view: 'state' | 'wire' }): DshAdapterResult<{ readonly pending?: DshRouteFact; readonly next?: DshRouteFact; readonly mutationSupport: 'unverified' }>
-export interface DshAdapterLiveEvidence {
-  readonly packageVersions?: DshPackageVersions
-  readonly packageContent?: Readonly<Record<string, DshNativeContent | undefined>>
-  readonly toolSchemas: readonly { readonly name: string; readonly parameters?: Readonly<Record<string, unknown>> }[]
-  /** Corroborates reserved transport only when it actually appears; empty means not-observed, not failure. */
-  readonly nonNativeToolSchemas: readonly { readonly name: string }[]
-  readonly loaderRows: readonly DshLoaderEvidenceRow[]
-  readonly loaderTraversalComplete: boolean
-  readonly sectionViews: readonly DshSectionEvidence[]
-  readonly registrationEffects: readonly DshRegistrationEffect[]
-  readonly registrationTraversalComplete: boolean
-  readonly familyPackages: readonly string[]
-  readonly declaredFamilyPackages: readonly string[]
-  readonly restrictionFailureMessage?: string
-  /** Other package-specific facts (header/log/instruction/goal/etc.) projected by host readers. */
-  readonly conventionEvidence?: Readonly<Partial<Record<DshInferenceId, unknown>>>
-}
-export interface DshAdapterReport {
-  readonly complete: boolean
-  readonly checks: readonly DshAdapterCheck[]
-  readonly diagnostics: readonly BbffCatalogDiagnostic[]
-}
-/** Pure evaluator; package mismatch affects only that package's inferences. No active Agent probe. */
-export function selfCheck(evidence: DshAdapterLiveEvidence): DshAdapterReport

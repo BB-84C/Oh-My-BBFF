@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { realpath, lstat, open, readFile, writeFile, stat, unlink } from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {checkModelStartup,verifyUserProviderOverlays} from './model-startup.mjs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BACKEND_RESERVED_PORTS,isHubProfile } from './hub-paths.js';
@@ -25,6 +25,20 @@ import {portIsFree} from './service.mjs';
 import {nativeHandshake,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from './native-stop.mjs';
 const exec=promisify(execFile);
+const nodeFloor='^24.22.3 || >=26.13.1', dsh03=version=>/^0\.3\.\d+(?:[-+][\w.+-]+)?$/.test(version??'');
+export function supportsDsh03Node(version){
+  const m=/^v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})$/.exec(version??'');if(!m)return false;
+  const [major,minor,patch]=m.slice(1).map(Number);
+  return major===24&&(minor>22||minor===22&&patch>=3)||major>26||major===26&&(minor>13||minor===13&&patch>=1);
+}
+async function installedDshVersion(bin){
+  try{
+    const root=dirname(dirname(bin)), file=resolve(root,'package.json'), st=await lstat(file);
+    if(!st.isFile()||st.isSymbolicLink()||st.size>1024*1024)return null;
+    const pkg=JSON.parse(await readFile(file,'utf8'));
+    return pkg.name==='@deepseek-ai/dsh'&&typeof pkg.bin?.dsh==='string'&&await realpath(resolve(root,pkg.bin.dsh))===bin?pkg.version:null;
+  }catch{return null;}
+}
 const {entryPath,launchShim:shim}=platformAdapter();
 export {entryPath};
 const digest=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
@@ -71,11 +85,27 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
   const preload=posix?fileURLToPath(new URL('./linux-dsh-shutdown.cjs',import.meta.url)):adapter.launchShim??shim;
   const childEnv={...env,DSH_HOME:paths.home};
   const managedActors=posix?(mac?darwinGenerations:linuxGenerations)({paths,adapter,matches:matchesSpec}):null;
-  async function resolveNative(){
-    if(resolved)return resolved;
+  async function resolveNative({refresh=false}={}){
+    if(resolved&&!refresh)return resolved;
+    // Keep the last verified pair published while a refresh is in flight.
     const bin=await (adapter.entryPath??entryPath)(entry??env.DSH_BIN),exe=await realpath(resolve(dshNode));
-    const r=await exec(exe,[bin,'--version'],{cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000});
-    if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(r.stdout))throw Object.assign(Error('Unsupported DSH version for launcher overlay'),{code:'START_RUNTIME_UNSUPPORTED'});
+    const options={cwd:paths.cwd,env:childEnv,windowsHide:true,timeout:8000};
+    let engineChecked=false;
+    async function verifyEngine(){
+      let node='';try{node=(await exec(exe,['--version'],options)).stdout.trim();}catch{}
+      if(!supportsDsh03Node(node)){
+        const found=/^v\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(node)?`Node ${node}`:'an unverified Node version';
+        const message=`The selected launcher uses ${found}. DSH 0.3 requires Node ${nodeFloor}. Select a supported Node and retry.`;
+        throw Object.assign(Error(message),{code:'START_NODE_UNSUPPORTED',status:409,startDetail:message});
+      }
+      engineChecked=true;
+    }
+    // Check the registered runtime's package first so an incompatible Node
+    // need not load the 0.3 CLI at all just to state its version.
+    if(dsh03(await installedDshVersion(bin)))await verifyEngine();
+    const version=(await exec(exe,[bin,'--version'],options)).stdout.trim();
+    if(!/\b0\.2\.[2-9]\b|\b0\.[3-9]\.\d/.test(version))throw Object.assign(Error('Unsupported DSH version for launcher overlay'),{code:'START_RUNTIME_UNSUPPORTED'});
+    if(dsh03(version)&&!engineChecked)await verifyEngine();
     return resolved={entry:bin,exe};
   }
   async function checkComposition(files,partition,previous=[],{preview=false}={}){
@@ -96,6 +126,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return checkModelStartup(dump,{paths,overlayFiles:user,...context,previous});
   }
   async function verifyNextLaunch(row){
+    await resolveNative({refresh:true});
     const previous=row?.lastModelProviders?.ids??[];
     const partition=await partitionSpec?.({preview:true}), admin=stock?await stockOverlay?.():null;
     const common=stock?[]:overlayFiles;
@@ -188,7 +219,7 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
       if(!adapter.supported||!lifecycle)throw Object.assign(Error('UNSUPPORTED: child lifecycle requires Windows process handles or a Linux user manager'),{code:'UNSUPPORTED'});
       const own=await occupied(row?.retry?.consecutiveFailures?'launch-retry':'launch');
       if(!(await stat(paths.profileDir)).isDirectory())throw Object.assign(Error('An existing DSH web profile is required'),{code:'START_PROFILE_UNAVAILABLE'});
-      await resolveNative();
+      await resolveNative({refresh:true});
       return own;
     },
     verifyNextLaunch,

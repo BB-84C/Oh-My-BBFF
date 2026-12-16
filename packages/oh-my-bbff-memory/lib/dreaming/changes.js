@@ -9,6 +9,7 @@ import { DEFAULT_DATA } from '../defaults.js'
 import { resolveMemoryDirectories, WORKSPACE_MEMORY_DIRECTORY, isWorkspaceArchive, workspaceArchiveMarker, WORKSPACE_ARCHIVE_STATUS, WORKSPACE_ARCHIVE_HEADER_BYTES, markWorkspaceShadows } from '../directories.js'
 import { readUtf8Bounded } from '../io.js'
 import { withMutationLock } from '../mutation-lock.js'
+import { STALE_REVIEW } from './state.js'
 
 export const MEMORY_FILE_RE = /^(?!\.)(?!.*[\\/:\x00-\x1f<>?"|*]).+\.md$/u
 export const MAX_FILE_BYTES = DEFAULT_DATA.fields.toolWriteMaxBytes.default
@@ -165,7 +166,7 @@ function moveToArchive({ io, archiveRoot, from, to, sourceBytes, verifyLease }) 
 
 export { assertOwned as assertMemoryOwnedPath }
 export function commitStage(input) { input.verifyLease?.();return withMutationLock(input.paths, () => commitStageUnlocked(input)) }
-function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, settings, verifyLease, fsOps = {} }) {
+function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, settings, verifyLease, saveCheckpoint, fsOps = {} }) {
   const io = { ...fs, ...fsOps }, manifest = readStageManifest({ paths, runId }), ops = manifest.ops
   if (ops.length > limit(settings, 'stageMaxOps')) throw new Error('Staged operation count exceeds its configured limit.')
   const stamp = new Date(now).toISOString().replace(/[:.]/g, '-'), transactionId = 'transaction-' + randomUUID(), historyDir = ops.length ? join(paths.historyRoot, stamp + '-' + transactionId) : null, prepared = [], records = [], skipped = []
@@ -257,6 +258,13 @@ function commitStageUnlocked({ paths, runId, now, extra = {}, workspaceDirs, set
     const failure = new Error('Memory transaction failed; stage/checkpoint preserved. Recovery: ' + journal.status + '. ' + String(error?.message || error) + hint, { cause: error });failure.recovery = { journalPath, rollback };throw failure
   } finally {
     for (const item of prepared) if (item.temporary && fs.existsSync(item.temporary)) removeOwned(item.target.root, item.temporary)
+  }
+  // After publication, finish the review durably before removing its evidence or
+  // returning to the asynchronous writer-lock release. Preserve the stage on I/O failure.
+  try { saveCheckpoint?.() }
+  catch (cause) {
+    if (cause?.code === STALE_REVIEW) throw Object.assign(new Error('Memory changes were published, but the machine lease or review identity changed. The checkpoint and stage were preserved for recovery.', { cause }), { code: STALE_REVIEW })
+    throw new Error('Memory changes were published, but the review checkpoint could not be saved. The stage was preserved for recovery.', { cause })
   }
   const stageDir = runStageDir({ paths, runId })
   try { if (fs.existsSync(stageDir)) removeOwned(paths.stageRoot, stageDir, true) } catch (error) { warnings.push('Committed stage cleanup failed: ' + String(error?.message || error)) }

@@ -8,7 +8,7 @@ and keeps a durable roster across a long project.
 
 ## Requirements
 
-- DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
+- DeepSeek Harness **0.3.0-rc.1 or later in the 0.3 line** (`engines.dsh`).
 - [oh-my-bbff-widgets](../oh-my-bbff-widgets/README.md) for the Team card and the settings page.
 - The conversation must be in a mode where **Agent Teams is on** before the Lead can hire core
   seats.

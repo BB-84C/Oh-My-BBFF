@@ -14,10 +14,12 @@ import { createSessionReadCache } from '../lib/session-reads.js'
 import { normalizeSettings } from '../lib/settings.js'
 import { readUtf8Bounded } from '../lib/io.js'
 import { candidateInventory } from '../lib/dreaming/candidates.js'
+import { createDreamingKernel } from '../lib/dreaming/kernel.js'
+import { createDreamToolDefinitions } from '../lib/dream-tools.js'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
-const base = resolve(process.env.BBFF_TEST_ARTIFACTS || join(repo, '.dsh', 'artifacts', 'memory-fs-fix'))
-assert([join('.dsh', 'artifacts', 'memory-fs-fix'), join('.dsh', 'artifacts', 'next-gen-hub', 'p3-memory')].some(path => base.endsWith(path)) && base !== parse(base).root, 'Use a task-owned artifact tree.')
+const base = resolve(process.env.BBFF_TEST_ARTIFACTS || join(repo, '.dsh', 'artifacts', 'memory-filesystem-fixture'))
+assert([join('.dsh', 'artifacts', 'memory-filesystem-fixture'), join('.dsh', 'artifacts', 'bbff-test-fixtures', 'p3-memory')].some(path => base.endsWith(path)) && base !== parse(base).root, 'Use a task-owned artifact tree.')
 function fixture(t) {
   fs.mkdirSync(base, { recursive: true })
   const scratch = fs.mkdtempSync(join(base, 'fixture-'))
@@ -57,6 +59,32 @@ function mockFs(t, key, replacement) {
   t.after(() => { fs[key] = original; syncBuiltinESMExports() })
 }
 const original = Buffer.from('# 示例\r\nBefore 🌙\n')
+
+for (const changed of ['lease', 'review']) test(`Dreaming commit fences a changed ${changed} after publication without overwriting the successor checkpoint`, async t => {
+  const { paths } = fixture(t), kernel = createDreamingKernel({ paths })
+  const agent = { id: 'fixture-resident' }, file = join(paths.memoryRoot, 'published.md')
+  kernel.stage({ runId: 'retiring-review', file: 'published.md', content: '# Old review publication', reason: 'Fixture', evidence: 'Fixture' })
+  let holder = true, successor
+  const commit = createDreamToolDefinitions({ kernel, lease: { describe: () => ({ holder }) }, authorize: current => current === agent }).find(tool => tool.name === 'dream_commit')
+  const writeFile = fs.writeFileSync
+  mockFs(t, 'writeFileSync', (path, ...args) => {
+    writeFile(path, ...args)
+    if (path !== paths.changelogPath) return
+    assert.equal(fs.readFileSync(file, 'utf8'), '# Old review publication')
+    // Interleave after the final content and changelog writes, while the mutation
+    // lock is still held. A lease-only loss also must not advance the checkpoint.
+    const state = kernel.readState().state
+    if (changed === 'lease') holder = false
+    kernel.write({ ...state, checkpoint: { at: 123, sessions: { native: { cursor: 9, byteOffset: 4, complete: false } } },
+      ...(changed === 'review' ? { activeRun: { ...state.activeRun, runId: 'successor-review' } } : {}),
+    })
+    successor = fs.readFileSync(paths.statePath)
+  })
+  await assert.rejects(commit.execute({}, { agent }), { code: 'dreaming-stale-lease', message: /lease or review identity changed/i })
+  assert.ok(successor, 'the publication interleaving executed')
+  assert.deepEqual(fs.readFileSync(paths.statePath), successor)
+  assert.equal(readStageManifest({ paths, runId: 'retiring-review' }).ops.length, 1, 'old stage remains for recovery')
+})
 
 test('legacy JSON mutation lock reports the recorded PID and preserves every byte', async t => {
   const f = fixture(t), path = join(f.paths.dreamingRoot, 'mutation.lock'), tool = toolSurface(f)

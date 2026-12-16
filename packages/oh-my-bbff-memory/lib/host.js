@@ -191,7 +191,10 @@ export function applyMemoryHost(ctx, config, { descriptor, createResident = null
     // makes Cordis stop dispatch and silently starves every later listener (Team role
     // init). Keep attach's own return for direct callers, but never return it here.
     if (resident) releases.push(ctx.on('schedule/changed', () => { polledReads.invalidate() }))
-    releases.push(ctx.on('agent/created', ({ agent }) => { injection.attach(agent) }))
+    releases.push(ctx.on('agent/created', ({ agent }) => {
+      try { injection.attach(agent) }
+      catch (error) { warn('Could not attach Memory to the newly created Agent: ' + String(error?.message ?? error)) }
+    }))
     releases.push(ctx.on('agent/disposed', ({ agent }) => { injection.detach(agent);resolver.dispose(agent) }))
     releases.push(ctx.on('session/event', (session, event) => injection.observe(session, event)))
     // Bootstrap carriers not seen at agent/created. Mutation/hook ownership stays

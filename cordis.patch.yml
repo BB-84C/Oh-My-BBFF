@@ -6,8 +6,8 @@
 # address the same loader row instead of creating a second one. Patch composition is id-keyed and
 # the later layer wins per row, which is what makes a mixed install converge.
 #
-# Keep this list in sync with packages/*/cordis.patch.yml. scripts/check-package.mjs fails when a
-# row here and the package's own row disagree.
+# Keep this list and the Team task override in sync with the component patches.
+# The umbrella and root release checks validate this mirror.
 - insert:
     - id: oh-my-bbff-widgets
       name: 'oh-my-bbff-widgets'
@@ -22,6 +22,7 @@
       name: 'oh-my-bbff-team'
       inject:
         - tools
+        - agents
     - id: bbff-memory-ui
       name: 'oh-my-bbff-memory'
       config:
@@ -32,6 +33,7 @@
         - workingDirectory
         - webServer
         - tools
+        - agents
     - id: oh-my-bbff-superpowers
       name: 'oh-my-bbff-superpowers'
       inject:

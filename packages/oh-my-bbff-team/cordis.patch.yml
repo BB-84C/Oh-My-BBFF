@@ -1,13 +1,14 @@
 # Oh-My-BBFF Team — bundle patch.
 # Host plugin: role catalog, bbff_team_* tools, per-agent doctrine/enforcement.
 # `inject` must stay identical to `export const inject` in index.js; every other
-# service (agents, agentTeams, subagents, llm, skills, webServer, orchestrator)
+# service (agentTeams, subagents, llm, skills, webServer, orchestrator)
 # is optional and read lazily.
 - insert:
     - id: oh-my-bbff-team
       name: 'oh-my-bbff-team'
       inject:
         - tools
+        - agents
 # BBFF runs one long-lived team per root Session, so the native per-Team task cap
 # (dsh-base sets 256) is raised here. Bundle layers apply in the profile's bundle
 # order, so dsh-base contributes the row first and this patch changes it after.

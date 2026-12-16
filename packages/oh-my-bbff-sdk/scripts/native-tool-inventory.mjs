@@ -9,7 +9,14 @@ export function enumerateNativeTools({nativeRoot,parser}={}){
  if(typeof nativeRoot!=='string'||!path.isAbsolute(nativeRoot))throw new TypeError('Pass the installed @deepseek-ai package directory explicitly')
  const require=createRequire(path.resolve(nativeRoot,'../../package.json')),ts=parser||require('typescript'),records=[],packages=[],corpus=[],errors=[]
  const definitionName=node=>{const expr=node.expression;return ts.isIdentifier(expr)?/^define(?:Content)?Tool(?:\$\d+)?$/.test(expr.text):ts.isPropertyAccessExpression(expr)&&expr.name.text==='defineTool'}
- const registration=node=>ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==='register'&&(node.expression.expression.getText().endsWith('.tools')||node.expression.expression.getText()==='tools')
+ const registryConstruction=node=>node&&ts.isNewExpression(node)&&/^(?:Agent|Native|Ptc)ToolRegistry$/.test(node.expression.getText())
+ function registryCall(node,registries){
+  if(!ts.isPropertyAccessExpression(node.expression))return undefined
+  const {name,expression}=node.expression, receiver=expression.getText(), service=receiver.endsWith('.tools')||receiver==='tools'
+  if(name.text==='register'&&(service||registries.has(receiver)))return 'registration'
+  if(name.text==='include'&&service)return 'inclusion'
+  if(name.text==='setRoot'&&service)return 'root'
+ }
  function valueOf(node,source){
   if(!node)return {form:'missing',expression:''}
   if(ts.isStringLiteral(node)||ts.isNoSubstitutionTemplateLiteral(node))return {form:'literal',name:node.text,expression:node.getText(source)}
@@ -52,12 +59,20 @@ export function enumerateNativeTools({nativeRoot,parser}={}){
   }
   const files=[];if(fs.existsSync(path.join(dir,'lib')))walkFiles(path.join(dir,'lib'),dir,files)
   for(const {full,relative}of files){
-   const text=fs.readFileSync(full,'utf8');corpus.push({packageName:pkg.name,packageVersion:pkg.version,file:relative,sha256:createHash('sha256').update(text).digest('hex')});if(!/define(?:Content)?Tool|\.tools\.register|\btools\.register/.test(text))continue
+   const text=fs.readFileSync(full,'utf8');corpus.push({packageName:pkg.name,packageVersion:pkg.version,file:relative,sha256:createHash('sha256').update(text).digest('hex')});if(!/define(?:Content)?Tool|\btools\.(?:register|include|setRoot)|(?:Agent|Native|Ptc)ToolRegistry/.test(text))continue
    const source=ts.createSourceFile(full,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
    if(source.parseDiagnostics.length){errors.push({packageName:pkg.name,file:relative,reason:'JavaScript parser diagnostics'});continue}
-   function visit(node){
-    if(ts.isCallExpression(node)&&(definitionName(node)||registration(node))){
-     const kind=definitionName(node)?'definition':'registration',line=source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,arg=node.arguments[0]
+   const registries=new Set()
+    function findRegistries(node){
+     if(ts.isVariableDeclaration(node)&&registryConstruction(node.initializer))registries.add(node.name.getText(source))
+     if(ts.isBinaryExpression(node)&&node.operatorToken.kind===ts.SyntaxKind.EqualsToken&&registryConstruction(node.right))registries.add(node.left.getText(source))
+     ts.forEachChild(node,findRegistries)
+    }
+    findRegistries(source)
+    function visit(node){
+    const kind=ts.isCallExpression(node)&&(definitionName(node)?'definition':registryCall(node,registries))
+     if(kind){
+     const line=source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,arg=node.arguments[0]
      let identity=valueOf(arg,source)
      if(kind==='definition'&&arg&&ts.isObjectLiteralExpression(arg))identity=valueOf(arg,source)
      const record={packageName:pkg.name,packageVersion:pkg.version,file:relative,line,kind,sha256:createHash('sha256').update(node.getText(source)).digest('hex'),...identity}

@@ -9,7 +9,7 @@ shows up as a card and a settings section without any extra wiring.
 
 ## Requirements
 
-- DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
+- DeepSeek Harness **0.3.0-rc.1 or later in the 0.3 line** (`engines.dsh`).
 - No other Oh-My-BBFF package is required to use Widgets itself. The other modules need Widgets
   for their cards and settings.
 

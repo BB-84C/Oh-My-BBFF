@@ -79,6 +79,24 @@ test('installed Memory role checks accept the current contract but reject extra 
     assert.throws(()=>api.verifyMemoryRole(profile,{...installed,patch:patch.replace("dshHomePath('sessions')","dshHomePath('storages')")}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
   }
 });
+test('Dreaming recognizes exactly the legacy and native AgentRegistry injection contracts',async()=>{
+  const source=await readFile(new URL('../../oh-my-bbff-memory/dreaming.patch.yml',import.meta.url),'utf8');
+  const expected=/inject: \[webServer, tools, sessionPersistence(?:, agents)?\]/;
+  assert.match(source,expected);
+  const legacy='webServer, tools, sessionPersistence', native=legacy+', agents';
+  const fixture=inject=>({sharedHome:true,patch:source.replace(expected,`inject: [${inject}]`)});
+  const worker={name:api.WORKER,role:'dreaming',armSchedules:true,commissioningId:'a'.repeat(64),commissioningResume:false};
+  for(const inject of [legacy,native]){
+    const installed=fixture(inject), verified=api.verifyMemoryRole(worker,installed), overlay=api.overlayFor(verified);
+    assert.ok(overlay.includes(`      inject: [${inject}]\n`));
+    assert.ok(overlay.includes("        root: !!js dshHomePath('sessions')\n"));
+    assert.throws(()=>api.verifyMemoryRole(worker,{...installed,patch:installed.patch+'- id: extra\n  disabled: true\n'}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+    assert.throws(()=>api.verifyMemoryRole(worker,{...installed,patch:installed.patch.replace("dshHomePath('sessions')","dshHomePath('storages')")}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+  }
+  for(const inject of [legacy+', sessionController',native+', agents','agents, '+legacy])assert.throws(()=>api.verifyMemoryRole(worker,fixture(inject)),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+  const interactive=await readFile(new URL('../../oh-my-bbff-memory/interactive.patch.yml',import.meta.url),'utf8');
+  assert.throws(()=>api.verifyMemoryRole({name:'base',role:'interactive'},{sharedHome:true,patch:interactive.replace('sessionPersistence]','sessionPersistence, agents]')}),{code:'MEMORY_ROLE_INCOMPATIBLE'});
+});
 test('runtime opens sealed roots without the old archive or a stopped peer package',async()=>{
   const f=await fixture();await arm(f);
   const receipt=await readFile(f.paths.journal), sealed=await readFile(f.paths.arming);

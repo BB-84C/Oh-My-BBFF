@@ -310,7 +310,7 @@
     "routeResidentSelection": "Resident session selection",
     "routeOwnerUnavailable": "Owner route unavailable (no fallback)",
     "wakeNow": "Wake now (confirm)",
-    "wakeNowDialog": "Explicitly wake Resident once? This calls the actual model and may consolidate memory under its contract.",
+    "wakeNowDialog": "Wake the Resident once, even if the automatic schedule is paused? This calls the model and may consolidate memory. It does not resume the automatic schedule.",
     "rotateSession": "Rotate session (confirm)",
     "rotateSessionDialog": "Rotate the Resident onto a fresh session? The current session is retired and kept on disk, the new one starts with a handoff note, and a running review is never interrupted.",
     "historyRestore": "History / restore",

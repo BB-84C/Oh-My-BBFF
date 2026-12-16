@@ -5,11 +5,12 @@
 // provider at every native assembly. Live-Agent identity owns scoped doctrine, visibility and
 // permission/skill guards; a binding/role revision change rebuilds them. Missing guards block.
 // The binding/catalog is the member model authority: the route is recorded for this Agent only
-// through the public agent.model.select() before step preparation (DSH >= 0.2.2 fixes the route
-// before prompt assembly; agent/request may not change it). The DSH global default is never saved.
+// through the public agent.model.select() before step preparation (DSH fixes the route before
+// prompt assembly; agent/request may not change it). The DSH global default is never saved.
 // Foreign sessions (dsh-superagent router/worker) are never touched.
 
-import { DELEGATION_TOOLS } from './catalog.js'
+import { delegationTools, writeTools } from './catalog.js'
+import { describeTools, restrictAgent } from './dsh-host.js'
 import { FAMILY_SERVICE } from './bbff-contract.js'
 import { TEAM_ROOT_ONLY_TOOLS } from './tool-contract.js'
 import { roleToolDenied, delegationControls, mcpAttribution, serverDenied } from './role-permissions.js'
@@ -25,7 +26,7 @@ import { normalizeTeamSettings, teamDepthCapacity } from './team-settings.js'
 import { createHash } from 'node:crypto'
 import { withTeamRead } from './shared-store.js'
 import { createTree } from './tree.js'
-import { SKILL_NAME_PATTERN, skillNameArgument, resourceServerArgument, isMcpResourceTool, unknownRestrictionNames, promptSectionConvention, orchestratorServiceName } from './dsh-adapter.js'
+import { SKILL_NAME_PATTERN, skillNameArgument, resourceServerArgument, isMcpResourceTool, reservedTool, NATIVE_TOOL_EFFECTS, promptSectionConvention, orchestratorServiceName } from './dsh-adapter.js'
 
 export const SECTION_NAME = 'team:doctrine'
 export const HIDE_PROVIDER = 'bbff-team-hide'
@@ -59,7 +60,7 @@ export function sameSelection(left, right) {
   return !!left && !!right && left.provider === right.provider && left.model === right.model && (left.reasoningEffort || undefined) === (right.reasoningEffort || undefined)
 }
 
-export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes, getTeamSettings = () => ({}), getFormationState = () => ({}), getContextFacts = () => null, onBindingInvalid = () => {}, tree = null }) {
+export function createEnforcer(ctx, { get: getHost = name => ctx.get(name), toolVisible: hostToolVisible, sandboxEnforcement = () => undefined, getCatalog, bindings, logger, sessionModes, getTeamSettings = () => ({}), getFormationState = () => ({}), getContextFacts = () => null, onBindingInvalid = () => {}, tree = null }) {
   const apps = new Map()
   // Routes Team itself selected for each live Agent instance. Keyed by the Agent (not the policy
   // record) so they survive a policy reinstall; bounded; released with the Agent.
@@ -71,7 +72,7 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   }
   const teamSelected = (agent, selection) => (selectedRoutes.get(agent) || []).some(entry => sameSelection(entry, selection))
   let anchorDispose = null, anchorError = null
-  const get = (name) => { try { return ctx.get(name) } catch { return undefined } }
+  const get = (name) => { try { return getHost(name) } catch { return undefined } }
   const nativeTree = tree || createTree(get, { bindings })
   const settings = () => normalizeTeamSettings(getTeamSettings())
   function agentService(agent, name, mutation) {
@@ -84,10 +85,10 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
     if (typeof own.reflect?.trace !== 'function') throw new Error('Agent-own tracing is unavailable for ' + name + '.' + mutation)
     return own.reflect.trace(service)
   }
-  const permissionDecision = (role, name, record, agent) => {
+  const permissionDecision = (role, name, record, agent, tools = agentService(agent, 'tools') ?? get('tools')) => {
     const diagnostics = []
     const family = get(FAMILY_SERVICE)
-    const reason = toolDenied(role, name, { family: family?.contract === 1 ? family : undefined, agent, settings: settings(), onDiagnostic: value => diagnostics.push(value) })
+    const reason = toolDenied(role, name, { family: family?.contract === 1 ? family : undefined, agent, tools, settings: settings(), onDiagnostic: value => diagnostics.push(value) })
     if (record) {
       record.permissionDiagnostics ||= {}
       if (diagnostics.length) record.permissionDiagnostics[name] = diagnostics
@@ -187,35 +188,65 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   }
 
   function toolVisible(agent, name) {
-    const tools = agentService(agent, 'tools')
-    if (!tools || typeof tools.get !== 'function') return true
-    try { return tools.get(name, agent) !== undefined } catch { return true }
+    if (hostToolVisible) return hostToolVisible(agent, name)
+    try { return agentService(agent, 'tools')?.get?.(name, agent) !== undefined } catch { return false }
   }
 
-  function visibleToolNames(agent) {
-    const tools = agentService(agent, 'tools')
-    if (!tools || typeof tools.schemas !== 'function') return []
-    try { return tools.schemas(agent).map((schema) => schema.name) } catch { return [] }
-  }
-
-  function restrictVisibility(agent, role, record) {
-    const scoped = agentService(agent, 'tools', 'restrict')
-    if (!scoped) return
-    let names = visibleToolNames(agent).filter((name) => permissionDecision(role, name, record, agent) !== null)
-    for (let attempt = 0; attempt < 6 && names.length > 0; attempt += 1) {
-      try {
-        record.disposers.push(scoped.restrict({ deny: names }))
-        record.restricted = names
-        return
-      } catch (error) {
-        const message = String(error && error.message ? error.message : error)
-        const parsed = unknownRestrictionNames(message)
-        record.restrictionDiagnostics = parsed.diagnostics
-        const drop = names.filter(name => parsed.value?.includes(name))
-        if (drop.length === 0) { warn('tools.restrict failed', error); return }
-        names = names.filter((name) => !drop.includes(name))
-      }
+  const unknownNativeNames = NATIVE_TOOL_EFFECTS.filter(row => row.effect === 'unknown' && row.naming === 'literal').flatMap(row => row.names)
+  const rootEntrySignature = view => view?.kind === 'roots' ? JSON.stringify(view.entries.map(entry => entry.name).sort()) : undefined
+  function updateRestriction(agent, role, record, currentView) {
+    const tools = agentService(agent, 'tools') ?? get('tools')
+    const current = settings(), previous = record.restricted
+    const names = new Set([...CONFIG_TOOLS, ...(role?.tools?.deny || [])])
+    const staticCandidates = [...writeTools(tools), ...delegationTools(tools), ...(role?.readOnly ? unknownNativeNames : [])]
+    if (current.nestingMode === 'helpers') for (const name of delegationTools(tools)) names.add(name)
+    if (role) for (const name of staticCandidates) if (toolDenied(role, name, { tools, settings: current }) !== null) names.add(name)
+    const publish = set => {
+      const deny = [...set].filter(name => !reservedTool(name)).sort()
+      if (!record.mask) {
+        record.mask = restrictAgent(ctx, agent, { deny })
+        record.disposers.push(record.mask.dispose)
+      } else if (deny.length !== record.restricted.length || deny.some((name, i) => name !== record.restricted[i])) record.mask.replace({ deny })
+      record.restricted = deny
     }
+    if (!record.mask) publish(names) // Static policy precedes a potentially unavailable enumeration.
+    const view = currentView ?? describeTools(tools, agent)
+    if (view.kind !== 'roots') throw new Error('The native Agent tool registry is unavailable')
+    // Previously masked names are not in getAll. Reconsider them too so a
+    // deliberate role or ownership change can lift a no-longer-applicable deny.
+    for (const name of new Set([...previous, ...view.entries.map(entry => entry.name)])) {
+      if (permissionDecision(role, name, record, agent, tools) !== null) names.add(name)
+    }
+    publish(names)
+    record.rootEntrySignature = rootEntrySignature(describeTools(tools, agent))
+  }
+  function restrictVisibility(agent, role, record, view) {
+    try { updateRestriction(agent, role, record, view); delete record.restrictionError }
+    catch (error) { record.restrictionError = String(error?.message || error); warn('restrict failed', error) }
+  }
+  function refreshRestrictions({ changedOnly = false } = {}) {
+    for (const [agent, record] of apps) {
+      if (record.suspended || record.yielded || !['member', 'child'].includes(record.position)) continue
+      try {
+        const view = changedOnly ? describeTools(agentService(agent, 'tools') ?? get('tools'), agent) : undefined
+        const signature = rootEntrySignature(view)
+        if (changedOnly && signature !== undefined && signature === record.rootEntrySignature && !record.restrictionError) continue
+        const role = record.role ? getCatalog(agent).byId.get(record.role) : null
+        if (record.role && !role) throw new Error('The bound role is unavailable')
+        restrictVisibility(agent, role, record, view)
+      }
+      catch (error) { record.restrictionError = String(error?.message || error); warn('role mask refresh failed', error) }
+    }
+  }
+
+  function programDenial(agent, role, args) {
+    if (!role?.readOnly) return undefined
+    try {
+      const policy = (agentService(agent, 'sandboxPolicy') ?? get('sandboxPolicy'))?.resolve?.({ session: agent.session })
+      const runtime = agentService(agent, 'ptcRuntime') ?? get('ptcRuntime')
+      if (sandboxEnforcement() === 'full' && policy?.mode === 'read-only' && runtime?.sandboxMode !== undefined && args.sandbox_permissions === undefined) return undefined
+    } catch { /* No verified read-only sandbox. */ }
+    return `role "${role.id}" is read-only: run_code requires a fully enforced read-only sandbox and cannot escalate it`
   }
 
   /**
@@ -247,8 +278,9 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
       if (CONFIG_TOOLS.has(name)) return 'Team configuration tools are root-session only'
       // Position policy is independent of catalog validity or role binding. Even
       // an unbound/unknown-role teammate must not escape through native tools.
-      if ((position === 'member' || position === 'child') && currentSettings.nestingMode === 'helpers' && DELEGATION_TOOLS.includes(name)) return 'helpers mode: members may not delegate; ask the Team Lead for an assigned helper'
+      if ((position === 'member' || position === 'child') && currentSettings.nestingMode === 'helpers' && delegationTools(agentService(agent, 'tools') ?? get('tools')).includes(name)) return 'helpers mode: members may not delegate; ask the Team Lead for an assigned helper'
       const args = execution.arguments && typeof execution.arguments === 'object' ? execution.arguments : {}
+      if (name === 'run_code') return programDenial(agent, role, args)
       const skill = skillNameArgument(name, args)
       if (skill) { const reason = skillDenied(role, skill); if (reason) return reason }
       if (isMcpResourceTool(name) && role && (Array.isArray(role.mcp?.allow) || role.mcp?.deny?.length)) {
@@ -545,17 +577,9 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
     try { installListAgentsGuard(agent, record) } catch (error) { warn('list_agents guard failed', error) }
     if (cls.position !== 'member' && cls.position !== 'child') return record
     try { installGuard(agent, role, record) } catch (error) { record.guardError=String(error?.message||error);warn('guard failed', error) }
-    if (!role) {
-      const scoped = agentService(agent, 'tools', 'restrict')
-      if (scoped) {
-        const names = visibleToolNames(agent).filter((name) => CONFIG_TOOLS.has(name))
-        if (names.length) record.disposers.push(scoped.restrict({ deny: names }))
-      }
-      if (binding) warn(`binding for ${agent.id} names unknown role ${binding.role}`)
-      return record
-    }
+    restrictVisibility(agent, role, record)
+    if (!role) return record
     record.role = role.id
-    try { restrictVisibility(agent, role, record) } catch (error) { warn('restrict failed', error) }
     try { applyRoute(agent, binding, record) } catch (error) { record.routeError=record.selectionError||String(error?.message||error);warn('route selection failed', error) }
     try { installAssemblyBarrier(agent, record) } catch (error) { warn('assembly barrier failed', error) }
     try { installTurnBoundary(agent, record) } catch (error) { warn('turn boundary hook failed', error) }
@@ -580,7 +604,7 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   function describe(agent) {
     const record = apps.get(agent)
     if (!record) return null
-    const { disposers: _disposers, ...rest } = record
+    const { disposers: _disposers, mask: _mask, ...rest } = record
     return rest
   }
 
@@ -612,7 +636,7 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
     if(record?.yielded && classifyBound(agent).position==='foreign')return record
     if(record?.suspended)throw new Error('Team enforcement blocked for '+agent.id+': '+record.roleResolutionError)
     if (!binding) return record
-    const reason = record?.suspended ? record.roleResolutionError : !record?.doctrineInstalled ? record?.doctrineError || 'role doctrine is not registered' : !record.guardInstalled ? record.guardError || 'permission/skill-load guard is not installed' : !record.routed ? 'the role route cannot be selected: ' + (record.selectionError || record.routeError || 'member-local route verification is not installed') : record.role !== binding.role ? 'installed role does not match the binding' : null
+    const reason = record?.suspended ? record.roleResolutionError : !record?.doctrineInstalled ? record?.doctrineError || 'role doctrine is not registered' : !record.guardInstalled ? record.guardError || 'permission/skill-load guard is not installed' : record.restrictionError ? 'permission visibility mask cannot be verified: ' + record.restrictionError : !record.routed ? 'the role route cannot be selected: ' + (record.selectionError || record.routeError || 'member-local route verification is not installed') : record.role !== binding.role ? 'installed role does not match the binding' : null
     if (reason) {
       if(record)record.enforcementError = reason
       throw new Error('Team enforcement blocked for ' + agent.id + ': ' + reason)
@@ -697,5 +721,5 @@ export function createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes
   }
   installAnchor()
 
-  return { install, ensure, installAnchor, selectionChanged, routeStatus, onCreated, enforcementStatus, reinstall, dispose, disposeAll, describe, doctrineFor, doctrineStatus }
+  return { install, ensure, installAnchor, refreshRestrictions, selectionChanged, routeStatus, onCreated, enforcementStatus, reinstall, dispose, disposeAll, describe, doctrineFor, doctrineStatus }
 }

@@ -1,4 +1,4 @@
-// Native subagent tree facts for Team (DSH >= 0.2.2). Team members are named, continuable
+// Native subagent tree facts for Team. Team members are named, continuable
 // subagents of the Lead (the tree root); names, roots and catalogs come only from the public
 // subagent service and the public projection snapshot. No private fields, no cold resume.
 //

@@ -61,7 +61,10 @@ for (const record of inventory.records.filter(record => record.form === 'literal
 //    kind; when several rows share that file, the review file names the row per exact site
 //    ("dynamicSites": { "<owner>:<file>:<line>:<kind>": "<reviewed row id>" }).
 for (const record of inventory.records.filter(record => record.form !== 'literal')) {
-  const mapped = review.dynamicSites?.[[record.packageName, record.file, record.line, record.kind].join(':')]
+  const coordinate = [record.packageName, record.file, record.line, record.kind].join(':')
+  const wanted = review.exactSites?.[coordinate]
+  if (wanted !== undefined && wanted !== record.sha256) { unmatched.push(record); continue }
+  const mapped = review.dynamicSites?.[coordinate]
   const owners = new Set(NATIVE_TOOL_EFFECTS.filter(row => row.ownerPackage === record.packageName && row.sites.some(site => site.file === record.file && site.kind === record.kind)).map(row => row.id))
   if (mapped && typeof mapped === 'object') {
     // A reviewed new dynamic identity (new package, factory or moved transport).
@@ -72,7 +75,7 @@ for (const record of inventory.records.filter(record => record.form !== 'literal
   const exact = [...owners].filter(id=>oldByKey.get(id).sites.some(site=>site.file===record.file&&site.kind===record.kind&&(site.sha256===record.sha256||site.reviewedAlternatives?.some(row=>row.sha256===record.sha256))))
   const atLine=exact.filter(id=>oldByKey.get(id).sites.some(site=>site.file===record.file&&site.kind===record.kind&&(site.line===record.line&&site.sha256===record.sha256||site.reviewedAlternatives?.some(row=>row.line===record.line&&row.sha256===record.sha256))))
   const id = mapped || (exact.length===1 ? exact[0] : atLine.length===1 ? atLine[0] : owners.size===1 ? [...owners][0] : undefined)
-  const old = id && oldByKey.get(id)
+  const old = id && (oldByKey.get(id) || rows.get(id))
   if (old) rowFor(record.packageName, old, old.names).sites.push(siteOf(record))
   else unmatched.push(record)
 }
@@ -86,7 +89,7 @@ console.log(JSON.stringify(summary, null, 2))
 if (unmatched.length || !coverage.complete) { console.error('Refusing to write: unreviewed names/sites or incomplete coverage.'); process.exit(1) }
 if (!write) process.exit(0)
 const adapterPath = path.join(sdkRoot, 'dsh-adapter.js'), source = fs.readFileSync(adapterPath, 'utf8')
-const open = 'export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([', close = '\n])\nconst NATIVE_ROWS'
+const open = 'export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([', close = '\n])\n'
 const start = source.indexOf(open), end = source.indexOf(close, start)
 if (start < 0 || end < 0) throw new Error('NATIVE_TOOL_EFFECTS block not found')
 const body = JSON.stringify(next, null, 2).slice(1, -2)

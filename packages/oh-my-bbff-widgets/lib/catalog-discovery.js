@@ -1,9 +1,10 @@
 /** Native registrations for one requested composition and workspace. No Agent or roster scan. */
 import {parseResourceSection,MCP_RESOURCE_SECTION_NAME,serversFromSections,sessionHeaderFacts} from './dsh-adapter.js'
 import {readCatalogEvidence} from './catalog-evidence.js'
+import {describeTools,rootContext} from './dsh-host.js'
 const get=(ctx,name)=>{try{return ctx?.get(name)}catch{return undefined}}
 const diagnostic=(code,reason)=>({code,inference:code,severity:'warning',reason})
-const schemas=(tools,key)=>{const rows=tools?.schemas?.(key);if(!Array.isArray(rows))throw Error('Tools unavailable');return rows}
+const entries=(tools,key)=>describeTools(tools,key)
 const listManager=manager=>{const rows=manager?.list();if(rows!==undefined&&!Array.isArray(rows))throw Error('Malformed MCP manager list');return rows||[]}
 
 export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],readEvidence=readCatalogEvidence}={}){
@@ -81,15 +82,17 @@ export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],rea
       const issue=(code,reason)=>diagnostics.push(diagnostic(code,reason))
       const addTool=(row,origin,local=false)=>facts.push({kind:'tool',name:row.name,description:row.description,sources:[origin],sessionLocal:local})
       try{
-        const host=get(ctx,'tools'),base=schemas(host,undefined)
-        globalNames=base.map(row=>row.name)
-        for(const row of base)addTool(row,'host')
-        const tools=service('tools'),parent=scope||tools!==host?schemas(tools,scope):base
-        if(scope||tools!==host)for(const row of parent)addTool(row,source)
+        const host=get(rootContext(ctx)||ctx,'tools'), base=entries(host)
+        globalNames=(base.entries||[]).map(row=>row.name)
+        for(const row of base.entries||[])addTool(row,'host')
+        const tools=service('tools'), parent=scope||tools!==host?entries(tools,scope):base
+        if(scope||tools!==host)for(const row of parent.entries||[])addTool(row,source)
         const live=agent?get(agent.ctx,'tools'):null,agentKey=agent&&(scopeAPI.scopeOf(agent.ctx)||agent)
-        const exposed=agent?schemas(live,agentKey):parent
-        visibleNames=exposed.map(row=>row.name)
-        if(agent)for(const row of exposed){const definition=live.get?.(row.name,agentKey),inherited=tools?.get?.(row.name,scope);addTool(row,definition&&definition!==inherited?'session-local':source,!!definition&&definition!==inherited)}
+        const exposed=agent?entries(live,agentKey):parent
+        if(exposed.kind==='unavailable')issue('tool-view-error','The selected tool registry is unavailable.')
+        visibleNames=(exposed.entries||[]).map(row=>row.name)
+        if(visibleNames.includes('run_code'))issue('tool-program-bindings-unavailable','The program entry is visible; the full set of its bindings is not exposed by the host.')
+        if(agent)for(const row of exposed.entries||[]){const local=parent.kind!=='unavailable'&&!parent.entries.includes(row);addTool(row,local?'session-local':source,local)}
       }catch{issue('tool-view-error','The current tool definitions could not be read.')}
       try{
         const managers=new Set([get(ctx,'mcpManager'),service('mcpManager')])
@@ -104,7 +107,7 @@ export function createNativeCatalogDiscovery(ctx,{scopeAPI,getModules=()=>[],rea
       const coreComplete=mode!=='error'&&!diagnostics.length
       const skill=await readSkills(view,target)
       const evidence=readEvidence(ctx,getModules(),scopeAPI.scopeOf,scope,agent&&(scopeAPI.scopeOf(agent.ctx)||agent))
-      return {generation,coreComplete,skillsComplete:skill.complete,facts:[...facts,...skill.facts],visibleNames,globalNames,mode,mcpComplete,complete:coreComplete&&skill.complete,diagnostics:[...diagnostics,...(evidence.diagnostics||[]),...skill.diagnostics],packageVersions:evidence.packageVersions,nativeResidueProven:evidence.nativeResidueProven,servers:currentServers(agent,scope)}
+      return {generation,nativeTools:agent?get(agent.ctx,'tools'):service('tools'),coreComplete,skillsComplete:skill.complete,facts:[...facts,...skill.facts],visibleNames,globalNames,mode,mcpComplete,complete:coreComplete&&skill.complete,diagnostics:[...diagnostics,...(evidence.diagnostics||[]),...skill.diagnostics],packageVersions:evidence.packageVersions,nativeResidueProven:evidence.nativeResidueProven,servers:currentServers(agent,scope)}
     })
   }
   discover.readSkills=target=>withView(target,view=>readSkills(view,target))

@@ -60,7 +60,7 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 
 | Package | What it is |
 |---|---|
-| `oh-my-bbff` | Family bundle (`1.1.1`) that installs Widgets, Team, Memory, and Superpowers together. |
+| `oh-my-bbff` | Family bundle (`1.2.0`) that installs Widgets, Team, Memory, and Superpowers together. |
 | `oh-my-bbff-widgets` | Family root, the BBFF status panel and its dockable cards, BBFF settings, and Notes. |
 | `oh-my-bbff-team` | Team management, roles, Lead tools, team task board, and decision inbox. |
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
@@ -69,11 +69,13 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 | `oh-my-bbff-hub` | Optional Windows, Linux, and macOS supervisor for multiple DSH profiles, workspace assignment, and device pairing. |
 | `oh-my-bbff-hub-admin` | Optional removable local MCP bundle for the Hub's clean escape hatch profile. |
 
-`oh-my-bbff` (`1.1.1`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` in one step. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is retired in `1.1.0` and is removed from the profile when upgrading `oh-my-bbff` from `1.0.4`.
+`oh-my-bbff` (`1.2.0`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` at exactly `1.2.0`. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is deprecated and is not part of 1.2.x.
 
 ![Oh-My-BBFF family: Widgets as the family root, Team, Memory and Superpowers, with the SDK contract used by the modules](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/family-diagram.svg)
 
 ## Oh-My-BBFF Hub
+
+Hub 0.10.2 supports both DSH 0.2.2 and 0.3.0-rc.1. Download it from the [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.2). The Hub on npm remains at 0.9.5. **Known limitation:** on DSH 0.3, the Hub option to bootstrap a new profile with BBFF installs `oh-my-bbff@1.2.0` from npm and will fail until the npm release. Existing profiles and manual tarball installs are unaffected.
 
 DeepSeek Harness loads plugins, tools, and MCP servers per **profile**, not per workspace.
 **Oh-My-BBFF Hub** (`oh-my-bbff-hub`, optional, Windows, Linux, and macOS) runs multiple DSH profiles as separate processes from one DSH home and assigns each workspace to one profile, so each workspace loads only that profile's tools.
@@ -106,38 +108,19 @@ Hub page (default http://127.0.0.1:3079)
 
 ## Install
 
-Requires DeepSeek Harness `0.2.2-rc.2` or newer and `pnpm`. Tested on `0.2.2-rc.2` and the current `0.2.2-rc.5` release. DSH installs plugins with `pnpm`, so `pnpm` must be on the `PATH` that DSH runs with. If `pnpm -v` fails in your terminal, run `npm install -g pnpm`, then restart DSH.
+**DSH 0.3:** Oh-My-BBFF 1.2.x requires DSH `>=0.3.0-rc.1 <0.4` and Node.js `^24.22.3 || >=26.13.1`. It is available now as `.tgz` files on the [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/v1.2.0). The 1.2.x npm release will follow later.
 
-### Quick start: Without Hub (single profile, any OS)
+**DSH 0.2.2:** Use the [1.1.x maintenance line](https://github.com/BB-84C/Oh-My-BBFF/tree/release/1.1.x). The umbrella on npm remains `oh-my-bbff@1.1.1`.
 
-Each of the four ways below installs the whole family (`oh-my-bbff`) into your single profile. Everything, including the Dreaming Resident, runs in that one DSH process. No restart is needed.
+### DSH 0.3: install the four components from GitHub
 
-**1. Package name (recommended)**
-- In the DSH Web UI, go to **Plugins → Add plugin**, enter `oh-my-bbff`, then click **Install** and **Enable now**.
-- From a terminal:
-  ```bash
-  dsh plugin --profile web add oh-my-bbff
-  ```
+Download the 1.2.0 tarballs for Widgets, Team, Memory and Superpowers. Check the SHA-256 values listed in the release, then replace the example paths with the absolute paths to your downloads. Replace `web` with your profile. DSH needs `pnpm` on its `PATH` to install plugins.
 
-**2. GitHub repository**
-- In **Plugins → Add plugin**, enter `https://github.com/BB-84C/Oh-My-BBFF`, then click **Install** and **Enable now**. From a terminal:
-  ```bash
-  dsh plugin --profile web add https://github.com/BB-84C/Oh-My-BBFF
-  ```
-
-**3. Discover (plugin index)**
-1. In **Plugins → Experimental plugins**, turn on **Custom plugin indexes**. A **Discover** tab appears.
-2. In **Discover → Add index source**, paste `https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/plugin-index.json`.
-3. Install **oh-my-bbff**, then turn it on in **Installed → Installed plugins**.
-
-**4. Local clone**
 ```bash
-git clone https://github.com/BB-84C/Oh-My-BBFF.git
-dsh plugin --profile web add "file:/absolute/path/to/Oh-My-BBFF"
+dsh plugin --profile web add "file:/absolute/path/oh-my-bbff-widgets-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-team-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-memory-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-superpowers-1.2.0.tgz"
 ```
-Keep the `file:` prefix. On Windows, write the path as `file:D:\path\to\Oh-My-BBFF`. A plain directory path installs in development link mode, which needs `pnpm install` inside the clone first.
 
-**Single plugins.** Every module can also be installed on its own: by package name (`oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, `oh-my-bbff-superpowers`), from GitHub with a path (`https://github.com/BB-84C/Oh-My-BBFF#path:packages/oh-my-bbff-widgets`), or from a local clone (`file:<clone>/packages/oh-my-bbff-widgets`). Install `oh-my-bbff-widgets` first, since it is the family root. Use either the bundle or single plugins, not both.
+On Windows, use a path such as `file:C:/Downloads/oh-my-bbff-widgets-1.2.0.tgz`. `dsh plugin --profile <p> add` also accepts accessible release tarball URLs. Do not install the umbrella tarball by itself or use its Git URL or Discover for 1.2.x yet: the umbrella depends on four versions that npm does not serve yet. The SDK is a developer library, not a profile bundle.
 
 **First run:**
 1. Choose a workspace folder (a fresh DSH install has none selected).
@@ -162,7 +145,7 @@ https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
 
 1. Install the Hub command bundle into its dedicated `bbff-hub` profile (do not install application plugins into `bbff-hub`):
    ```bash
-   dsh plugin --profile bbff-hub add oh-my-bbff-hub
+   dsh plugin --profile bbff-hub add "file:/absolute/path/oh-my-bbff-hub-0.10.2.tgz"
    ```
 2. Stop your existing DSH process and any launcher that would restart it, then run:
    ```bash
@@ -185,7 +168,7 @@ https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
    `uninstall` stops the Hub-managed processes and removes the scheduled task or user services while keeping your DSH sessions, workspaces, and configuration intact. See the [Hub README](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/README.md) and [recovery guide](https://github.com/BB-84C/Oh-My-BBFF/blob/main/packages/oh-my-bbff-hub/docs/RECOVERY.md) for optional `$DSH_HOME/hub.config.json` settings, upgrades, and recovery.
 
 ## Compatibility and known limitations
-The minimum supported DSH version is `0.2.2-rc.2`. Tested on `0.2.2-rc.2` and `0.2.2-rc.5`. See [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md).
+Oh-My-BBFF 1.2.x supports DSH 0.3 starting with `0.3.0-rc.1`. On DSH 0.2.2, use the 1.1.x maintenance line. The separate Hub supports both DSH lines. See [docs/KNOWN-LIMITATIONS.md](https://github.com/BB-84C/Oh-My-BBFF/blob/main/docs/KNOWN-LIMITATIONS.md).
 
 ## Acknowledgements
 Thank you to the following projects, their creators, and their contributors. Oh-My-BBFF follows and has learned from their spirit in many places — from specialist agent roles and permission boundaries to disciplined planning, debugging, and evidence-based verification. Built-in roles are inspired by [oh-my-opencode](https://github.com/code-yeongyu/oh-my-opencode) and [oh-my-opencode-slim](https://github.com/alvinunreal/oh-my-opencode-slim):

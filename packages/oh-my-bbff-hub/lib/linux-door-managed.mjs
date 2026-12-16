@@ -34,6 +34,7 @@ export function linuxDoorManagement(home,adapter){
     }catch{return null;}
   }});
   return {
+    async status(){const r=await readLinuxDoor(paths);return r?(await service(r)('status')).runtime:null;},
     async configure(saved,state,{rollbackState}={}){
       const current=await readLinuxDoor(paths), fresh=!state&&!current&&await lstat(paths.deviceState).then(()=>false,e=>e.code==='ENOENT');
       if(!fresh&&!await privateSnapshot(paths.deviceState,{parse:raw=>parseDoorLedger(raw,{allowEmpty:true})}).refresh())throw Error('Invalid or unreadable device ledger; Linux Door activation refused.');

@@ -1,5 +1,10 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.2.0 — DeepSeek Harness 0.3
+
+- Limit Lead-only tools to the Lead's tool set and check permissions again at execution. Keep read-only role restrictions on direct and programmatic calls, and refresh grants when agent roles change.
+- Keep the larger task board and completed-task archive on DSH 0.3.
+
 ## 1.0.15 — long-lived teams keep their task board
 
 - The bundle raises the native per-Team task cap from 256 to 10000 for every profile that installs Team. The patch changes the `agent-team` row after `dsh-base` contributes it and writes both row keys, so a user's own profile-level `agent-team` configuration still wins (a row patch replaces the whole config, so that override must repeat both keys).

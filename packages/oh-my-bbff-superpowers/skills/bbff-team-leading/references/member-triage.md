@@ -6,7 +6,7 @@ When a member is silent, failing, or terminates without a clear report, investig
 
 Follow this exact sequence:
 
-1. **`bbff_team_roster`**: Check the high-level member state by native name. The root is `lead`; descendants have paths such as `reviewer/checker`. Native `list_agents` reports names and turn activity, not completion or model evidence.
+1. **`bbff_team_roster`**: Check the high-level member state by native name. The root is `lead`; descendants have paths such as `reviewer/checker`. When native `list_agents` is available on DSH 0.3, read names and turn activity from `agents`, and shared capacity from `running` and `limit`. Neither is completion or model evidence.
    - `busy` vs `idle`: Is the member actively executing a turn?
    - `lastTurnEnd.state`:
      - `ok`: a committed turn-end fact is available; inspect `lastTurnEnd.reasonKind` and the failure message to determine the outcome.

@@ -28,7 +28,7 @@ const diagnostics=e=>{const cause=causeDetail(e);return {code:e?.status?e.code:'
 const revisionState=s=>[s.schemaVersion,s.profile,s.topology,s.escapeProfile,s.defaultWorkProfile,Object.entries(s.instances).map(([k,x])=>[k,x.publicPort,x.autoStart,x.desired,x.launch?.generation??null])];
 
 /** The optional UI workflow never falls through to a legacy mutation route. */
-export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,reservePort=()=>null,adopt,adoptionBlocker=()=>null,canCopyReset=()=>false,provisionRecovery,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),bbffVersion=null,now=Date.now}){
+export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,undo,created,reservePort=()=>null,adopt,adoptionBlocker=()=>null,canCopyReset=()=>false,provisionRecovery,failedCreate=()=>{},reload=()=>{},exclusive=fn=>fn(),selectPackages=async()=>null,now=Date.now}){
   const file=join(paths.run,'profile-setup.json'), plans=new Map(), sources=new Map();
   let pending=null, newest=null;
   async function read(){
@@ -48,7 +48,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
     sources.set(name,{stamp,value});return value;
   }
   async function facts({force=false}={}){
-    const record=await read(), s=snapshot(), inv=JSON.parse(await run(['profiles','list']));
+    const record=await read(), s=snapshot(), inv=JSON.parse(await run(['profiles','list'])), packages=await selectPackages({refresh:force}).catch(()=>null), bbffVersion=packages?.umbrella??null;
     if(!Array.isArray(inv.names)||!Array.isArray(inv.profiles))throw err('PROFILE_UNAVAILABLE','Native profiles are unavailable.',503);
     const discovered=inv.profiles.filter(p=>p?.isWeb&&isInstanceProfile(p.name)), registered=isV2(s)&&s.topology.phase==='partitioned';
     const state=record.state==='repair-needed'||['configure','undo'].includes(record.lastOperation?.kind)&&record.lastOperation.state==='pending'&&!pending?'repair-needed':registered?'ready':record.state;
@@ -63,18 +63,18 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
     const used=new Set([...inv.names,...Object.keys(s.instances)].map(x=>x.toLowerCase()));
     const reserve=name=>{for(let i=1;i<=100;i++){const n=i===1?name:`${name}-${i}`;if(!used.has(n)){used.add(n);return n;}}throw err('PROFILE_NAME_UNAVAILABLE');};
     const recovery=state==='first-run'?reserve('recovery'):null, clean=state==='first-run'?reserve('work-template'):null;
-    const revision=hash([record.state,template,escape,record.undo?.receiptId??null,revisionState(s),inv.names.slice().sort(),profiles.map(x=>[x.name,x.seal,x.canAdopt,x.unavailableReason,x.rowIds])]);
+    const revision=hash([record.state,template,escape,record.undo?.receiptId??null,revisionState(s),inv.names.slice().sort(),profiles.map(x=>[x.name,x.seal,x.canAdopt,x.unavailableReason,x.rowIds]),packages]);
     const choices=state!=='first-run'?[]:[
       ...(existingWeb?[{id:'keep-web',template:existingWeb,escape:recovery,canPreview:!pending},{id:'copy-reset-web',template:'work-template',escape:existingWeb,canPreview:canCopyReset(s)&&!pending,unavailableReason:bUnavailable}]:[]),
       {id:'clean-bbff',template:clean,escape:recovery,canPreview:!!bbffVersion&&!pending,bbffVersion,...(!bbffVersion?{unavailableReason:bbffUnavailable}:{})}
     ];
-    return {record,s,inv,revision,state,existingWeb,templateProfile:template,escapeProfile:escape,profiles,choices,
+    return {record,s,inv,revision,state,existingWeb,templateProfile:template,escapeProfile:escape,profiles,choices,packages,bbffVersion,
       recommendedChoice:existingWeb?'keep-web':'clean-bbff'};
   }
   async function get(){
     const f=await facts(), ready=f.state==='ready'&&!pending, available=f.choices.some(c=>c.canPreview), receipt=f.record.undo;
     return {revision:f.revision,state:f.state,multiProfile:f.s.topology?.phase==='partitioned',keptWebCopies:keptWebLayout(f.s),moveNewProfileRequiresKeep:f.s.topology?.phase==='partitioned'&&f.s.topology.kept!==true,existingWeb:f.existingWeb,templateProfile:f.templateProfile,escapeProfile:f.escapeProfile,recommendedChoice:f.recommendedChoice,choices:f.choices,
-      profiles:f.profiles.map(({seal,...p})=>p),cleanSources:{dsh:true,'dsh-bbff':!!bbffVersion,bbffVersion},
+      profiles:f.profiles.map(({seal,...p})=>p),cleanSources:{dsh:true,'dsh-bbff':!!f.bbffVersion,bbffVersion:f.bbffVersion},
       can:{preview:available,create:ready,setTemplate:ready},undo:receipt?{receiptId:receipt.receiptId,backupVerified:true,canPreview:ready}:null,
       lastOperation:pending??newest??f.record.lastOperation};
   }
@@ -144,14 +144,14 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       }
       const p=plan.choice, dest=[];
       async function create(name,kind){
-        const x=JSON.parse(await run(['profiles','bootstrap-create',name,kind,'','',bbffVersion??'']));
+        const x=JSON.parse(await run(['profiles','bootstrap-create',name,kind,'','',f.bbffVersion??'']));
         if(x.name!==name||!opaque(x.seal))throw Object.assign(err('PROFILE_READBACK_FAILED'),{partial:true});dest.push(x);
       }
       await save({...record,lastOperation:value,prepared:{before:f.s,choice:p}});
       try{
         if(p.id==='clean-bbff')await create(p.template,'clean-dsh-bbff');
         await create(p.escape,'recovery');
-        if(await provisionRecovery?.(p.escape))dest.at(-1).seal=await run(['profiles','bootstrap-escrow-seal',p.escape]);
+        if(await provisionRecovery?.(p.escape,f.packages?.release))dest.at(-1).seal=await run(['profiles','bootstrap-escrow-seal',p.escape]);
         const stamp=await configure(p,f.s);
         return {...record,state:'ready',templateProfile:p.template,escapeProfile:p.escape,undo:{receiptId:randomUUID(),before:f.s,after:stamp,created:dest},reload:true};
       }catch(error){if(dest.length)error.partial=true;throw error;}
@@ -164,8 +164,8 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
   }
   async function create(input){
     if(!shape(input,'profile','source','expectedRevision')||!isInstanceProfile(input.profile)||!opaque(input.expectedRevision)||!(shape(input.source,'kind','profile')&&input.source.kind==='profile'&&isInstanceProfile(input.source.profile)||shape(input.source,'kind')&&['clean-dsh','clean-dsh-bbff'].includes(input.source.kind)))throw err('BAD_REQUEST','Invalid profile creation request.',400);
-    if(input.source.kind==='clean-dsh-bbff'&&!bbffVersion)throw err('BBFF_NOT_AVAILABLE',bbffUnavailable);
     const first=await facts({force:true});if(first.state!=='ready')throw err('SETUP_REQUIRED');
+    if(input.source.kind==='clean-dsh-bbff'&&!first.bbffVersion)throw err('BBFF_NOT_AVAILABLE',bbffUnavailable);
     if(input.source.kind==='profile')eligible(first,input.source.profile);
     stale(first,input.expectedRevision);
     const available=f=>{if([...f.inv.names,...Object.keys(f.s.instances)].some(x=>x.toLowerCase()===input.profile.toLowerCase()))throw err('PROFILE_EXISTS','That profile name is already in use.');};
@@ -177,7 +177,7 @@ export function makeProfileSetup({paths,run,snapshot,preflightEscape,configure,u
       await save({...record,lastOperation:value});
       const kind=original&&keptWebLayout(live.s)?'isolated-copy':input.source.kind;
       const allocation=await reservePort(input.profile,input.source);
-      const result=JSON.parse(await run(['profiles','bootstrap-create',input.profile,kind,input.source.profile??'',original?.seal??'',bbffVersion??'']));
+      const result=JSON.parse(await run(['profiles','bootstrap-create',input.profile,kind,input.source.profile??'',original?.seal??'',live.bbffVersion??'']));
       try{if(result.name!==input.profile)throw err('PROFILE_READBACK_FAILED');await created(input.profile,input.source,allocation?.port);if(allocation?.dynamic)value.dynamicPort=allocation.port;if(result.drift)value.warning={code:'SOURCE_COMPOSITION_DRIFT',message:'The new profile resolved a different plugin set or version than the source.',...result.drift};}
       catch(error){error.partial=true;throw error;}
       return record;

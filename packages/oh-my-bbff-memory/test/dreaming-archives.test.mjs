@@ -5,8 +5,8 @@ import { dirname, join, resolve, basename } from 'node:path'
 import { createResidentRuntime } from '../lib/resident-runtime.js'
 import { dreamingPaths } from '../lib/dreaming/state.js'
 
-const scratch = resolve(import.meta.dirname, '../../../../.dsh/artifacts/next-gen-hub/pr13-manual-archive')
-assert.equal(basename(scratch), 'pr13-manual-archive')
+const scratch = resolve(import.meta.dirname, '../../../../.dsh/artifacts/bbff-test-fixtures/dreaming-archives')
+assert.equal(basename(scratch), 'dreaming-archives')
 const uuid = '74ab7cbe-4996-42a7-9f09-8128b2e8ea9d'
 async function fixture(t, { worker = false, hub = false, children = false, noPolicy = false } = {}) {
   await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'unit-'))

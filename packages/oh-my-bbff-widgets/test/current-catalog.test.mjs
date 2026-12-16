@@ -11,9 +11,9 @@ const definitions=Object.fromEntries(names.map(name=>[name,{name,description:nam
 function fixture(){
  const state={manager:['srv','srv__nested'],direct:[],walks:0,skillFailure:false,missingPreset:false}
  const calls=[],standing={},retained={},agentKey={},other={}
- const tools={schemas(key){calls.push(['schemas',key]);return key===undefined?[]:Object.values(definitions)},get(name,key){return state.nativeDefinition?.name===name&&key!==undefined?state.nativeDefinition:definitions[name]}}
+ const tools={include(){throw Error('Discovery must not register tools')},getAll(key){calls.push(['getAll',key]);return key===undefined?[]:Object.values(definitions)},get(name,key){return state.nativeDefinition?.name===name&&key!==undefined?state.nativeDefinition:definitions[name]}}
  const localOnly={name:'local_tool',description:'only on requested agent'}
- const own={...tools,schemas(key){return key===agentKey?[...tools.schemas(key),localOnly]:tools.schemas(key)},get(name,key){return name==='local_tool'&&key===agentKey?localOnly:tools.get(name,key)}}
+ const own={...tools,getAll(key){return key===agentKey?[...tools.getAll(key),localOnly]:tools.getAll(key)},get(name,key){return name==='local_tool'&&key===agentKey?localOnly:tools.get(name,key)}}
  const services={tools,systemPrompt:{async assemble({scope}){calls.push(['prompt',scope]);return {sections:[]}}},skills:{async snapshot({scope,cwd}){calls.push(['skills',scope,cwd]);if(state.skillFailure)throw Error('transient');return {complete:true,skills:[{name:'working-skill',provider:'real',source:'bundled',invocation:{modelInvocable:true}},{name:'masked',provider:'widget-mask'}]}}},mcpManager:{list:()=>state.manager.map(name=>({name,configured:true}))}}
  const get=name=>services[name]
  const agent={id:'requested',ctx:{get:name=>name==='tools'?own:get(name),key:agentKey},session:{header:{id:'requested',cwd,agentPreset:'work'}}}

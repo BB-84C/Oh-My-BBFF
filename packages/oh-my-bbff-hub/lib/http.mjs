@@ -15,7 +15,7 @@ function readBody(req){return new Promise((resolve,reject)=>{
   let size=0;const data=[];req.on('data',c=>{size+=c.length;if(size<=4096)data.push(c);});
   req.on('end',()=>{if(size>4096)return reject(Error('Request too large'));try{resolve(JSON.parse(Buffer.concat(data).toString('utf8')));}catch(e){reject(e);}});req.on('error',reject);
 });}
-export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,nativeStatus,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,onError=()=>{},onPairingNavigation=()=>{},teamModelHints=()=>[]}){
+export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth,openInstance,openDirect,directAvailability,drain,serviceId,nativeStatus,devices,remote,published,multi=()=>null,cutover=()=>null,profileSetup=()=>null,mcp,revision=()=>null,ready=()=>true,runtimeBlocked,runtimeStatus,onError=()=>{},onPairingNavigation=()=>{},teamModelHints=()=>[]}){
   const tickets=new Map();
   const binding=header=>createHash('sha256').update(header).digest('hex');
   let remotePair;
@@ -26,7 +26,7 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
     // The exact machine-to-machine route owns its independent auth. It never
     // reaches browser cookie, pairing, ticket or Origin handling below.
     if(req.url==='/mcp'&&mcp){
-      try{return await mcp({req,res});}catch(e){onError(e);if(!res.headersSent)return send(res,503,{code:'MCP_UNAVAILABLE'});return res.destroy();}
+      try{if(runtimeBlocked&&await runtimeBlocked())return send(res,409,{code:'RUNTIME_REBIND_PENDING'});return await mcp({req,res});}catch(e){onError(e);if(!res.headersSent)return send(res,503,{code:'MCP_UNAVAILABLE'});return res.destroy();}
     }
     const control=directLoopback(req,port()), local=control||directLoopback(req,browserPort());
     const route=local?{authority:req.headers.host,scheme:'http'}:req.socket.localPort===browserPort()?published?.(req.headers.host):null;
@@ -102,6 +102,11 @@ export function makeHttpServer({port,browserPort=port,profile=()=>'web',ctl,auth
       if(localRenew)res.setHeader('Set-Cookie',localRenew);
       const session=local?localValue:store.cookieValue(req.headers.cookie);
       if(!local&&(path.startsWith('/api/v1/devices')||path==='/api/v1/hub/shutdown'))return send(res,403,{code:'LOCAL_ONLY'});
+      if(method==='GET'&&path==='/api/v1/hub/runtime'&&runtimeStatus){
+        if(!control||!serviceId||req.headers['x-bbff-hub-service']!==serviceId)return send(res,403,{code:'SERVICE_ONLY'});
+        return send(res,200,await runtimeStatus());
+      }
+      if(runtimeBlocked&&!['GET','HEAD','OPTIONS'].includes(method)&&path!=='/api/v1/hub/shutdown'&&await runtimeBlocked())return send(res,409,{code:'RUNTIME_REBIND_PENDING',message:'The managed runtime has not been committed yet.'});
       const migration=cutover();
       if(path==='/api/v1/cutover'||path.startsWith('/api/v1/cutover/')){
         if(!local)return send(res,403,{code:'LOCAL_ONLY'});

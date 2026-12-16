@@ -264,7 +264,7 @@ export function createConfigStore(ctx, { home, seeds = SEED_ROLES, onCommit = ()
     // resolve; the runtime reports those as stale-catalog diagnostics.
     if(candidate['formations.json'])normalizeFormations(candidate['formations.json'])
     if (checkCap && settings.memberCap !== null && settings.memberCap !== undefined) {
-      // DSH 0.2.2 has no readable member cap; the BBFF soft cap is then the only limit.
+      // DSH exposes no readable member-count cap, so only the BBFF soft cap applies here.
       const cap=readDshMemberCap(get)
       if(cap!==null&&settings.memberCap>cap)throw new Error(`BBFF memberCap ${settings.memberCap} exceeds the DSH member cap ${cap}; raising the DSH limit requires a user-managed profile change, not this plugin`)
     }

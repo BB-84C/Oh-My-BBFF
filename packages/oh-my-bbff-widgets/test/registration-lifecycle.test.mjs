@@ -13,7 +13,7 @@ const shims={
 const hook=registerHooks({resolve(spec,ctx,next){return Object.hasOwn(shims,spec)?{url:'data:text/javascript,'+encodeURIComponent(shims[spec]),shortCircuit:true}:next(spec,ctx)}})
 const {apply}=await import('../index.js');hook.deregister()
 const route='/oh-my-bbff-widgets/v6/api'
-const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/next-gen-hub/widgets-lifecycle/',import.meta.url))
+const scratch=fileURLToPath(new URL('../../../../.dsh/artifacts/bbff-test-fixtures/widgets-lifecycle/',import.meta.url))
 async function hostFixture(t){
  await mkdir(scratch,{recursive:true});const home=await mkdtemp(join(scratch,'unit-'));assert.equal(dirname(home),resolve(scratch));const owned=[];t.after(async()=>{for(const dispose of owned.reverse())await dispose();await rm(home,{recursive:true,force:true})})
  const dir=join(home,'profiles','base');await mkdir(dir,{recursive:true})
@@ -23,7 +23,7 @@ async function hostFixture(t){
   async function dispose(){for(const clear of cleanup.splice(0).reverse())await clear()}
   owned.push(dispose)
   const ctx={effect(fn){effectDepth++;try{const clear=fn();if(typeof clear==='function')cleanup.push(clear)}finally{effectDepth--}},on(){return ()=>{}},provide(key,value){if(services.has(key))throw Error('duplicate service '+key);services.set(key,value);cleanup.push(()=>services.delete(key))},get:key=>key in own?own[key]:services.get(key),logger:{warn(){}}}
-  const own={profileContext:{home,name:'base',dir},webServer:{exact,register(value){records.push(effectDepth);if(exact.has(value.path))throw Error('duplicate exact route '+value.path);exact.set(value.path,value);return ()=>{if(exact.get(value.path)===value)exact.delete(value.path)}}},tools:{register(value){if(tools.has(value.name))throw Error('duplicate tool '+value.name);tools.set(value.name,value);const clear=()=>{if(tools.get(value.name)===value)tools.delete(value.name)};cleanup.push(clear);return clear},schemas:()=>[]}}
+  const own={profileContext:{home,name:'base',dir},webServer:{exact,register(value){records.push(effectDepth);if(exact.has(value.path))throw Error('duplicate exact route '+value.path);exact.set(value.path,value);return ()=>{if(exact.get(value.path)===value)exact.delete(value.path)}}},tools:{register(value){if(tools.has(value.name))throw Error('duplicate tool '+value.name);tools.set(value.name,value);const clear=()=>{if(tools.get(value.name)===value)tools.delete(value.name)};cleanup.push(clear);return clear},get:(name)=>tools.get(name),getAll:()=>[...tools.values()],include(){throw Error('Unexpected registry inclusion in lifecycle fixture')}}}
   return {ctx,dispose}
  }
  return {mount,exact,tools,services,records}
@@ -38,6 +38,13 @@ test('Widgets route and native-owned notes tool remount on one shared Host regis
   await owner.dispose();assert.equal(f.exact.size,0);assert.equal(f.tools.size,0);assert.equal(f.services.size,0)
  }
  assert.deepEqual(f.records,[1,1],'route must be acquired inside the owning effect')
+})
+
+test('an old Tools service is refused before any Widget routes or tools are registered',async t=>{
+  const f=await hostFixture(t),owner=f.mount(),get=owner.ctx.get
+  owner.ctx.get=key=>key==='tools'?{register(){throw Error('should not register')},schemas:()=>[],definitions:()=>[],resolve:()=>undefined}:get(key)
+  assert.throws(()=>apply(owner.ctx),/Oh-my-BBFF Widgets requires the DSH 0\.3 tool registry/i)
+  assert.equal(f.exact.size,0);assert.equal(f.tools.size,0)
 })
 
 test('duplicate route leaves the original owner untouched and fails activation',async t=>{

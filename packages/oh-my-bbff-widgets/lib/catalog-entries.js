@@ -7,7 +7,7 @@ const moduleInfo=module=>({id:module.id,title:module.title})
 const freeze=value=>{if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const item of Object.values(value))freeze(item);Object.freeze(value)}return value}
 const conventions=new Map(DSH_CONVENTIONS.map(row=>[row.inference,row.ownerPackage]))
 
-export function buildCatalogEntries({facts=[],modules=[],attributeTool,packageVersions={},nativeResidueProven=false}={}){
+export function buildCatalogEntries({facts=[],modules=[],attributeTool,packageVersions={},nativeResidueProven=false,nativeTools}={}){
   const entries=new Map(),declared=new Map(),exclusive=new Map()
   const basis=(inference,source)=>{
     const packageName=conventions.get(inference)||'',packageVersion=packageVersions[packageName]
@@ -58,7 +58,7 @@ export function buildCatalogEntries({facts=[],modules=[],attributeTool,packageVe
     const trait=owner?.toolTraits?.[row.name]
     if(trait){row.effect=trait.effect;row.effectBasis={kind:'contract',source:msg('catalog.owner.tool-effect',{module:owner.title}),module:moduleInfo(owner)}}
     else if(row.owner.kind==='dsh'){
-      const native=nativeToolTrait(row.name)
+      const native=nativeToolTrait(row.name,nativeTools)
       if(native.value.effect){row.effect=native.value.effect;row.effectBasis=basis('native-tool-classes',msg('catalog.owner.native-effect'))}
     }
     if(row.mcpServer){

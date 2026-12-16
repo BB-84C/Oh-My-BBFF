@@ -33,7 +33,7 @@ export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTING
           value.bindings = { ...value.bindings, [sessionId]: { ...binding, sessionId, createdAt: binding.createdAt || before?.createdAt || Date.now() } }
         }
         await write()
-        onChange(leadId)
+        onChange(leadId, updates.map(({ sessionId }) => sessionId))
       })
     },
     getActiveFormation(leadId) { return peek(value => field(value.activeFormations, leadId)) },
@@ -43,7 +43,7 @@ export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTING
         const record = { ...binding, sessionId, createdAt: binding.createdAt || Date.now() }
         value.bindings = { ...value.bindings, [sessionId]: record }
         await write()
-        onChange(record.leadId || record.ownerId || sessionId)
+        onChange(record.leadId || record.ownerId || sessionId, [sessionId])
         return record
       })
     },
@@ -51,7 +51,7 @@ export function createBindingStore(path, { getLimit = () => DEFAULT_TEAM_SETTING
       return store.transaction(async (value, write) => {
         const prior = field(value.bindings, sessionId)
         check(prior)
-        if (prior) { delete value.bindings[sessionId]; await write(); onChange(prior.leadId || prior.ownerId || sessionId) }
+        if (prior) { delete value.bindings[sessionId]; await write(); onChange(prior.leadId || prior.ownerId || sessionId, [sessionId]) }
       })
     },
     all() { return peek(value => Object.values(value.bindings)) || [] },

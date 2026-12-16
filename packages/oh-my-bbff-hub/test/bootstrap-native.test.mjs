@@ -20,6 +20,7 @@ import {openAuth} from '../lib/auth.mjs';
 import {nativeProfileRunner} from '../lib/profiles.mjs';
 import {windowsAdapter} from '../lib/windows.mjs';
 import {nativeFixtureActors} from './native-fixture-actors.mjs';
+import {ensureAdminGrant} from '../lib/admin-provision.mjs';
 
 const exec=promisify(execFile),native=process.env.DSH_HUB_NATIVE_TEST_ENTRY;
 const area=testScratch('bootstrap-native');
@@ -193,17 +194,26 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
 test('native clean template installs the configured umbrella pin from a loopback registry',settings,async t=>{
   const registry=process.env.DSH_HUB_BOOTSTRAP_TEST_REGISTRY;
   assert.ok(registry,'Set DSH_HUB_BOOTSTRAP_TEST_REGISTRY to the isolated registry with the pinned BBFF release.');
-  const f=await fixture(t,{registry});await f.start();const s=await f.get();
+  const f=await fixture(t,{registry});
+  const release=(await f.cli(['--version'])).stdout.trim();
+  const [umbrella,adminVersion]=/^0\.3\./.test(release)?['1.2.0','1.2.0']:['1.1.0','0.1.2'];
+  assert.match(release,/^0\.(?:2\.2|3\.0)(?:-|$)/);let credential;
+  await ensureAdminGrant(f.paths,{resolve:()=>credential?{value:credential}:null,set:(_,value)=>{credential=value;}});
+  await f.start();const s=await f.get();
   assert.equal(s.existingWeb,null);assert.deepEqual(s.choices.map(x=>[x.id,x.canPreview]),[['clean-bbff',true]]);
-  assert.equal(s.cleanSources.bbffVersion,manifest.bootstrapBbffVersion);assert.equal(s.can.preview,true);assert.equal(s.can.create,false);
+  assert.equal(s.cleanSources.bbffVersion,umbrella);assert.equal(s.can.preview,true);assert.equal(s.can.create,false);
   const review=await f.req('/api/v1/profile-setup/preview',{action:'configure',choice:'clean-bbff',expectedRevision:s.revision});
   assert.equal(review.status,200,JSON.stringify(review.value));assert.equal(review.value.canApply,true);await assert.rejects(access(join(f.home,'profiles')),{code:'ENOENT'});
   const created=await f.result(await f.req('/api/v1/profile-setup/apply',{planId:review.value.planId,confirm:true}),{reload:true});
   assert.equal(created.state,'succeeded',JSON.stringify(created));
   const done=await f.get(), inventory=JSON.parse(await f.run(['profiles','list'])), b=inventory.profiles.find(p=>p.name===done.templateProfile)?.bundles.find(x=>x.id==='oh-my-bbff');
-  assert.equal(b?.version,manifest.bootstrapBbffVersion);assert.equal(b.enabled,true);assert.ok(done.undo.backupVerified);
+  assert.equal(b?.version,umbrella);assert.equal(b.enabled,true);assert.ok(done.undo.backupVerified);
   assert.equal((await read(f.paths.state)).instances[done.escapeProfile].process,null);
-  await f.run(['profiles','bootstrap-recovery',done.escapeProfile]);
+  const escape=JSON.parse(await f.run(['profiles','bootstrap-recovery',done.escapeProfile]));
+  assert.equal(escape.adminInstalled,true);assert.equal(escape.adminVersion,adminVersion);
+  const installed=await read(join(escape.profileDir,'node_modules','oh-my-bbff-hub-admin','package.json'));
+  assert.equal(installed.version,adminVersion);
+  t.diagnostic(JSON.stringify({release,umbrella:b.version,admin:escape.adminVersion,installedAdminManifestVerified:true}));
 });
 
 test('native already-partitioned state is not re-bootstrapped; clean Create remains stopped',settings,async t=>{

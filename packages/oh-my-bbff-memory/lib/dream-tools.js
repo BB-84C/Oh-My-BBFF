@@ -1,30 +1,24 @@
 /** Seven private Dreaming tools; dynamic limits and effective policy are exposed by status/settings. */
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { staleReviewError } from './dreaming/state.js'
 export const DREAM_TOOL_TRAITS = Object.freeze({ dream_status: { effect: 'read' }, dream_delta: { effect: 'read' }, dream_page: { effect: 'read' }, dream_read: { effect: 'read' }, dream_stage: { effect: 'write' }, dream_discard: { effect: 'write' }, dream_commit: { effect: 'write' } })
 export const DREAM_TOOL_NAMES = Object.freeze(Object.keys(DREAM_TOOL_TRAITS))
 const jsonOutput = { schema: { type: 'object', additionalProperties: true, properties: {} }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }] }
 const scopeParameter = { type: 'string', description: 'Memory scope: global or workspace; workspace operations require an absolute workspaceDir.', enum: ['global', 'workspace'] }
 const workspaceParameter = { type: 'string', description: 'Absolute workspace root from the review manifest; never a drive root.' }
 const directoryParameter = { type: 'string', description: 'Optional exact configured workspace memory-directory label from inventory.' }
-export function registerDreamTools(ctx, options) {
-  const service = options.tools || ctx.get('tools')
-  const tools = options.tools || (typeof ctx.reflect?.trace === 'function' ? ctx.reflect.trace(service) : null)
-  if (!tools?.register) throw new Error('Resident scoped tools.register is unavailable.')
-  const definitions = new Map(), disposers = []
-  let disposed = false
-  const dispose = () => { if (disposed) return;disposed = true;for (const release of disposers.reverse()) { try { release?.() } catch {} } }
-  try { for (const definition of options.definitions || createDreamToolDefinitions(options)) { const release = tools.register(definition);if (typeof release === 'function') disposers.push(release);definitions.set(definition.name, definition) } }
-  catch (error) { dispose();throw error }
-  Object.defineProperty(dispose, 'definitions', { value: definitions });return dispose
-}
 export function createDreamToolDefinitions(options) {
   const kernel = options.kernel
-  const mutation = args => {
-    if (!kernel.settings().dreamEnabled) throw new Error('Dreaming Resident is disabled; mutations are denied.')
-    if (!options.lease?.describe?.().holder) throw new Error('Dreaming mutation requires the machine lease.')
+  const mutation = (name, args, exec) => {
     const active = kernel.readState().state.activeRun
     if (!active || (args?.runId && args.runId !== active.runId)) throw new Error('Mutation requires the current scheduled or explicitly authorized review.')
-    return () => { if (!options.lease.describe().holder || kernel.readState().state.activeRun?.runId !== active.runId) throw new Error('Machine lease or review identity changed; further mutations denied.') }
+    const verify = () => {
+      exec?.signal?.throwIfAborted()
+      if (!options.authorize(exec?.agent, name) || !kernel.settings().dreamEnabled) throw new Error('Dreaming Resident mutation authority is unavailable.')
+      if (!options.lease?.describe?.().holder || kernel.readState().state.activeRun?.runId !== active.runId) throw staleReviewError()
+    }
+    verify()
+    return verify
   }
   const tool = (name, description, parameters, execute) => defineTool({ name, description, parameters, output: jsonOutput, execute, presentCall: args => ({ card: 'generic', title: name, kind: 'other', rawInput: args || {} }) })
   return [
@@ -65,15 +59,15 @@ export function createDreamToolDefinitions(options) {
       reason: { type: 'string', required: true, description: 'Reason within the published character limit.' },
       evidence: { type: 'string', required: true, description: 'Genuine evidence within the published limit.' },
       runId: { type: 'string', description: 'Must match the active review; normally omit.' },
-    }, async (args, exec) => { mutation(args)();return kernel.stage({ ...args, actor: exec?.agent?.id || kernel.readState().state.residentSessionId || 'BBFF Dreaming Resident' }) }),
+    }, async (args, exec) => { mutation('dream_stage', args, exec);return kernel.stage({ ...args, actor: exec?.agent?.id || kernel.readState().state.residentSessionId || 'BBFF Dreaming Resident' }) }),
     tool('dream_discard', 'Discard staged proposals or mark one untrusted candidate reviewed/rejected with a reason. Candidate decisions do not write accepted memory.', {
       runId: { type: 'string', description: 'Current review id; normally omit.' },
       opId: { type: 'string', description: 'One staged operation; omit to discard all.' },
       candidateId: { type: 'string', description: 'Candidate decision instead of stage discard.' },
       status: { type: 'string', enum: ['reviewed', 'rejected'], description: 'Review metadata only, not acceptance/commit.' },
       reason: { type: 'string', description: 'Required for a candidate decision.' },
-    }, async args => {
-      mutation(args)()
+    }, async (args, exec) => {
+      mutation('dream_discard', args, exec)
       if (args?.candidateId) {
         if (typeof args.reason !== 'string' || !args.reason.trim() || args.reason.length > kernel.settings().stageReasonMaxChars) throw new Error('Candidate decision needs a bounded reason.')
         return kernel.decideCandidate({ ids: [args.candidateId], status: args.status || 'reviewed', reason: args.reason, runId: args.runId })
@@ -83,6 +77,6 @@ export function createDreamToolDefinitions(options) {
     tool('dream_commit', 'Apply the validated stage with snapshots, archive, recovery journal and changelog. Close review and checkpoint only delivered contiguous input. No-change commits are valid; unread input remains. Next due uses the configured interval.', {
       runId: { type: 'string', description: 'Current review id; normally omit.' },
       note: { type: 'string', description: 'Review summary.' },
-    }, async args => kernel.commit({ ...args, verifyLease: mutation(args) })),
+    }, async (args, exec) => kernel.commit({ ...args, verifyLease: mutation('dream_commit', args, exec) })),
   ]
 }

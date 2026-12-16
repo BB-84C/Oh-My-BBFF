@@ -9,6 +9,7 @@ import {controlService,recordServiceError} from '../lib/service.mjs';
 import {readFile} from 'node:fs/promises';
 
 import {managedCommand,readManagement,managementPath,nativeService} from '../lib/managed.mjs';
+import {readRuntimeBinding,runtimePairFile} from '../lib/runtime-rebind.mjs';
 import {approvedRecycleExit,cutoverJournal,pendingRecycleApproval,successorEnvironment} from '../lib/cutover.mjs';
 import {realpath} from 'node:fs/promises';
 import {platformAdapter,sameIdentity} from '../lib/platform.mjs';
@@ -17,7 +18,7 @@ import {darwinLabel} from '../lib/darwin-binding.mjs';
 import {darwinLaunchctlSpawns} from '../lib/darwin-launchd.mjs';
 import {darwinInvalidRegistration,darwinRefusalExit,darwinRefusalText,darwinRefused,macRefusal,resetDarwinRefusal} from '../lib/darwin-service-exit.mjs';
 const commands=['setup','uninstall','status','pair'];
-const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
+const help='Usage: dsh bbff-hub <setup [--profile NAME|--rollback-door|--runtime-node PATH --runtime-entry PATH]|uninstall|status|pair NAME>\nStop competing DSH processes before initial setup. The managed profile defaults to web.';
 const qty=(value,label)=>{if(!/^\d+$/.test(value)||Number(value)>Number.MAX_SAFE_INTEGER)throw Error(`Invalid ${label}`);return Number(value);};
 export function setupOutput(result){
   const headline=result.upgrade?`Hub ${result.upgrade.hubVersion} is running${result.upgrade.dshPid?` and retained DSH PID ${result.upgrade.dshPid}`:''}. Browser connections may have briefly disconnected while the gate reloaded.`:result.alreadyInstalled?'Hub is already installed.':result.bootstrapFirstRun?'Hub is running. Existing Web was kept stopped and unchanged. Open the Hub page and choose Keep Web.':result.startNotSent?'Hub is running; DSH Start was not sent. Use the Hub page to start DSH.':result.starting?`Hub is running; DSH profile ${result.profile} is still starting or verification is pending. Check the Hub page or run dsh bbff-hub status.`:`Hub is ready and managing DSH profile ${result.profile}.`;
@@ -30,12 +31,12 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   if(carrier){
     if(!commands.includes(command))throw Error('Unknown command; use dsh bbff-hub --help');
     let parsed={};
-    if(command==='setup')parsed=parseArgs({args,options:{profile:{type:'string'},'rollback-door':{type:'boolean'}}}).values;
+    if(command==='setup')parsed=parseArgs({args,options:{profile:{type:'string'},'rollback-door':{type:'boolean'},'runtime-node':{type:'string'},'runtime-entry':{type:'string'}}}).values;
     else if(command==='pair'&&args.length===1)parsed={name:args[0]};
     else if(command==='pair'||args.length)throw Error('Invalid command arguments');
     const output=await managedCommand(command,parsed,{adminCredentials,adminCarrier:true});
     if(output.doorRemoved)console.log('Verified door task removed and instance ports released. Install the pinned older Hub bundle, then run setup.');
-    else if(command==='setup')console.log(setupOutput(output));
+    else if(command==='setup'&&output.ok!==true)console.log(setupOutput(output));
     else console.log(JSON.stringify(output,null,2));
     return;
   }
@@ -75,10 +76,13 @@ export async function main(argv=process.argv.slice(2),{carrier=false,adminCreden
   const approvedBootstrapRecycle=registration?async expected=>{
     if(!process.exitCode&&await bootstrapApproval(expected))process.exitCode=approvedBootstrapRecycleExit;
   }:undefined;
-  const startup=registration?await (await import('../lib/cutover-native.mjs')).runCutoverWorker({home,port:cfg.hubPort,registration,serviceId,managedIdentity}):null;
+  const runtimeFile=registration?runtimePairFile(hubPaths(home)):null;
+  const binding=runtimeFile?await readRuntimeBinding(runtimeFile):null;
+  const pending=binding?.pending, runtime=pending?.pair??binding?.active;
+  const startup=registration?(pending?await cutoverJournal(home).read():await (await import('../lib/cutover-native.mjs')).runCutoverWorker({home,port:cfg.hubPort,registration,serviceId,managedIdentity,runtime})):null;
   const overlays=startup?.phase==='applied'?startup.exact.input.overlayFiles:cfg?.overlayFiles;
   const nativeStatus=mac&&managedIdentity?()=>({pid:managedIdentity.pid,creationKey:managedIdentity.creationKey,launchctlSpawns:darwinLaunchctlSpawns()}):undefined;
-  const hub=await serveHub({home,registration,nativeStatus,approvedRecycle,approvedBootstrapRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:registration?.entry??values['dsh-entry'],dshNode:registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
+  const hub=await serveHub({home,registration,nativeStatus,runtimeRebind:pending?{...pending,file:runtimeFile}:null,approvedRecycle,approvedBootstrapRecycle,cutoverBoot:startup,profile:cfg?.profile,factoryFresh:registration?.factoryFresh,publicPort:cfg?.instancePort??(values['public-port']==='auto'?'auto':opt('public-port')),relay:remote.relay,connections:cfg?.connections??remote.connections,legacyExposure:cfg?.legacyExposure??remote.tailscale,port:opt('port'),entry:runtime?.entry??registration?.entry??values['dsh-entry'],dshNode:runtime?.exe??registration?.exe??values['dsh-node'],heapMiB:cfg?.heapMiB??opt('heap-mib'),overlayFiles:overlays,peer:registration?(id=>sameIdentity(id,registration.carrier)):undefined,memoryLimit:(opt('memory-alert-mib')??0)*1048576,authorities:values['trusted-host'],serviceId:values['service-id'],onError:e=>console.error(redactLog(e.message))});
   process.once('SIGINT',()=>void hub.close());process.once('SIGTERM',()=>void hub.close());
   if(!values['service-id'])console.log('Oh-My-BBFF Hub: '+await hub.launchUrl());
 }

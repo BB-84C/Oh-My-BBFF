@@ -10,8 +10,8 @@ load on demand, and an edited installed body takes effect on the next load.
 
 ## Requirements
 
-- DeepSeek Harness **0.2.2 or newer** (`engines.dsh`).
-- Node.js **24.9 or newer** (used by the package's own checks).
+- DeepSeek Harness **0.3.0-rc.1 or later in the 0.3 line**.
+- Node.js **24.22.3 or later in the 24.x line, or 26.13.1 or later**.
 - The bundle declares no dependencies. `@deepseek-ai/dsh-skill` and `yaml` resolve from the DSH
   installation.
 

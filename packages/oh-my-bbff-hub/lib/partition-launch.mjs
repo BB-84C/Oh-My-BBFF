@@ -202,15 +202,19 @@ export function verifyMemoryRole(profile,installed){
   if(installed.abi!==undefined&&installed.abi!==1)refuse('the installed Memory role contract is not supported.');
   if(typeof installed.patch!=='string'||installed.patch.length>65536)refuse(`the installed Memory package does not expose the ${role} role.`);
   const disabled=['oh-my-bbff-memory','session-persistence-jsonl',...(worker?['session-controller']:[])];
-  const inject=[...(worker?[]:['workingDirectory']),'webServer','tools','sessionPersistence'];
+  const legacyInject=[...(worker?[]:['workingDirectory']),'webServer','tools','sessionPersistence'];
+  // Native 0.3 Dreaming uses AgentRegistry. This is an exact second worker
+  // shape, not a general inject allowlist; interactive is unchanged.
+  const shapes=worker?[legacyInject,[...legacyInject,'agents']]:[legacyInject];
   const root="dshHomePath('sessions')", persistence='oh-my-bbff-memory/profile-persistence';
-  const insert=[{id,name:`oh-my-bbff-memory/${role}`,inject},{id:persistenceId,name:persistence,config:{role,root}}];
+  let inject;
   try{
     const doc=parseDocument(installed.patch,{strict:true,uniqueKeys:true,customTags:tags=>tags});
     const rows=doc.toJS({maxAliasCount:0});
     if(doc.errors.length||doc.warnings.some(w=>!w.message.includes('tag:yaml.org,2002:js'))||!Array.isArray(rows)||rows.length!==disabled.length+1)throw Error('role patch shape');
-    const block=rows.find(row=>Array.isArray(row?.insert));
-    if(fingerprint(block)!==fingerprint({insert})||!disabled.every(key=>rows.some(row=>fingerprint(row)===fingerprint({id:key,disabled:true}))))throw Error('role patch rows');
+    const block=rows.find(row=>Array.isArray(row?.insert)), observed=fingerprint(block);
+    inject=shapes.find(inject=>observed===fingerprint({insert:[{id,name:`oh-my-bbff-memory/${role}`,inject},{id:persistenceId,name:persistence,config:{role,root}}]}));
+    if(!inject||!disabled.every(key=>rows.some(row=>fingerprint(row)===fingerprint({id:key,disabled:true}))))throw Error('role patch rows');
   }catch{refuse(`the installed Memory ${role} patch is incompatible.`);}
   // Normalize the verified shape before overlayFor adds the commissioning fields.
   return {...profile,rolePatch:disabled.map(key=>`- id: ${key}\n  disabled: true`).concat(`- insert:\n    - id: ${id}\n      name: oh-my-bbff-memory/${role}\n      inject: [${inject.join(', ')}]\n    - id: ${persistenceId}\n      name: ${persistence}\n      config:\n        role: ${role}\n        root: !!js ${root}`).join('\n')};

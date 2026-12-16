@@ -6,7 +6,7 @@
 // * Two organization modes chosen per root conversation at prompt-assembly time:
 //   native "Use Agent Teams" off → the root is an ORCHESTRATOR of one-shot role children;
 //   on → the root (native name `lead`) is a TEAM LEADER of durable role members, which are
-//   named native subagents (DSH >= 0.2.2); members orchestrate their own one-shot children.
+//   named native subagents. Members orchestrate their own one-shot children.
 // * Enforcement on the real execution surfaces: tool visibility + guard,
 //   skill hiding, MCP server access, delegation policy, per-member LLM route.
 // * Coexists with dsh-superagent: never provides `orchestrator`, never touches
@@ -16,7 +16,7 @@
 
 import { homedir } from 'node:os'
 import { join, resolve, isAbsolute } from 'node:path'
-import { statSync, readFileSync } from 'node:fs'
+import { statSync, readFileSync, mkdirSync, watch } from 'node:fs'
 import { fileIdentity, observeTeam, withTeamRead } from './lib/shared-store.js'
 import { loadCatalog, catalogPaths, routeText, ROLE_KINDS, DELEGATION_MODES, REUSE_MODES, LEADER_BRIEF_FIELDS } from './lib/catalog.js'
 import { createBindingStore } from './lib/bindings.js'
@@ -24,10 +24,12 @@ import { createTree } from './lib/tree.js'
 import { createLedger } from './lib/ledger.js'
 import { createEnforcer, HIDE_PROVIDER } from './lib/enforcer.js'
 import { createTeamTools } from './lib/tools.js'
-import { classify, superagentPresent, orchestrationFacts } from './lib/classify.js'
+import { classify, superagentPresent, orchestrationFacts, TREE_ROOT_POSITIONS } from './lib/classify.js'
 import { registerFamilyModule, FAMILY_SERVICE, msg } from './lib/bbff-contract.js'
 import { TOOL_NAME_PATTERN, SKILL_NAME_PATTERN, MCP_SERVER_NAME_PATTERN, nativeToolGroup, orchestratorServiceName, sessionHeaderFacts } from './lib/dsh-adapter.js'
-import { teamToolTraits } from './lib/tool-contract.js'
+import { teamToolTraits, TEAM_LEAD_ONLY_TOOLS, TEAM_LEAD_ADMIN_TOOLS, TEAM_TREE_ROOT_TOOLS } from './lib/tool-contract.js'
+import { rootContext as hostRoot, mountAgentToolSet } from './lib/dsh-host.js'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { effectFacts } from './lib/role-permissions.js'
 import { DENY_CAPABILITIES, capabilityFacts, expandedCapabilityBlacklist, managedSkillFacts } from './lib/capability-contract.js'
 import { createRootContext } from './lib/root-context.js'
@@ -45,7 +47,7 @@ import { orchestratorDoctrine, leaderDoctrine, memberDoctrine, childDoctrine } f
 
 import PACKAGE_META from './package.json' with { type: 'json' }
 export const name = PACKAGE_META.name
-export const inject = ['tools']
+export const inject = ['tools', 'agents']
 
 export const VERSION = PACKAGE_META.version
 const API_ROUTE = '/oh-my-bbff-team/api'
@@ -65,7 +67,18 @@ export function apply(ctx, config = {}) {
   const home = config.home || process.env.DSH_HOME || join(homedir(), '.dsh')
   const dataDir = join(home, 'oh-my-bbff-team')
   const logger = ctx.logger
-  const get = (key) => { try { return ctx.get(key) } catch { return undefined } }
+  const host = hostRoot(ctx) ?? ctx
+  const get = (key) => { try { return host.get(key) } catch { return undefined } }
+  const tools = ctx.tools
+  let scopedTools, sandboxEnforcement
+  const refreshScoped = agents => { for (const agent of agents) scopedTools?.refresh(agent, { revoke: true }) }
+  const toolVisible = (agent, name) => {
+    try {
+      if (!agent) return false
+      if (tools.get(name, agent) !== undefined) return true
+      return tools.get('run_code', agent) !== undefined && scopedTools?.canRun(agent, name) === true
+    } catch { return false }
+  }
 
   // Copy legacy crew state before any lazy store is first read. Existing team
   // files win, and the source remains intact for a safe rollback.
@@ -78,7 +91,40 @@ export function apply(ctx, config = {}) {
     for(const callback of [...changeListeners])try{callback(change)}catch{}
   }
   ctx.effect(() => () => { changesDisposed = true; changeListeners.clear() }, 'team: member-view changes')
-  const bindings = createBindingStore(join(dataDir, 'bindings.json'), { getLimit: () => readTeamSettings({ home }).bindingLimit, onChange:publishChange })
+  const bindingRevisions = new WeakMap(), pendingBindings = new Set()
+  let bindingRefreshQueued = false
+  const bindingRevision = agent => JSON.stringify(bindings.get(agent.id))
+  const noteBinding = agent => { bindingRevisions.set(agent, bindingRevision(agent)) }
+  const refreshBindings = agents => {
+    for (const agent of agents) {
+      const revision = bindingRevision(agent)
+      if (bindingRevisions.get(agent) === revision) continue
+      // Synchronous policy installation after the commit, before another step
+      // can capture tools and without replacing the resident Agent.
+      scopedTools?.refresh(agent, { revoke: true })
+      enforcer.ensure(agent)
+      bindingRevisions.set(agent, revision)
+    }
+  }
+  const bindings = createBindingStore(join(dataDir, 'bindings.json'), {
+    getLimit: () => readTeamSettings({ home }).bindingLimit,
+    onChange(rootId, affected) {
+      publishChange(rootId)
+      if (changesDisposed || !affected?.length) return
+      for (const id of affected) pendingBindings.add(id)
+      if (bindingRefreshQueued) return
+      bindingRefreshQueued = true
+      // Coalesce local writes at the microtask boundary, not behind the slower
+      // filesystem-watcher debounce. The next request may run immediately.
+      queueMicrotask(() => {
+        bindingRefreshQueued = false
+        const ids = [...pendingBindings]; pendingBindings.clear()
+        if (changesDisposed) return
+        try { refreshBindings(ids.map(id => get('agents')?.get?.(id)).filter(Boolean)) }
+        catch (error) { warnRefresh(error) }
+      })
+    },
+  })
 
   // File replacement by any profile invalidates the workspace's catalog immediately.
   const catalogs = new Map()
@@ -122,16 +168,19 @@ export function apply(ctx, config = {}) {
 
   const sessionModes = createSessionModes(join(dataDir, 'session-modes.json'), { getLimit: () => readTeamSettings({ home }).sessionModeLimit })
   const getTeamSettings = () => readTeamSettings({ home })
+  const isLead = agent => !sessionModes.diagnostics().failedLoad && classify(agent, get, getTeamSettings()).position === 'lead' && effectiveRootMode(sessionModes.get(agent.id), true) === 'leader'
   // Team metadata ledger (derived, rebuildable SQLite): every repeated read answers from it.
   const ledger = createLedger({ file: join(dataDir, 'ledger.sqlite'), ringSize: getTeamSettings().activityMaxLimit, logger })
   const tree = createTree(get, { bindings, ledger, sessionRoot:join(home,'sessions'), getSettings: getTeamSettings, ...(Number.isSafeInteger(config.treeRevalidateMs) ? { coldRevalidateMs: config.treeRevalidateMs } : {}) })
-  const enforcer = createEnforcer(ctx, { getCatalog, bindings, logger, sessionModes, getTeamSettings, tree, getFormationState: agent => team.formations.list(agent), getContextFacts: id => team.ops.peekContext(id), onBindingInvalid: (agent, issue) => team.ops.recordBindingDiagnostic(agent.id, issue) })
-  const team = createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings, tree, pendingFile: join(dataDir, 'compaction-pending.json'), formationsFile: join(dataDir, 'formations.json'), reportFile: join(dataDir, 'report-checkpoints.json'), reportImportFile: join(dataDir, 'report-import.json'), sessionRoot: join(home, 'sessions') })
+  const enforcer = createEnforcer(ctx, { get, toolVisible, sandboxEnforcement: () => sandboxEnforcement, getCatalog, bindings, logger, sessionModes, getTeamSettings, tree, getFormationState: agent => team.formations.list(agent), getContextFacts: id => team.ops.peekContext(id), onBindingInvalid: (agent, issue) => team.ops.recordBindingDiagnostic(agent.id, issue) })
+  const team = createTeamTools(ctx, { getCatalog, bindings, enforcer, logger, sessionModes, getTeamSettings, isLead, tree, pendingFile: join(dataDir, 'compaction-pending.json'), formationsFile: join(dataDir, 'formations.json'), reportFile: join(dataDir, 'report-checkpoints.json'), reportImportFile: join(dataDir, 'report-import.json'), sessionRoot: join(home, 'sessions') })
   const configStore = createConfigStore(ctx, { home, onCommit: () => {
     catalogs.clear()
     publishChange()
     const registry=get('agents')
-    if(registry && typeof registry.list==='function')for(const agent of registry.list()){
+    const agents = registry?.list?.() ?? []
+    refreshScoped(agents)
+    for (const agent of agents) {
       try{enforcer.reinstall(agent)}catch(error){try{logger?.warn?.('Team config reapply failed',error)}catch{}}
     }
   } })
@@ -159,37 +208,109 @@ export function apply(ctx, config = {}) {
   }
 
   const definitions = [...team.tools, ...configTools]
-  for (const definition of definitions) ctx.effect(() => ctx.tools.register(definition), `team:tool:${definition.name}`)
   const profileDir = get('profileContext')?.dir
   sessionModes.diagnostics() // Prime mode state before any synchronous tool activation.
-  const decisionInbox = setupDecisionInbox(ctx, { directory: join(profileDir || home, 'oh-my-bbff-team', 'decision-inbox'), get,
-    isLead: agent => classify(agent, get, getTeamSettings()).position === 'lead' && effectiveRootMode(sessionModes.get(agent.id), true) === 'leader',
+  const decisionInbox = setupDecisionInbox(ctx, { directory: join(profileDir || home, 'oh-my-bbff-team', 'decision-inbox'), get, isLead, toolVisible })
+  // Completed tasks leave the cap-limited board for a durable per-team archive.
+  const taskArchive = setupTaskArchive(ctx, { directory: join(dataDir, 'task-archive'), get, tree, getTeamSettings, logger, isLead, toolVisible,
+    canArchive: agent => scopedTools?.canRun(agent, 'bbff_team_task_archive') === true,
   })
-  definitions.push(...decisionInbox.tools)
-  // Completed native tasks leave the board's cap-limited pool into a durable
-  // per-team archive. The reminder rides the same Lead-only runtime context.
-  const taskArchive = setupTaskArchive(ctx, { directory: join(dataDir, 'task-archive'), get, tree, sessionModes, getTeamSettings, logger,
-    isLead: agent => classify(agent, get, getTeamSettings()).position === 'lead' && effectiveRootMode(sessionModes.get(agent.id), true) === 'leader',
+  definitions.push(...decisionInbox.tools, ...taskArchive.tools)
+  const protectedNames = new Set([...TEAM_LEAD_ONLY_TOOLS, ...TEAM_LEAD_ADMIN_TOOLS, ...TEAM_TREE_ROOT_TOOLS, 'bbff_team_task_archive_query', 'bbff_team_dispatch'])
+  const protectedDefinitions = definitions.filter(definition => protectedNames.has(definition.name))
+  for (const definition of definitions) if (!protectedNames.has(definition.name)) ctx.effect(() => tools.register(definition), `team:tool:${definition.name}`)
+  scopedTools = mountAgentToolSet(ctx, {
+    AgentToolRegistry,
+    disposeScope: 'subtree',
+    definitions: protectedDefinitions,
+    allowed(agent, name) {
+      if (TEAM_LEAD_ONLY_TOOLS.includes(name) || TEAM_LEAD_ADMIN_TOOLS.includes(name)) return isLead(agent)
+      if (name === 'bbff_team_dispatch') return team.canDispatch(agent)
+      const position = classify(agent, get, getTeamSettings()).position
+      if (TEAM_TREE_ROOT_TOOLS.includes(name)) return TREE_ROOT_POSITIONS.includes(position)
+      return name === 'bbff_team_task_archive_query' && (position === 'lead' || position === 'child') && get('agentTeams')?.isEnabled(agent) === true
+    },
   })
-  definitions.push(...taskArchive.tools)
 
   // Role policy is established by the pre-waterfall assembly provider, not this serial notification.
   if(typeof ctx.inject==='function')ctx.inject(['systemPrompt'],()=>{enforcer.installAnchor()})
   // Serial notification: attach role policy + route before the new Agent's first step; return nothing.
   // A session that becomes live (or stops being live) may change its catalog: re-check its revision next walk.
-  ctx.on('agent/created', ({ agent, signal }) => { tree.invalidate(agent.id); enforcer.onCreated(agent); team.ops.onCreated(agent, signal) })
+  ctx.on('agent/created', ({ agent, signal }) => { try { tree.invalidate(agent.id); enforcer.onCreated(agent); team.ops.onCreated(agent, signal); noteBinding(agent) } catch (error) { try { logger?.warn?.('Team agent creation listener failed', error) } catch {} } })
+  ctx.on('agent-preset/selected', id => {
+    try { const agent = get('agents')?.get?.(id); if (agent) enforcer.reinstall(agent) }
+    catch (error) { try { logger?.warn?.('Team preset policy refresh failed', error) } catch {} }
+  })
   ctx.on('agent/disposed', ({ agent }) => { tree.invalidate(agent.id); rootContext.dispose(agent); enforcer.dispose(agent); team.ops.onDisposed(agent) })
   ctx.on('agent/status', ({ agent, status }) => { team.ops.onStatus(agent, status) })
-  let stopping = false
-  // Unload: stop every background pass, timer and in-flight read, then close the ledger. A reloaded
-  // generation must leave no activity from this one.
-  ctx.effect(() => () => { stopping = true; taskArchive.dispose(); enforcer.disposeAll(); tree.dispose(); const done = team.ops.dispose(); ledger.close(); return done }, 'team:enforcer')
+  let stopping = false, maskTimer, policyFileTimer, sandboxProbe
+  const debounceMs = 200
+  const dirtyPolicyFiles = new Set()
+  const liveAgents = () => get('agents')?.list?.() ?? []
+  const syncMode = () => {
+    const agents = liveAgents()
+    refreshScoped(agents)
+    for (const agent of agents) { decisionInbox.sync(agent); taskArchive.sync(agent) }
+  }
+  const warnRefresh = error => { try { logger?.warn?.('Team policy refresh failed', error) } catch {} }
+  const refreshSandbox = async () => {
+    sandboxProbe?.abort()
+    const probe = sandboxProbe = new AbortController()
+    try {
+      const backend = await get('sandbox')?.describe?.(probe.signal)
+      if (!probe.signal.aborted && !stopping) sandboxEnforcement = backend?.enforcement
+    } catch (error) { if (!probe.signal.aborted && !stopping) warnRefresh(error) }
+  }
+  void refreshSandbox()
+  ctx.on('tools/change', () => {
+    if (stopping || maskTimer) return
+    sandboxEnforcement = undefined
+    sandboxProbe?.abort()
+    maskTimer = setTimeout(() => {
+      maskTimer = undefined
+      if (stopping) return
+      void refreshSandbox()
+      enforcer.refreshRestrictions({ changedOnly: true })
+    }, debounceMs)
+  }, { global: true })
+  ctx.effect(() => {
+    // Watch the directory: the files are atomically replaced and may not exist yet.
+    const policyFiles = ['bindings.json', 'settings.json', 'session-modes.json']
+    mkdirSync(dataDir, { recursive: true })
+    const watcher = watch(dataDir, { persistent: false }, (_event, filename) => {
+      if (stopping || (filename && !policyFiles.includes(filename))) return
+      for (const name of filename ? [filename] : policyFiles) dirtyPolicyFiles.add(name)
+      if (policyFileTimer) return
+      policyFileTimer = setTimeout(() => {
+        policyFileTimer = undefined
+        if (stopping) return
+        const changed = new Set(dirtyPolicyFiles); dirtyPolicyFiles.clear()
+        try {
+          const agents = liveAgents()
+          if (changed.has('settings.json')) {
+            syncMode()
+            for (const agent of agents) { enforcer.ensure(agent); noteBinding(agent) }
+          } else {
+            if (changed.has('bindings.json')) refreshBindings(agents)
+            if (changed.has('session-modes.json')) syncMode()
+          }
+        } catch (error) { warnRefresh(error) }
+      }, debounceMs)
+    })
+    watcher.on('error', warnRefresh)
+    return () => watcher.close()
+  }, 'team:shared-policy-watch')
+  // Unload every owned listener, timer and background pass.
+  ctx.effect(() => () => { stopping = true; clearTimeout(maskTimer); clearTimeout(policyFileTimer); sandboxProbe?.abort(); taskArchive.dispose(); enforcer.disposeAll(); tree.dispose(); const done = team.ops.dispose(); ledger.close(); return done }, 'team:enforcer')
   // A (re)loaded generation attaches policy to Agents that are already live, so a reload never
   // leaves a bound member without guards until its next assembly.
-  for (const agent of get('agents')?.list?.() || []) { try { enforcer.ensure(agent); team.ops.seed(agent) } catch (error) { try { logger?.warn?.('Team policy attach on load failed', error) } catch {} } }
+  for (const agent of get('agents')?.list?.() || []) { try { enforcer.ensure(agent); team.ops.seed(agent); noteBinding(agent) } catch (error) { try { logger?.warn?.('Team policy attach on load failed', error) } catch {} } }
   // Re-evaluate static role visibility if an orchestration owner appears or disappears.
   if (typeof ctx.inject === 'function') ctx.inject([orchestratorServiceName()], (scope) => {
-    const refresh = () => { if (!stopping) for (const agent of get('agents')?.list?.() || []) enforcer.reinstall(agent) }
+    const refresh = () => {
+      if (stopping) return
+      try { syncMode(); for (const agent of liveAgents()) enforcer.reinstall(agent) } catch (error) { warnRefresh(error) }
+    }
     refresh()
     scope.effect(() => () => { queueMicrotask(refresh) }, 'team:orchestrator-yield')
   })
@@ -197,7 +318,7 @@ export function apply(ctx, config = {}) {
   const familyDescriptor = { ...FAMILY_DESCRIPTOR, tools: definitions.map(definition => definition.name), toolTraits: teamToolTraits(definitions), skillMaskProviders: [HIDE_PROVIDER],
     // UI text is a message reference into locale/<lang>.json; the root resolves it per active locale.
     locale: { dir: 'locale' },
-    requiredTools: { tools: nativeToolGroup('team-report').value, reason: msg('module.requiredTools.reason') },
+    requiredTools: { tools: nativeToolGroup('team-report', tools).value, reason: msg('module.requiredTools.reason') },
     permissionLayer: { title: msg('module.permissionLayer.title'), settingsSectionId: PACKAGE_META.bbff.id } }
   registerFamilyModule(ctx, familyDescriptor)
 
@@ -227,7 +348,9 @@ export function apply(ctx, config = {}) {
       const family = scope.get(FAMILY_SERVICE)
       if (!family || family.contract !== 1) return
       if (typeof family.subscribe === 'function') scope.effect(() => family.subscribe(() => {
-        if (!stopping) for (const agent of get('agents')?.list?.() || []) enforcer.reinstall(agent)
+        if (!stopping) {
+          try { refreshScoped(liveAgents()); enforcer.refreshRestrictions() } catch (error) { warnRefresh(error) }
+        }
       }), 'team:family-permission-barrier')
       if (typeof family.registerAgentAnnotator === 'function') scope.effect(() => family.registerAgentAnnotator(PACKAGE_META.bbff.id, annotate), 'team:annotator')
     })
@@ -258,7 +381,10 @@ export function apply(ctx, config = {}) {
     for await (const chunk of req) chunks.push(chunk)
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return {} }
   }
-  const handler = (req,res) => req.method === 'GET' ? withTeamRead(() => request(req,res)) : request(req,res)
+  const handler = (req, res, peer) => {
+    if (peer?.principal?.kind !== 'owner') return json(res, 403, { ok: false, error: 'forbidden' })
+    return req.method === 'GET' ? withTeamRead(() => request(req,res)) : request(req,res)
+  }
   async function request(req, res) {
     try {
       const url = new URL(req.url || '/', 'http://local')
@@ -412,8 +538,10 @@ export function apply(ctx, config = {}) {
           if (nativeFailure) return json(res, nativeFailure.status, nativeFailure.body)
           return json(res, 503, { ok: false, rootId, mode: sessionModes.get(rootId), native, error: String(error?.message || error) })
         }
-        decisionInbox.sync(registry?.get?.(rootId))
-        taskArchive.sync(registry?.get?.(rootId))
+        const rootAgent = registry?.get?.(rootId)
+        scopedTools.refresh(rootAgent, { revoke: true })
+        decisionInbox.sync(rootAgent)
+        taskArchive.sync(rootAgent)
         return json(res, 200, { ok: true, rootId, mode, native })
       }
       if (action === 'effective-catalog') {
@@ -442,7 +570,7 @@ export function apply(ctx, config = {}) {
         try { descriptors = family?.contract === 1 ? family.list?.() || [] : [] } catch (error) { permissionCatalogError = String(error?.message || error) }
         const toolEntries = new Map((permissionCatalog?.entries || []).filter(entry => entry.kind === 'tool').map(entry => [entry.name, entry]))
         const relevantNames = new Set([...(permissionCatalog?.entries || []).filter(entry => entry.kind === 'tool' && (entry.present || entry.seenThisRun)).map(entry => entry.name), ...catalog.roles.flatMap(role => [...(role.tools?.allow || []), ...(role.tools?.deny || [])])])
-        const toolEffects = Object.fromEntries([...relevantNames].map(name => [name, { ...effectFacts(name, family?.contract === 1 ? family : undefined, { descriptors, snapshot: permissionCatalog || { entries: [], complete: false }, toolEntries }), ...capabilityFacts(name, { family: family?.contract === 1 ? family : undefined, snapshot: permissionCatalog || { entries: [] } }) }]))
+        const toolEffects = Object.fromEntries([...relevantNames].map(name => [name, { ...effectFacts(name, family?.contract === 1 ? family : undefined, { descriptors, snapshot: permissionCatalog || { entries: [], complete: false }, toolEntries, tools }), ...capabilityFacts(name, { family: family?.contract === 1 ? family : undefined, snapshot: permissionCatalog || { entries: [] }, tools }) }]))
         return json(res, 200, {
           ok: true,
           sources: catalog.sources,
@@ -453,7 +581,7 @@ export function apply(ctx, config = {}) {
           permissionCatalogError,
           parts: { permissions: permission.part, roles: { status: 'ready', reason: 'Local role declarations and effective source metadata', durationMs: performance.now()-catalogStart }, catalog: { status: permission.part.status==='pending'?'pending':'ready', reason: 'Local roles do not wait on Root picker discovery', durationMs: performance.now()-catalogStart } },
           toolEffects,
-          capabilityBlacklist: { classes: DENY_CAPABILITIES, scope: 'Verified DSH/BBFF native tools only; external tools stay user-owned unless explicitly denied', byRole: Object.fromEntries(catalog.roles.map(role => [role.id, expandedCapabilityBlacklist(role, [...relevantNames], { family: family?.contract === 1 ? family : undefined, snapshot: permissionCatalog || { entries: [] } })])) },
+          capabilityBlacklist: { classes: DENY_CAPABILITIES, scope: 'Verified DSH/BBFF native tools only; external tools stay user-owned unless explicitly denied', byRole: Object.fromEntries(catalog.roles.map(role => [role.id, expandedCapabilityBlacklist(role, [...relevantNames], { family: family?.contract === 1 ? family : undefined, snapshot: permissionCatalog || { entries: [] }, tools })])) },
           skillDefaultScope: { scope: 'Proven DSH/BBFF bundled skills only; user/project/custom and unverified sources have no automatic defaults', entries: (permissionCatalog?.entries || []).filter(entry => entry.kind === 'skill').map(entry => ({ name: entry.name, ...managedSkillFacts(entry) })) },
           unknownToolEffectPolicy: { value: getTeamSettings().unknownToolEffect, default: teamSettingsState({ home }).defaults.unknownToolEffect, settingPath: 'settings.unknownToolEffect' },
           reportDependencies: familyDescriptor.requiredTools,
@@ -513,7 +641,7 @@ export function apply(ctx, config = {}) {
   // Optional carrier: the route mounts whenever webServer is (or becomes) available.
   if (typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], (scope) => {
-      scope.effect(() => scope.webServer.register({ kind: 'exact', path: API_ROUTE, handler }), 'team:route')
+      scope.effect(() => scope.webServer.register({ kind: 'exact', path: API_ROUTE, auth: 'required', handler }), 'team:route')
     })
   }
   return team.ops.whenReportImportSettled().then(result=>{

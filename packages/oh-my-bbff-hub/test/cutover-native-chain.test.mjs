@@ -10,6 +10,9 @@ import {ensureAdminGrant,provisionAdminEscape} from '../lib/admin-provision.mjs'
 import {hubPaths} from '../lib/hub-paths.js';
 import {nativeProfileRunner} from '../lib/profiles.mjs';
 import {nativeFixtureActors} from './native-fixture-actors.mjs';
+import {browserTestPort} from './browser-test-port.mjs';
+import {DSH_STARTUP_MS} from '../lib/supervisor.mjs';
+import {redactLog} from '../lib/launch.mjs';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {request} from 'node:http';
@@ -55,7 +58,7 @@ async function reviewedEntryPair(excluded){
   }
   throw Error('No fixture pair for the reviewed B browser origins');
 }
-async function sample(){
+async function sample({browserSafe=false}={}){
   const nativeFile=await realpath(entry), req=createRequire(nativeFile), mod=name=>import(pathToFileURL(req.resolve(name)).href);
   const [boot,bundles]=await Promise.all([mod('@deepseek-ai/dsh-app-boot'),mod('@deepseek-ai/dsh-official-bundles')]);
   await mkdir(scratch,{recursive:true});const home=await realpath(await mkdtemp(join(scratch,'chain-'))), paths=partitionPaths(home);
@@ -72,7 +75,7 @@ async function sample(){
   const adapter={...platform,inventory:async()=>{const r=await platform.inventory();return {...r,processes:r.processes.filter(p=>p.commandLine?.toLowerCase().includes(home.toLowerCase())),uninspectablePids:[]};}};
   const inspectOffline=async()=>platform.supported?(await adapter.inventory()).processes:[];
   const custody={home,entry:nativeFile,sourceProfile:'web',targetProfile:'base',inspectOffline};
-  const port=await ephemeral(), restore={schemaVersion:1,homeId:'22222222-2222-4222-8222-222222222222',hubPort:port,profile:'web',revision:0,instances:{web:{desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:{consecutiveFailures:0,nextAttemptAtUtc:null,latched:false},lastFailure:null,lastTransitionUtc:new Date().toISOString()}}};
+  const port=await (browserSafe?browserTestPort():ephemeral()), restore={schemaVersion:1,homeId:'22222222-2222-4222-8222-222222222222',hubPort:port,profile:'web',revision:0,instances:{web:{desired:'stopped',backendPort:null,publicPort:null,launch:null,process:null,operation:null,retry:{consecutiveFailures:0,nextAttemptAtUtc:null,latched:false},lastFailure:null,lastTransitionUtc:new Date().toISOString()}}};
   await mkdir(join(home,'hub'),{recursive:true});await json(join(home,'hub','state.json'),restore);
   const profileStateId=(await planProfileState(custody)).id, cfg={home,ownership:own,profileStateId,inspectOffline};
   const m=await planMigration(cfg);
@@ -234,8 +237,8 @@ async function stockModel(f,port,tmp){
   }finally{try{if(h?.active())h.terminate();else if(!h&&child.exitCode===null&&child.signalCode===null)child.kill();if(h)assert.ok(await waitProcessExit(h,5000));}finally{h?.close();probe?.close();}}
 }
 
-async function stageOptionB({admin=false,plugins=false}={}){
-  const f=await sample(), web=join(f.home,'profiles','web'), tmp=join(f.home,'fixture-tmp');await mkdir(tmp);
+async function stageOptionB({admin=false,plugins=false,browserSafe=false}={}){
+  const f=await sample({browserSafe}), web=join(f.home,'profiles','web'), tmp=join(f.home,'fixture-tmp');await mkdir(tmp);
   const env={...process.env,DSH_HOME:f.home,HOME:f.home,USERPROFILE:f.home,APPDATA:f.home,LOCALAPPDATA:f.home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(f.home,'store'),npm_config_cache:join(f.home,'npm-cache')};
   if(admin){
     let secret;
@@ -421,7 +424,7 @@ test('native Option B restores unused Web by identity and names sealed changes o
 });
 
 test('native Option B keeps stock Web separate, installs admin only there, and refuses a manual template writer',gated,async()=>{
-  const {f,native,record,approved,preview,registration,tmp}=await stageOptionB({admin:true}), {home,port}=f;
+  const {f,native,record,approved,preview,registration,tmp}=await stageOptionB({admin:true,browserSafe:true}), {home,port}=f;
   const template=preview.input.defaultProfile, stock=join(home,'profiles','web');
   assert.equal(approved.binding.input.adminReinstall,true);
   await native.boot({...record,exact:approved.binding},async()=>{},async()=>{});
@@ -434,26 +437,32 @@ test('native Option B keeps stock Web separate, installs admin only there, and r
   await cutoverJournal(home).save({...record,phase:'applied',accepted:new Date().toISOString(),mutated:true,plan,progress:[],exact});
   const actors=nativeFixtureActors(f.adapter), manually=new Set();
   const adapter={...f.adapter,inventory:async reason=>{const r=await windowsAdapter().inventory(reason);return {...r,processes:r.processes.filter(p=>actors.owns(p)||[...manually].some(h=>h.pid===p.pid&&h.metadata().creationKey===p.creationKey)||p.commandLine?.toLowerCase().includes(home.toLowerCase())),uninspectablePids:[]};}};
-  const wait=async(label,fn)=>{const end=Date.now()+30000;let last;do{const r=await fn();if(r)return r;await delay(150);}while(Date.now()<end);throw Error(label+' was not observed');};
-  let hub, latest;
+  const wait=async(label,fn,budget=DSH_STARTUP_MS+5000)=>{const end=performance.now()+budget;do{const r=await fn();if(r)return r;await delay(200);}while(performance.now()<end);throw Error(`${label} was not observed within ${budget}ms`);};
+  let hub, request, latest, startOperation, lastAction, nativeOutput;
+  const hubErrors=[];
   const startManually=async(profile,exercise)=>{
-    const p=await ephemeral(), args=[f.nativeFile,'--profile',profile,'--host','127.0.0.1','--port',String(p),'--no-open'];
+    const p=await browserTestPort([port]), args=[f.nativeFile,'--profile',profile,'--host','127.0.0.1','--port',String(p),'--no-open'];
     const child=spawn(process.execPath,args,{env,cwd:home,windowsHide:true,stdio:['ignore','pipe','pipe']});
-    let probe,handle,stdout='';child.stdout.on('data',x=>{stdout=(stdout+x).slice(-4000);});child.stderr.resume();
+    let probe,handle,stdout='',stderr='';child.stdout.on('data',x=>{stdout=(stdout+x).slice(-8192);});child.stderr.on('data',x=>{stderr=(stderr+x).slice(-8192);});
     try{
       await once(child,'spawn');probe=f.adapter.handles.open(child.pid);assert.equal(probe?.metadata().parentPid,process.pid);
       handle=f.adapter.handles.open(child.pid,{filetime:probe.filetime,signal:true});assert.ok(handle?.active());manually.add(handle);
       const url=await wait(profile+' manual login',()=>{assert.ok(handle.active());return stdout.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/)?.[1];});
       const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(6000)});assert.equal(response.status,303);await response.body?.cancel();
       return await exercise(handle,p);
-    }finally{try{if(handle?.active())handle.terminate();else if(!handle&&child.exitCode===null&&child.signalCode===null)child.kill();if(handle)assert.ok(await waitProcessExit(handle,5000));}finally{manually.delete(handle);handle?.close();probe?.close();}}
+    }catch(e){nativeOutput={profile,pid:child.pid,exitCode:child.exitCode,signal:child.signalCode,stdout:redactLog(stdout),stderr:redactLog(stderr)};throw e;}
+    finally{try{if(handle?.active())handle.terminate();else if(!handle&&child.exitCode===null&&child.signalCode===null)child.kill();if(handle)assert.ok(await waitProcessExit(handle,5000));}finally{manually.delete(handle);handle?.close();probe?.close();}}
   };
   try{
-    hub=await serveHub({home,port,registration,serviceId:'4'.repeat(32),adapter,env,entry:f.nativeFile,launchOps:actors.launchOps});
+    hub=await serveHub({home,port,registration,serviceId:'4'.repeat(32),adapter,env,entry:f.nativeFile,launchOps:actors.launchOps,onError:e=>{if(hubErrors.length<25)hubErrors.push(redactLog(e.stack??e.message));}});
     const signin=await fetch(await hub.launchUrl(),{redirect:'manual'}), cookie=signin.headers.get('set-cookie').split(';')[0], origin=`http://127.0.0.1:${port}`;
-    const request=async(path,value)=>{const r=await fetch(origin+path,{method:value?'POST':'GET',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:value?JSON.stringify(value):null,signal:AbortSignal.timeout(7000)});return {status:r.status,value:await r.json()};};
+    request=async(path,value)=>{const r=await fetch(origin+path,{method:value?'POST':'GET',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:value?JSON.stringify(value):null,signal:AbortSignal.timeout(7000)});return {status:r.status,value:await r.json()};};
     const rows=async()=>{latest=(await request('/api/v1/instances')).value.instances;return latest;};
-    const ready=await wait('template READY',async()=>{const row=(await rows())?.find(x=>x.profile===template);return row?.status==='READY'&&row;});
+    const ready=await wait('template READY',async()=>{
+      const row=(await rows())?.find(x=>x.profile===template);
+      if(row&&['BLOCKED','CONFLICT','FAILED','UNHEALTHY'].includes(row.status))throw Error(`Template startup failed: ${row.status}`);
+      return row?.status==='READY'&&row;
+    });
     const active=await load(join(home,'hub','state.json'));
     const templateStorage=join(home,'profiles',template,'storages');
     assert.equal(active.instances[template].launch.storageRoot,templateStorage);
@@ -464,14 +473,21 @@ test('native Option B keeps stock Web separate, installs admin only there, and r
       assert.deepEqual(await readFile(join(templateStorage,'schedule.json')),expected);
     });
     await startManually(template,async h=>{
-      const action=await request('/api/v1/instances/web/actions',{action:'start'});
-      assert.ok([202,409].includes(action.status),JSON.stringify(action));
-      const refused=await wait('escape Start refused',async()=>{const row=(await rows()).find(x=>x.profile==='web');return ['BLOCKED','CONFLICT','FAILED'].includes(row.status)&&row;});
+      lastAction=await request('/api/v1/instances/web/actions',{action:'start'});
+      startOperation=lastAction.value.operationId;
+      assert.ok([202,409].includes(lastAction.status),JSON.stringify(lastAction));
+      const refused=await wait('escape Start refused',async()=>{const row=(await rows()).find(x=>x.profile==='web');return ['BLOCKED','CONFLICT','FAILED'].includes(row.status)&&row;},30_000);
       const evidence=JSON.stringify(refused);
       assert.match(evidence,/writer/i);assert.match(evidence,new RegExp(`\\b${h.pid}\\b`));assert.equal(refused.pid,null);
     });
-  }catch(e){throw Error(`${e.message}; last instance states ${JSON.stringify(latest)}`,{cause:e});}
-  finally{try{await hub?.close();}finally{await actors.dispose();}}
+  }catch(e){
+    const saved=(await load(join(home,'hub','state.json')).catch(()=>null))?.instances?.[template];
+    const gen=saved?.launch?.generation;
+    const managedOutput=gen?redactLog((await readFile(hubPaths(home,template).generation(gen).log,'utf8').catch(err=>String(err.code??err.message))).slice(-16_384)):null;
+    const operation=startOperation&&request?await request(`/api/v1/operations/${startOperation}`).catch(err=>({readError:err.cause?.message??err.message})):null;
+    const details={latest,templateStart:'auto-start (no HTTP operation)',templateGeneration:gen??null,templateIssue:saved?.startIssue??null,managedStdoutAndStderr:managedOutput,manualNativeOutput:nativeOutput??null,escapeAction:lastAction??null,escapeOperation:operation,hubErrors};
+    throw Error(`${redactLog(e.message)}; native fixture diagnostics ${redactLog(JSON.stringify(details))}`,{cause:e});
+  }finally{try{await hub?.close();}finally{await actors.dispose();}}
   assert.deepEqual((await adapter.inventory()).processes,[]);
 });
 
@@ -536,8 +552,8 @@ for(const cut of ['profile-state','storage','restart'])test(`native Option B col
 });
 
 
-for(const kept of [false,true])test(`partitioned live Hub adopts an incomplete sample-profile copy ${kept?'after':'before'} Keep without changing other instances`,gated,async t=>{
-  const f=await sample(), {home,port}=f, basePort=await ephemeral(), escapePort=await ephemeral(), paths=hubPaths(home), profile='sample-profile';
+for(const kept of [false,true])test(`partitioned live Hub adopts an incomplete SampleProfile copy ${kept?'after':'before'} Keep without changing other instances`,gated,async t=>{
+  const f=await sample(), {home,port}=f, basePort=await ephemeral(), escapePort=await ephemeral(), paths=hubPaths(home), profile='SampleProfile';
   const archive=process.env.DSH_HUB_BOOTSTRAP_MEMORY_ARCHIVE, pinned=process.env.DSH_HUB_BOOTSTRAP_MEMORY_SHA256;
   assert(typeof archive==='string'&&/^[a-f0-9]{64}$/.test(pinned)&&createHash('sha256').update(await readFile(archive)).digest('hex')===pinned);
   const tmp=join(home,'adopt-tmp');await mkdir(tmp);

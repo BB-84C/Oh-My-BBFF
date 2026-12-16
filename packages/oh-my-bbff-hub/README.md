@@ -41,6 +41,18 @@ dsh bbff-hub setup
 
 For a local release, use `file:<absolute-tarball-path>` instead of the package name. Do not run uninstall or stop the managed DSH for this upgrade. The command verifies the registered task, drains the old Hub, and checks that the new version is managing the same DSH process. It refuses a DSH generation that cannot be verified. The Hub dashboard reconnects while the management process reloads. With the independent door (0.5+), existing instance traffic stays connected during Hub-only upgrades. The first upgrade from 0.4.x transfers the instance listeners once and can briefly interrupt connections. Upgrading or restarting the door itself can also interrupt them. If the restart cannot be verified, run `dsh bbff-hub status` before trying again. Do not start a separate DSH process.
 
+### Change the managed DSH runtime
+
+After upgrading Hub itself, stop all managed profiles and the Dreaming worker, disable instance auto-start, and finish any pending recovery. Keep both runtime installations available and stop other DSH processes that may own the same data. Take a coherent offline backup before changing DSH or BBFF versions.
+
+```sh
+dsh bbff-hub setup --runtime-node "<absolute Node executable>" --runtime-entry "<absolute npm DSH bin.js>"
+```
+
+This checks the selected Node and DSH before restarting Hub. The saved Hub and Door service registrations are not switched to the new runtime; only managed DSH launches and native profile operations use it. No managed instance or worker is started by this command. Success returns JSON with `previousRuntime`, `runtime`, `nodeVersion`, `hubPid`, and `doorPid`. `dsh bbff-hub status` reports the committed `runtime` after a rebind.
+
+A failed verification leaves the previous pair bound and managed DSH stopped; Hub itself can remain stopped. If the command was interrupted and status reports `runtimeRebindPending`, repeat the command with an explicit pair to recover. To switch back, pass the previous pair to the same command after restoring the appropriate offline data and plugin versions. Rebinding does not migrate storage or change installed bundles, and it does not make newer writes readable by an older DSH.
+
 When adopting a running process saved by a pre-0.4 Hub, the recorded Windows start time must match the live process, even if its browser handshake would succeed. Some old WMI timestamps can disagree after a daylight-saving change. If the process otherwise looks like the saved instance but the start time disagrees, Hub shows **Blocked** rather than adopting it, routing to it, or stopping it. Verify the original launcher and process identity before recovering. If downgrading to 0.3.x when live identity is uncertain, stop the managed instances safely before replacing Hub.
 
 Hub 0.5.2 passes the approved workspace ownership rules to Widgets 1.0.9+ when launching a work profile listed in the verified cutover. Widgets archives foreign sessions in that instance’s native archive and labels their owner without moving session files. Stock escape, Dreaming, work profiles without compatible Widgets, and profiles created after the cutover receive no policy. Activating the overlay requires restarting each affected DSH instance. A downgrade or missing policy does not undo previous native archives.

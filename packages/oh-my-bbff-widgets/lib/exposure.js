@@ -4,6 +4,7 @@ import {EXPOSURE_KINDS,createExposureStore,disabledFor,storeKeyOf} from './expos
 import {isMalformed} from './storage.js'
 import {createRootResolver} from './root-session.js'
 import {createExposureSnapshots} from './exposure-snapshots.js'
+import {describeTools,restrictAgent} from './dsh-host.js'
 import {parseMcpToolName as decodeMcp,unknownRestrictionNames,reservedTool,SKILL_NAME_PATTERN,sessionHeaderFacts,resourceServerArgument,skillNameArgument,serverFromMcpSectionName,rewriteResourceSection,MCP_RESOURCE_SECTION_NAME} from './dsh-adapter.js'
 export const HIDE_PROVIDER='bbff-exposure-hide'
 export function parseMcpToolName(name){const value=decodeMcp(name).value;return value?{server:value.server,tool:value.suffix}:null}
@@ -76,7 +77,12 @@ export function createExposureEngine(ctx,options={}){
   const isDenied=name=>app.policyUnknown?!reservedTool(name):denied(name,app.disabled,agent)
   const needsTools=app.policyUnknown||app.disabled.tools.size||app.disabled.mcp.size||app.disabled.skills.size
   if(needsTools&&tools){
-   if(!app.guard&&typeof tools.guard==='function')app.guard=tools.guard(exec=>isDenied(exec.name)||app.disabled.mcp.has(resourceServerArgument(exec.name,exec.arguments))||app.disabled.skills.has(skillNameArgument(exec.name,exec.arguments))?'Disabled by the root session exposure setting':undefined)
+   if(!app.guard&&typeof tools.guard==='function')app.guard=tools.guard(exec=>{
+     if(exec.agent!==agent)return undefined
+     const names=new Set([exec.name]);let definition=exec.definition
+     for(let i=0;i<16&&definition;i++,definition=definition.origin)names.add(definition.name)
+     for(const name of names)if(typeof name==='string'&&(isDenied(name)||app.disabled.mcp.has(resourceServerArgument(name,exec.arguments))||app.disabled.skills.has(skillNameArgument(name,exec.arguments))))return 'Disabled by the root session exposure setting'
+    })
   }
   if((app.policyUnknown||app.disabled.mcp.size)&&!app.sectionFilter&&typeof agent.ctx.on==='function')app.sectionFilter=agent.ctx.on('system-prompt/assemble',async(_assembly,context,next)=>{
    const value=await next()
@@ -90,15 +96,20 @@ export function createExposureEngine(ctx,options={}){
     return rewritten.value===null?[]:[{...section,...rewritten.value}]
    })}
   })
-  let inherited=[]
-  try{if((app.policyUnknown||app.disabled.tools.size||app.disabled.mcp.size)&&tools?.schemas)inherited=tools.schemas(parentKey(agent)).map(row=>row.name)}catch{app.diagnostics.push(issue('enforcement-view-error','Inherited tool definitions could not be read; previous restrictions are retained.'))}
-  const names=sorted(inherited.filter(isDenied))
+  const needsMask=app.policyUnknown||app.disabled.tools.size||app.disabled.mcp.size
+  const inherited=needsMask?describeTools(tools,parentKey(agent)):undefined
+  const program=inherited?.entries?.some(row=>reservedTool(row.name))===true
+  const incomplete=needsMask&&(inherited?.kind==='unavailable'||program)
+  if(incomplete)app.diagnostics.push(issue('enforcement-view-error','Not all inherited names are enumerable; explicit denies and the execution guard still apply.'))
+  const names=sorted([...(incomplete?app.denied.filter(isDenied):[]),...app.disabled.tools,...(inherited?.entries||[]).map(row=>row.name).filter(isDenied)].filter(name=>!reservedTool(name)))
   if(!same(app.denied,names)||(names.length&&!app.restriction)){
-   app.restriction?.();app.restriction=undefined;app.denied=[]
-   if(names.length&&tools?.restrict){
-    let remaining=names
-    while(remaining.length){try{app.restriction=tools.restrict({deny:remaining});app.denied=remaining;break}catch(error){const unknown=unknownNamesFrom(error),next=remaining.filter(name=>!unknown.includes(name));if(!unknown.length||next.length===remaining.length){app.diagnostics.push(issue('restriction-error','Native restriction could not be applied; the monotonic body guard remains authoritative.'));break}remaining=next}}
-   }
+   try{
+    if(names.length){
+     if(app.restriction)await app.restriction.replace({deny:names})
+     else app.restriction=restrictAgent(ctx,agent,{deny:names})
+    }else if(app.restriction){await app.restriction.dispose();app.restriction=undefined}
+    app.denied=names
+   }catch{app.diagnostics.push(issue('restriction-error','Native restriction could not be applied; the monotonic body guard remains authoritative.'))}
   }
   if(needsTools&&!app.guard)app.diagnostics.push(issue('body-guard-unavailable','The native monotonic tool guard is unavailable; scoped own-layer bodies are not claimed protected.'))
   const hidden=sorted([...app.disabled.skills].filter(name=>SKILL_NAME_PATTERN.test(name)))
@@ -116,7 +127,7 @@ export function createExposureEngine(ctx,options={}){
  function allAgents(){try{return get('agents')?.list?.()||[]}catch{return []}}
  async function refreshAll(){if(disposed)return[];const result=[];for(const agent of allAgents()){if(disposed)break;try{result.push(await applyAgent(agent))}catch{warn('Agent enforcement refresh failed')}}return result}
  async function reapplyRoot(id){const result=[];for(const agent of allAgents()){const resolved=await rootResolver.resolve(agent.id,{header:agent.session?.header});if(resolved.rootSessionId===id)result.push(await applyAgent(agent))}return result}
- function disposeAgent(agent){const app=apps.get(agent);if(!app)return;for(const key of ['restriction','guard','skillDispose','sectionFilter'])try{app[key]?.()}catch{};apps.delete(agent)}
+ function disposeAgent(agent){const app=apps.get(agent);if(!app)return;for(const key of ['guard','skillDispose','sectionFilter'])try{app[key]?.()}catch{};try{void Promise.resolve(app.restriction?.dispose()).catch(()=>warn('Agent restriction disposal failed'))}catch{};apps.delete(agent)}
  function schedule(){if(disposed||timer)return;timer=setTimeout(()=>{timer=undefined;if(running){again=true;return}running=refreshAll().finally(()=>{running=undefined;if(again){again=false;schedule()}})},0);timer.unref?.()}
  const sourceOf=row=>row.owner.kind==='bbff'?{source:'bbff',module:row.owner.module.id,moduleTitle:row.owner.module.title}:row.owner.kind==='mcp'?{source:'mcp',mcpServer:row.owner.server}:{source:row.owner.kind}
  async function inventory(sessionId,{cold=false}={}){
