@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {testScratch} from './scratch.mjs';
 const mod=await import('../lib/native-handshake.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/native-handshake.mjs',import.meta.url).href)return {};throw e;});
-const {nativeHandshake,parseNativeSigningKey,nativeSigningKey}=mod;
+const {nativeHandshake,parseNativeSigningKey,nativeSigningKey,makeNativeHealthProbe}=mod;
 const key=Buffer.alloc(32,7), token=Buffer.alloc(32,8).toString('base64url'), authority='127.0.0.1:41381', time=1796111000200;
 const name='dsh-auth-'+createHash('sha256').update(authority).digest('base64url');
 function header(fields={},signingKey=key){
@@ -42,6 +42,22 @@ test('handshake never sends an old cookie and admits a current signed native res
     assert.equal(opts.redirect,'manual');assert.equal(new Headers(opts.headers).has('cookie'),false);return response();
   }});
   assert.equal(out.state,'verified');assert.ok(out.cookie.startsWith(name+'='));
+});
+
+test('native health coalesces proof and reuses one signed cookie until 401 or generation change',async()=>{
+  let now=time, minted=0, cached=0, status=200;
+  const probe=makeNativeHealthProbe({now:()=>now});
+  const get=(generation='first')=>probe({generation,port:41381,readToken:()=>token,readKey:()=>key,request:async (url,opts)=>{
+    const showing=new URL(url);assert.equal(showing.origin,'http://'+authority);
+    if(showing.searchParams.has('token')){minted++;assert.equal(new Headers(opts.headers).has('cookie'),false);return response(header({issuedAt:now,expiresAt:now+30000}));}
+    cached++;assert.match(new Headers(opts.headers).get('cookie'),/^dsh-auth-/);return new Response(null,{status});
+  }});
+  assert.ok((await Promise.all([get(),get(),get()])).every(x=>x.state==='verified'));assert.equal(minted,1);
+  for(let i=0;i<8;i++)assert.equal((await get()).state,'verified');assert.equal(minted,1);assert.equal(cached,8);
+  status=503;assert.equal((await get()).state,'retry');assert.equal(minted,1);
+  status=401;assert.equal((await get()).state,'verified');assert.equal(minted,2);
+  status=200;assert.equal((await get('next')).state,'verified');assert.equal(minted,3);
+  now+=32000;assert.equal((await get('next')).state,'verified');assert.equal(minted,4);
 });
 
 test('401, fake/unsigned cookies, wrong audience/redirect, and replay timing never admit a route',async()=>{

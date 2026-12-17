@@ -4,7 +4,7 @@ import {directLoopback,isPort} from './door-contract.mjs';
 import {BACKEND_RESERVED_PORTS} from './door-paths.js';
 import {openLinuxRoutes} from './linux-door-routes.mjs';
 import {bootIdentity,liveProcess} from './linux-birth.mjs';
-import {nativeHandshake,nativeSigningKey,privateLaunchToken} from './native-handshake.mjs';
+import {makeNativeHealthProbe,nativeHandshake,nativeSigningKey,privateLaunchToken} from './native-handshake.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {openDoorDevices} from './remote/door-devices.mjs';
 import {createGate,listenPublic} from './remote/door-gate.mjs';
@@ -53,9 +53,12 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes
   async function prove(slot,record,authority){
     if(!active(record))return {state:'retry'};
     try{
-      const token=slot.token??await privateLaunchToken(record.logPath,record.backendPort);
-      if(slot.rec!==record)return {state:'retry'};slot.token=token;
-      const checked=await nativeHandshake({port:record.backendPort,token,secret:await nativeSigningKey(paths.home),authority});
+      const port=record.backendPort,readKey=()=>nativeSigningKey(paths.home),readToken=async()=>{
+        const token=slot.token??await privateLaunchToken(record.logPath,port);
+        if(slot.rec!==record)return null;return slot.token=token;
+      };
+      const checked=authority===undefined?await slot.health({generation:identity(record),port,readToken,readKey}):
+        await nativeHandshake({port,token:await readToken(),secret:await readKey(),authority});
       return slot.rec===record&&active(record)?checked:{state:'retry'};
     }catch{return {state:'retry'};}
   }
@@ -81,7 +84,7 @@ export async function openLinuxDoor({paths,controlPort,onError=()=>{},openRoutes
     return verified&&!closed&&slot.epoch===epoch&&active(slot.rec)?slot.route.target():null;
   }
   async function add(record){
-    const slot={rec:record,token:null,epoch:0};
+    const slot={rec:record,token:null,epoch:0,health:makeNativeHealthProbe()};
     const route=slot.route=nativeRoute({candidate:()=>slot.rec?.generation?{launch:{generation:slot.rec.generation},process:{pid:slot.rec.pid,creationKey:slot.rec.birth},backendPort:slot.rec.backendPort}:null,
       active:()=>active(slot.rec),handshake:()=>prove(slot,slot.rec),onRetire:()=>slot.gate.dropOld(null)});
     slot.gate=createGate({devices,pairing:false,endpoint:req=>endpoint(slot,req),target:()=>waitForTarget(slot),onConnectError:route.connectionError,onError,exchange:async(up,authority)=>{

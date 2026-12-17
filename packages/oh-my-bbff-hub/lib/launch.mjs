@@ -22,7 +22,7 @@ import {linuxBirthOrder} from './linux-process.mjs';
 import {verifyLinuxStorage} from './linux-platform.mjs';
 import {generationHandles} from './generation-handle.mjs';
 import {portIsFree} from './service.mjs';
-import {nativeHandshake,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
+import {makeNativeHealthProbe,nativeSigningKey,parseLaunchToken} from './native-handshake.mjs';
 import {initShutdown,requestDshShutdown,retireShutdown,stopDshHandle} from './native-stop.mjs';
 const exec=promisify(execFile);
 const nodeFloor='^24.22.3 || >=26.13.1', dsh03=version=>/^0\.3\.\d+(?:[-+][\w.+-]+)?$/.test(version??'');
@@ -174,22 +174,22 @@ export function createLaunchOps({paths,hubPort,adapter,entry,dshNode=process.exe
     return r;
   }
   const validDirectToken=token=>/^[A-Za-z0-9_-]{43}$/.test(token??'');
+  const probeNative=makeNativeHealthProbe();
   async function handshake(row,{diagnose=false,skipHealth=false,timeoutMs,signal}={}){
     if(privateProbe&&!skipHealth)return {state:'retry'};
     const gen=row.launch.generation;let result={state:'retry'}, reason='launch-log';
     if(!skipHealth&&nativeHealth?.gen!==gen)nativeHealth={gen,verified:false,retries:0};
     const health=skipHealth?null:nativeHealth;
     try{
-      if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
-      if(!cachedToken.token)reason='launch-token';
-      else{
-        reason='signing-key';const secret=await nativeSigningKey(paths.home);reason='unavailable';
-        const request=diagnose?async(url,options)=>{
-          try{const r=await fetch(url,signal?{...options,signal:AbortSignal.any([options.signal,signal])}:options);reason=r.status>=500?'backend-unavailable':r.status===401?'launch-token-rejected':'signed-response';return r;}
-          catch(e){reason=e?.name==='TimeoutError'||options.signal?.aborted?'timeout':'transport';throw e;}
-        }:undefined;
-        result=await nativeHandshake({port:row.backendPort,token:cachedToken.token,secret,timeoutMs,...(request?{request}:{})});
-      }
+      const request=diagnose?async(url,options)=>{
+        try{const r=await fetch(url,signal?{...options,signal:AbortSignal.any([options.signal,signal])}:options);reason=r.status>=500?'backend-unavailable':r.status===401?'native-auth-rejected':'signed-response';return r;}
+        catch(e){reason=e?.name==='TimeoutError'||options.signal?.aborted?'timeout':'transport';throw e;}
+      }:undefined;
+      result=await probeNative({generation:`${gen}:${row.process?.pid??''}:${row.process?.creationKey??''}`,port:row.backendPort,timeoutMs,request,
+        readToken:async()=>{
+          if(cachedToken?.gen!==gen||!cachedToken.token)cachedToken={gen,token:parseLaunchToken(await readHead(paths.generation(gen).log),row.backendPort)};
+          return cachedToken.token;
+        },readKey:()=>nativeSigningKey(paths.home)});
     }catch{/* incomplete startup/credentials remain unverified */}
     if(health){
       if(result.state==='retry')health.retries=Math.min(3,health.retries+1);

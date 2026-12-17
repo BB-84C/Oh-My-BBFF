@@ -3,7 +3,7 @@ import {openDoorRoutesV2} from './door-route-reader-v2.mjs';
 import {once} from 'node:events';
 import {BACKEND_RESERVED_PORTS} from './door-paths.js';
 import {makeHandleAdapter} from './native-handle.mjs';
-import {nativeHandshake,nativeSigningKey,privateLaunchToken} from './native-handshake.mjs';
+import {makeNativeHealthProbe,nativeHandshake,nativeSigningKey,privateLaunchToken} from './native-handshake.mjs';
 import {nativeRoute} from './native-route.mjs';
 import {openDoorDevices} from './remote/door-devices.mjs';
 import {createGate,listenPublic} from './remote/door-gate.mjs';
@@ -27,8 +27,12 @@ export async function openInstanceDoor({paths,controlPort,handles=makeHandleAdap
   async function prove(slot,record,authority){
     if(slot.rec!==record||!slot.handle?.active())return {state:'retry'};
     try{
-      slot.token??=await privateLaunchToken(record.logPath,record.backendPort);
-      const verdict=await nativeHandshake({port:record.backendPort,token:slot.token,secret:await nativeSigningKey(paths.home),authority});
+      const port=record.backendPort,readKey=()=>nativeSigningKey(paths.home),readToken=async()=>{
+        const token=slot.token??await privateLaunchToken(record.logPath,port);
+        if(slot.rec!==record)return null;return slot.token=token;
+      };
+      const verdict=authority===undefined?await slot.health({generation:routeKey(record),port,readToken,readKey}):
+        await nativeHandshake({port,token:await readToken(),secret:await readKey(),authority});
       return slot.rec===record&&slot.handle?.active()?verdict:{state:'retry'};
     }catch{return {state:'retry'};}
   }
@@ -47,7 +51,7 @@ export async function openInstanceDoor({paths,controlPort,handles=makeHandleAdap
     return null;
   }
   async function add(rec){
-    const slot={rec,token:null,handle:null};
+    const slot={rec,token:null,handle:null,health:makeNativeHealthProbe()};
     const route=slot.route=nativeRoute({candidate:()=>slot.rec?.generation?{launch:{generation:slot.rec.generation},process:{pid:slot.rec.pid,creationKey:slot.rec.filetime},backendPort:slot.rec.backendPort}:null,
       active:()=>slot.handle?.active(),handshake:()=>prove(slot,slot.rec),onRetire:()=>slot.gate.dropOld(null)});
     slot.gate=createGate({devices,pairing:false,endpoint:req=>endpoint(slot,req),target:route.waitTarget,isCurrentTarget:up=>route.target()?.attestation===up.attestation,onConnectError:route.connectionError,onError:onFailure,exchange:async(up,authority)=>{

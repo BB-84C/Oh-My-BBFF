@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.4
+
+- Hub and Door reuse their own verified sign-in for each running generation when checking health, instead of creating a new DSH browser credential on every poll. Opening an instance still obtains a separate browser sign-in.
+
 ## 0.10.3
 
 - Hub and Door now read valid DSH credential files up to 16 MiB. Growing browser sign-in records no longer cause a false unhealthy status or prevent Open when the file exceeds 1 MiB.

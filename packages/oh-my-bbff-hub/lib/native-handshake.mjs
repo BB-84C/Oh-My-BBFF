@@ -90,5 +90,44 @@ export async function nativeHandshake({port,token,secret,authority=`127.0.0.1:${
   if(p?.version!==1||p.authority!==authority||!Number.isSafeInteger(p.issuedAt)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<=p.issuedAt)return contradicted;
   const observed=now();
   if(p.issuedAt<started-clockSlopMs||p.issuedAt>observed+clockSlopMs||p.expiresAt<=observed)return {state:'retry',reason:'freshness'};
-  return {state:'verified',cookie,setCookie:headers[0]};
+  return {state:'verified',cookie,setCookie:headers[0],expiresAt:p.expiresAt};
+}
+
+// One private cookie for one exact generation and backend endpoint. Browser
+// handoffs still call nativeHandshake directly with the visitor's authority.
+export function makeNativeHealthProbe({now=Date.now}={}){
+  let current;
+  return ({generation,port,readToken,readKey,request=fetch,timeoutMs=2500})=>{
+    if(typeof generation!=='string'||!generation||!Number.isInteger(port)||port<1||port>65535)return Promise.resolve(retry);
+    const id=`${generation}:${port}`;
+    if(current?.id!==id)current={id,proof:null,flight:null,nextMint:0};
+    const state=current;
+    if(state.flight)return state.flight;
+    state.flight=(async()=>{
+      if(state.proof?.expiresAt>now()){
+        let status;
+        try{
+          const r=await request(`http://127.0.0.1:${port}/`,{method:'GET',redirect:'manual',headers:{Cookie:state.proof.cookie},signal:AbortSignal.timeout(timeoutMs)});
+          status=r.status;await r.body?.cancel();
+        }catch{return retry;}
+        if(status===200)return current===state?state.proof:retry;
+        if(status>=500)return retry;
+        state.proof=null;
+        if(status!==401)return contradicted;
+      }
+      if(current!==state||now()<state.nextMint)return retry;
+      let token,secret;
+      try{token=await readToken();if(!token)return {...retry,reason:'launch-token'};secret=await readKey();}
+      catch{return {...retry,reason:'signing-key'};}
+      if(current!==state)return retry;
+      // A timed-out login can already have persisted its credential. Do not
+      // turn transient failures into a burst of new device registrations.
+      state.nextMint=now()+5000;
+      const result=await nativeHandshake({port,token,secret,request,now,timeoutMs});
+      if(current!==state)return retry;
+      if(result.state==='verified'){state.proof=result;state.nextMint=0;}
+      return result;
+    })().finally(()=>{state.flight=null;});
+    return state.flight;
+  };
 }
