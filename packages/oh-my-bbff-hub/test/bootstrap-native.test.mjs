@@ -41,7 +41,7 @@ async function fixture(t,{registry}={}){
   await mkdir(area,{recursive:true});const home=await realpath(await mkdtemp(join(area,'native-'))), tmp=join(home,'tmp');await mkdir(tmp);
   assert.equal(dirname(home),await realpath(area));
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(SYSTEMROOT|WINDIR|PATH|PATHEXT|COMSPEC|SYSTEMDRIVE|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|USERNAME|USERDOMAIN|NUMBER_OF_PROCESSORS)$/i.test(key))), DSH_HOME:home,HOME:home,APPDATA:home,LOCALAPPDATA:home,USERPROFILE:home,TEMP:tmp,TMP:tmp,TMPDIR:tmp,npm_config_store_dir:join(home,'store'),npm_config_cache:join(home,'npm-cache'),DSH_TELEMETRY_DISABLED:'1',NO_COLOR:'1'};
-  if(registry){assert.match(registry,/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/);env.npm_config_registry=registry;}
+  if(registry){assert.ok(registry==='https://registry.npmjs.org/'||/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(registry));env.npm_config_registry=registry;const rc=join(home,'empty.npmrc');await writeFile(rc,'',{flag:'wx'});env.npm_config_userconfig=rc;env.npm_config_globalconfig=rc;}
   const hubPort=await port(), escapePort=await port(), paths=hubPaths(home), origin=`http://127.0.0.1:${hubPort}`;
   const raw=windowsAdapter(), actors=nativeFixtureActors(raw), owned=x=>actors.owns(x)||x.commandLine?.toLowerCase().includes(home.toLowerCase());
   const adapter={...raw,async inventory(reason){const s=await raw.inventory(reason);return {...s,processes:s.processes.filter(owned),uninspectablePids:[]};}};
@@ -191,12 +191,14 @@ test('native configured Web: preview writes nothing; keep Web and safely clone p
   assert.deepEqual(await readFile(join(web.dir,'cordis.patch.yml')),web.patch);
 });
 
-test('native clean template installs the configured umbrella pin from a loopback registry',settings,async t=>{
+test('native clean template installs the configured umbrella pin', {...settings,timeout:240_000},async t=>{
   const registry=process.env.DSH_HUB_BOOTSTRAP_TEST_REGISTRY;
-  assert.ok(registry,'Set DSH_HUB_BOOTSTRAP_TEST_REGISTRY to the isolated registry with the pinned BBFF release.');
+  const publicRegistry=process.env.DSH_HUB_BOOTSTRAP_PUBLIC_REGISTRY==='1';
+  assert.ok(publicRegistry?registry==='https://registry.npmjs.org/':/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(registry??''),'Use the isolated registry or the explicitly authorized public npm gate.');
   const f=await fixture(t,{registry});
   const release=(await f.cli(['--version'])).stdout.trim();
-  const [umbrella,adminVersion]=/^0\.3\./.test(release)?['1.2.0','1.2.0']:['1.1.0','0.1.2'];
+  const [umbrella,adminVersion]=/^0\.3\./.test(release)?['1.2.2','1.2.0']:['1.1.0','0.1.2'];
+  if(publicRegistry)assert.equal(release,'0.3.0-rc.3');
   assert.match(release,/^0\.(?:2\.2|3\.0)(?:-|$)/);let credential;
   await ensureAdminGrant(f.paths,{resolve:()=>credential?{value:credential}:null,set:(_,value)=>{credential=value;}});
   await f.start();const s=await f.get();
@@ -213,6 +215,33 @@ test('native clean template installs the configured umbrella pin from a loopback
   assert.equal(escape.adminInstalled,true);assert.equal(escape.adminVersion,adminVersion);
   const installed=await read(join(escape.profileDir,'node_modules','oh-my-bbff-hub-admin','package.json'));
   assert.equal(installed.version,adminVersion);
+  if(publicRegistry){
+    const expected={'oh-my-bbff-widgets':'1.2.1','oh-my-bbff-team':'1.2.2','oh-my-bbff-memory':'1.2.2','oh-my-bbff-superpowers':'1.2.0'};
+    async function verify(profile){
+      const dir=join(f.home,'profiles',profile), rootPkg=await read(join(dir,'node_modules','oh-my-bbff','package.json'));
+      assert.equal(rootPkg.version,umbrella);assert.deepEqual(rootPkg.dependencies,expected);
+      const require=createRequire(join(dir,'node_modules','oh-my-bbff','package.json')), versions={};
+      for(const [id,version] of Object.entries(expected)){
+        const located=await realpath(join(dir,'node_modules','oh-my-bbff','node_modules',id)).catch(async()=>{
+          const entry=require.resolve(id+'/package.json');return dirname(entry);
+        });
+        const observed=await read(join(located,'package.json'));assert.equal(observed.version,version,id);versions[id]=observed.version;
+      }
+      const composed=(await f.cli(['--profile',profile,'--dump-config'])).stdout;
+      for(const id of Object.keys(expected))assert.ok(composed.includes(id),`${id} not in native composition of ${profile}`);
+      return versions;
+    }
+    const oldEscape=await readFile(join(escape.profileDir,'package.json'));
+    const wizard=await verify(done.templateProfile);
+    const second='public-clean-copy';
+    const result=await f.result(await f.req('/api/v1/profiles',{profile:second,source:{kind:'clean-dsh-bbff'},expectedRevision:(await f.get()).revision}));
+    assert.equal(result.state,'succeeded',JSON.stringify(result));
+    const create=await verify(second);
+    const saved=await read(f.paths.state);assert.equal(saved.instances[second].desired,'stopped');assert.equal(saved.instances[second].process,null);
+    assert.deepEqual(await readFile(join(escape.profileDir,'package.json')),oldEscape);
+    assert.deepEqual(await verify(done.templateProfile),wizard);
+    t.diagnostic(JSON.stringify({registry,release,umbrella,embeddedAdmin:adminVersion,wizard,create,escapeUnchanged:true}));
+  }
   t.diagnostic(JSON.stringify({release,umbrella:b.version,admin:escape.adminVersion,installedAdminManifestVerified:true}));
 });
 

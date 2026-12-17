@@ -20,7 +20,7 @@ export function dshReleaseFamily(release){
   const version=/^0\.(2\.2|3\.(?:0|[1-9]\d*))(?:-[\da-z]+(?:[.-][\da-z]+)*)?(?:\+[\da-z]+(?:[.-][\da-z]+)*)?$/i.exec(release);
   return version?(version[1]==='2.2'?'0.2.2':'0.3'):null;
 }
-const bootstrapPins=Object.freeze({'0.2.2':Object.freeze({umbrella:'1.1.0',admin:'0.1.2'}),'0.3':Object.freeze({umbrella:'1.2.0',admin:'1.2.0'})});
+const bootstrapPins=Object.freeze({'0.2.2':Object.freeze({umbrella:'1.1.0',admin:'0.1.2'}),'0.3':Object.freeze({umbrella:'1.2.2',admin:'1.2.0'})});
 export const bootstrapPinsFor=release=>bootstrapPins[dshReleaseFamily(release)]??null;
 function methodFor(release){const family=dshReleaseFamily(release);return family?family==='0.2.2'?'session/modelCatalog':'models/catalog':null;}
 export async function bootstrapPackageSelection({live=null,launch}){

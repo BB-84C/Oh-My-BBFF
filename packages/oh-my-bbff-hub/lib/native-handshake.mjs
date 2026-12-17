@@ -1,5 +1,5 @@
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
-import {lstat,open,readFile,realpath} from 'node:fs/promises';
+import {lstat,open,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {get as httpGet} from 'node:http';
 import {parseDocument} from 'yaml';
@@ -18,11 +18,26 @@ export function parseNativeSigningKey(text){
     return key;
   }catch{throw keyError();}
 }
+const credentialLimit=16*2**20;
 export async function nativeSigningKey(home){
   try{
     const p=join(home,'.credentials.yaml'), s=await lstat(p);
-    if(!s.isFile()||s.isSymbolicLink()||s.size>2**20)throw keyError();
-    return parseNativeSigningKey(await readFile(p,'utf8'));
+    if(!s.isFile()||s.isSymbolicLink()||s.size>credentialLimit)throw keyError();
+    const fd=await open(p,'r');
+    try{
+      const current=await fd.stat();
+      if(!current.isFile()||current.dev!==s.dev||current.ino!==s.ino||current.size>credentialLimit)throw keyError();
+      // Allow ordinary credential growth, but never read past the verified size.
+      const bytes=Buffer.allocUnsafe(current.size);
+      for(let offset=0;offset<bytes.length;){
+        const {bytesRead}=await fd.read(bytes,offset,bytes.length-offset,offset);
+        if(!bytesRead)throw keyError();
+        offset+=bytesRead;
+      }
+      const end=await fd.stat();
+      if(end.size!==current.size||end.mtimeMs!==current.mtimeMs)throw keyError();
+      return parseNativeSigningKey(bytes.toString('utf8'));
+    }finally{await fd.close();}
   }catch{throw keyError();}
 }
 

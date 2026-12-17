@@ -9,9 +9,9 @@ import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 const boot=(version,rev='fixture')=>new Response(`<script>globalThis["__DSH_BOOT__"] = ${JSON.stringify({rev,release:{version},entries:[],batches:[]})}</script>`);
-const rc5='0.2.2-rc.5', rc1='0.3.0-rc.1';
+const rc5='0.2.2-rc.5', rc1='0.3.0-rc.1', rc3='0.3.0-rc.3';
 test('bootstrap package pins use the released Host contract, with executed CLI evidence for an empty profile',async()=>{
-  for(const [version,umbrella,adminVersion] of [[rc5,'1.1.0','0.1.2'],[rc1,'1.2.0','1.2.0']]){
+  for(const [version,umbrella,adminVersion] of [[rc5,'1.1.0','0.1.2'],[rc1,'1.2.2','1.2.0'],[rc3,'1.2.2','1.2.0']]){
     let observations=0;
     const actual=await runtime.authenticatedDshRelease({port:45100,cookie:'fixture',request:async (url,options)=>{
       assert.equal(url,'http://127.0.0.1:45100/');assert.equal(options.headers.Cookie,'fixture');return boot(version);
@@ -30,7 +30,7 @@ test('mismatched, unverifiable and unknown release evidence never picks a defaul
 });
 test('profile setup installs the reviewed generation of BBFF or refuses a stale runtime without creating profiles',async()=>{
   const dir=testScratch('bootstrap-release');await mkdir(dir,{recursive:true});
-  for(const [initial,replacement,wanted] of [[rc5,rc5,'1.1.0'],[rc1,rc1,'1.2.0'],[rc5,rc1,null]]){
+  for(const [initial,replacement,wanted] of [[rc5,rc5,'1.1.0'],[rc3,rc3,'1.2.2'],[rc5,rc1,null]]){
     const runDir=await mkdtemp(join(dir,'setup-')), writes=[];let release=initial;
     const flow=makeProfileSetup({paths:{run:runDir},snapshot:()=>({schemaVersion:1,profile:'web',instances:{}}),
       selectPackages:()=>runtime.bootstrapPackageSelection({launch:()=>release}),preflightEscape:()=>null,configure:()=> 'verified',

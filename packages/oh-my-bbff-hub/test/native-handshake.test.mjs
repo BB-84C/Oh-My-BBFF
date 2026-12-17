@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
+import {mkdir,mkdtemp,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {testScratch} from './scratch.mjs';
 const mod=await import('../lib/native-handshake.mjs').catch(e=>{if(e.code==='ERR_MODULE_NOT_FOUND'&&e.url===new URL('../lib/native-handshake.mjs',import.meta.url).href)return {};throw e;});
-const {nativeHandshake,parseNativeSigningKey}=mod;
+const {nativeHandshake,parseNativeSigningKey,nativeSigningKey}=mod;
 const key=Buffer.alloc(32,7), token=Buffer.alloc(32,8).toString('base64url'), authority='127.0.0.1:41381', time=1796111000200;
 const name='dsh-auth-'+createHash('sha256').update(authority).digest('base64url');
 function header(fields={},signingKey=key){
@@ -17,6 +20,19 @@ test('native signing document accepts only the exact credential record and canon
   const y=`version: 1\nrecords:\n  client-connection/browser-session:\n    kind: grant\n    payload:\n      version: 1\n      secret: ${key.toString('base64url')}\n`;
   assert.deepEqual(parseNativeSigningKey(y),key);
   for(const value of [y+y,y.replace('kind: grant','kind: other'),y.replace('secret: ','secret: notcanonical-')])assert.throws(()=>parseNativeSigningKey(value),{code:'NATIVE_SIGNING_KEY_UNAVAILABLE'});
+});
+
+test('native signing key survives credential growth but rejects oversized and invalid documents',async()=>{
+  const dir=testScratch('native-signing-key');await mkdir(dir,{recursive:true});const home=await mkdtemp(join(dir,'credentials-')), file=join(home,'.credentials.yaml');
+  const y=`version: 1\nrecords:\n  client-connection/browser-session:\n    kind: grant\n    payload:\n      version: 1\n      secret: ${key.toString('base64url')}\n`;
+  await assert.rejects(nativeSigningKey(home),{code:'NATIVE_SIGNING_KEY_UNAVAILABLE'});
+  await writeFile(file,`${y}refs:\n  unrelated: ${'x'.repeat(2**20)}\n`);
+  assert.deepEqual(await nativeSigningKey(home),key);
+  await writeFile(file,`${y}#${'x'.repeat(16*2**20)}\n`);
+  await assert.rejects(nativeSigningKey(home),{code:'NATIVE_SIGNING_KEY_UNAVAILABLE'});
+  for(const bad of [y.replace(key.toString('base64url'),'not-a-key'),y+y]){
+    await writeFile(file,bad);await assert.rejects(nativeSigningKey(home),{code:'NATIVE_SIGNING_KEY_UNAVAILABLE'});
+  }
 });
 
 test('handshake never sends an old cookie and admits a current signed native response',async()=>{

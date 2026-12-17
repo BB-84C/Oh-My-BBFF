@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.3
+
+- Hub and Door now read valid DSH credential files up to 16 MiB. Growing browser sign-in records no longer cause a false unhealthy status or prevent Open when the file exceeds 1 MiB.
+- On DSH 0.3 (including `0.3.0-rc.3`), **Clean DSH + BBFF** installs the published `oh-my-bbff@1.2.2` umbrella. The escape profile still uses the bundled Hub Admin `1.2.0`. Existing profiles and the DSH 0.2.2 installation path are unchanged.
+
 ## 0.10.2
 
 - Turn **Open from paired devices** on or off in an instance card on the local Hub. The Hub updates its published addresses and Door routes and shows the HTTPS-to-local-port mapping for your remote access tool. A running instance may need an explicit restart to trust its new external hostname. Hub never restarts the instance for you or configures an external proxy.
