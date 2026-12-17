@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF Widgets
 
+## 1.2.1 — Reviewed DSH rc.3 native evidence
+
+- Refresh the embedded SDK tool classifications and exact native package evidence for DSH 0.3.0-rc.3, retaining rc.1 evidence.
+
 ## 1.2.0 — DeepSeek Harness 0.3
 
 - Read the DSH 0.3 tool inventory and goal defaults from native services. Apply exposure rules to each agent's tool set, and use the DSH 0.3 Web client and React 19.

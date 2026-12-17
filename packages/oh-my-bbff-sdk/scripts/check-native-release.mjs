@@ -9,7 +9,7 @@ import {NATIVE_TOOL_EFFECTS} from '../dsh-adapter.js'
 const at=p=>fileURLToPath(new URL(p,import.meta.url))
 const checkedIn=readFileSync(at('../native-content-manifest.json'),'utf8').replaceAll('\r\n','\n')
 assert.equal(nativeContentManifest(),checkedIn,'current native bytes differ from the shipped evidence')
-const inventory=enumerateNativeTools({nativeRoot:process.env.BBFF_NATIVE_RC1})
+const inventory=enumerateNativeTools({nativeRoot:process.env.BBFF_NATIVE_RC3})
 const baseline=JSON.parse(readFileSync(at('../NATIVE_TOOL_SOURCE_BASELINE.json'),'utf8'))
 const exact=verifyNativeToolCoverage(inventory,NATIVE_TOOL_EFFECTS,baseline)
 assert.equal(exact.complete,true,JSON.stringify(exact))

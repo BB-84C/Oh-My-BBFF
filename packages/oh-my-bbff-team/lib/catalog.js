@@ -41,7 +41,7 @@ import { msg, isMessageRef } from './bbff-contract.js'
 import EN_LOCALE from '../locale/en.json' with { type: 'json' }
 const SHIPPED_EN_UI = EN_LOCALE.ui
 import { TEAM_TOOL_EFFECTS, TEAM_DELEGATION_CONTROLS } from './tool-contract.js'
-import { DENY_CAPABILITIES } from './capability-contract.js'
+import { DENY_CAPABILITIES, nativeWriteTools } from './capability-contract.js'
 
 export const ROLE_KINDS = ['oneshot', 'member', 'both']
 export const DELEGATION_MODES = ['none', 'oneshot', 'any']
@@ -59,7 +59,7 @@ const ID_RE = /^[a-z][a-z0-9-]{1,31}$/
 const INDEX_RE = /^[1-9][0-9]*$/
 
 /** Compatibility views. Current family traits are resolved by the execution policy. */
-export const writeTools = tools => [...nativeToolGroup('write', tools).value, ...Object.keys(TEAM_TOOL_EFFECTS).filter(name => TEAM_TOOL_EFFECTS[name] === 'write')]
+export const writeTools = tools => [...nativeWriteTools(tools), ...Object.keys(TEAM_TOOL_EFFECTS).filter(name => TEAM_TOOL_EFFECTS[name] === 'write')]
 export const delegationTools = tools => [...nativeToolGroup('delegate', tools).value, ...TEAM_DELEGATION_CONTROLS]
 // Compatibility exports are the deliberately conservative union without a Host capability.
 export const WRITE_TOOLS = Object.freeze(writeTools(undefined))

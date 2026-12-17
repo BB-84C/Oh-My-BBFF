@@ -1,5 +1,9 @@
 # Changelog — Oh-My-BBFF SDK
 
+## 1.2.1 — Reviewed DSH rc.3 native tools
+
+- Classify the standalone CUA program as a native write capability and verify native content against the exact reviewed rc.1 and rc.3 packages.
+
 ## 1.2.0 — DeepSeek Harness 0.3
 
 - Require DSH 0.3.0-rc.1 or later in the 0.3 line. Use the native per-Agent tool registry and session data APIs, and verify native ownership against reviewed 0.3 source content.

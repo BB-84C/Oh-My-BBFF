@@ -12,20 +12,30 @@ function sites(root,dir=join(root,'lib')) {
     return entry.isDirectory()?sites(root,file):entry.isFile()&&entry.name.endsWith('.js')?[relative(root,file).replaceAll('\\','/')]:[]
   }).sort()
 }
-export function nativeContentManifest(root=process.env.BBFF_NATIVE_RC1) {
-  if(typeof root!=='string'||!isAbsolute(root))throw Error('Supply BBFF_NATIVE_RC1 as an absolute installed @deepseek-ai directory')
-  const agent=manifestOf(join(root,'dsh-agent'))
-  if(agent.name!=='@deepseek-ai/dsh-agent'||agent.version!=='0.3.0-rc.1')throw Error('BBFF_NATIVE_RC1 must contain the reviewed DSH 0.3.0-rc.1 published bytes')
+export function nativeContentManifest(rc1=process.env.BBFF_NATIVE_RC1,rc3=process.env.BBFF_NATIVE_RC3) {
+  const releases=[['BBFF_NATIVE_RC1','0.3.0-rc.1',rc1],['BBFF_NATIVE_RC3','0.3.0-rc.3',rc3]]
+  for(const [variable,version,root] of releases){
+    if(typeof root!=='string'||!isAbsolute(root))throw Error(`Supply ${variable} as an absolute installed @deepseek-ai directory`)
+    const agent=manifestOf(join(root,'dsh-agent'))
+    if(agent.name!=='@deepseek-ai/dsh-agent'||agent.version!==version)throw Error(`${variable} must contain the reviewed DSH ${version} published bytes`)
+  }
   const owners=[...new Set(DSH_CONVENTIONS.map(row=>row.ownerPackage))].filter(name=>name.startsWith('@deepseek-ai/')).sort()
   const manifest={}
   for(const owner of owners){
-    const dir=join(root,owner.split('/')[1]), {name,version}=manifestOf(dir), files=sites(dir)
-    if(name!==owner||!files.length)throw Error('Missing native identity or runtime bytes: '+owner)
-    manifest[owner]={observedVersions:[version],recipes:[{generation:'0.3',files,hashes:[fingerprintNativePackage(dir,owner,files)]}]}
+    const entry=manifest[owner]={observedVersions:[],recipes:[]}
+    for(const [,expected,root] of releases){
+      const dir=join(root,owner.split('/')[1]), {name,version}=manifestOf(dir), files=sites(dir)
+      if(name!==owner||version!==expected||!files.length)throw Error(`Wrong native identity or missing runtime bytes: ${owner}@${expected}`)
+      entry.observedVersions.push(version)
+      const recipe=entry.recipes.find(row=>row.files.length===files.length&&row.files.every((file,index)=>file===files[index]))
+      const hash=fingerprintNativePackage(dir,owner,files)
+      if(!recipe)entry.recipes.push({generation:'0.3',files,hashes:[hash]})
+      else if(!recipe.hashes.includes(hash))recipe.hashes.push(hash)
+    }
   }
   return JSON.stringify(manifest,null,2)+'\n'
 }
 if (process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
-  if(process.argv.length>3)throw Error('Pass only one reviewed @deepseek-ai root')
-  process.stdout.write(nativeContentManifest(process.argv[2]))
+  if(process.argv.length>4)throw Error('Pass only the reviewed rc.1 and rc.3 @deepseek-ai roots')
+  process.stdout.write(nativeContentManifest(process.argv[2],process.argv[3]))
 }

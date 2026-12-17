@@ -60,7 +60,7 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 
 | Package | What it is |
 |---|---|
-| `oh-my-bbff` | Family bundle (`1.2.0`) that installs Widgets, Team, Memory, and Superpowers together. |
+| `oh-my-bbff` | Family bundle (`1.2.2`) that installs Widgets, Team, Memory, and Superpowers together. |
 | `oh-my-bbff-widgets` | Family root, the BBFF status panel and its dockable cards, BBFF settings, and Notes. |
 | `oh-my-bbff-team` | Team management, roles, Lead tools, team task board, and decision inbox. |
 | `oh-my-bbff-memory` | Memory routing and the Dreaming Resident. |
@@ -69,13 +69,13 @@ Everything comes back to the human. The BBFF panel opens from the **BBFF** tab i
 | `oh-my-bbff-hub` | Optional Windows, Linux, and macOS supervisor for multiple DSH profiles, workspace assignment, and device pairing. |
 | `oh-my-bbff-hub-admin` | Optional removable local MCP bundle for the Hub's clean escape hatch profile. |
 
-`oh-my-bbff` (`1.2.0`) installs `oh-my-bbff-widgets`, `oh-my-bbff-team`, `oh-my-bbff-memory`, and `oh-my-bbff-superpowers` at exactly `1.2.0`. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is deprecated and is not part of 1.2.x.
+The `oh-my-bbff` 1.2.2 bundle pins Widgets 1.2.1, Team 1.2.2, Memory 1.2.2, and Superpowers 1.2.0. `oh-my-bbff-sdk` is a library for third-party plugin developers and is not needed by end users. `oh-my-bbff-hub` and `oh-my-bbff-hub-admin` are separate optional packages outside the bundle. `oh-my-bbff-scope` is deprecated and is not part of 1.2.x.
 
 ![Oh-My-BBFF family: Widgets as the family root, Team, Memory and Superpowers, with the SDK contract used by the modules](https://raw.githubusercontent.com/BB-84C/Oh-My-BBFF/main/docs/media/family-diagram.svg)
 
 ## Oh-My-BBFF Hub
 
-Hub 0.10.2 supports both DSH 0.2.2 and 0.3.0-rc.1. Download it from the [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.2). The Hub on npm remains at 0.9.5. **Known limitation:** on DSH 0.3, the Hub option to bootstrap a new profile with BBFF installs `oh-my-bbff@1.2.0` from npm and will fail until the npm release. Existing profiles and manual tarball installs are unaffected.
+Hub 0.10.2 supports DSH 0.2.2 and 0.3 and is available from its [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.2). The Hub on npm remains at 0.9.5. **Known limitation:** Hub 0.10.2 still requests `oh-my-bbff@1.2.0` when bootstrapping on DSH 0.3. Use the manual 1.2.2 install below until a new Hub release updates that pin. Existing profiles are unaffected.
 
 DeepSeek Harness loads plugins, tools, and MCP servers per **profile**, not per workspace.
 **Oh-My-BBFF Hub** (`oh-my-bbff-hub`, optional, Windows, Linux, and macOS) runs multiple DSH profiles as separate processes from one DSH home and assigns each workspace to one profile, so each workspace loads only that profile's tools.
@@ -108,19 +108,15 @@ Hub page (default http://127.0.0.1:3079)
 
 ## Install
 
-**DSH 0.3:** Oh-My-BBFF 1.2.x requires DSH `>=0.3.0-rc.1 <0.4` and Node.js `^24.22.3 || >=26.13.1`. It is available now as `.tgz` files on the [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/v1.2.0). The 1.2.x npm release will follow later.
-
-**DSH 0.2.2:** Use the [1.1.x maintenance line](https://github.com/BB-84C/Oh-My-BBFF/tree/release/1.1.x). The umbrella on npm remains `oh-my-bbff@1.1.1`.
-
-### DSH 0.3: install the four components from GitHub
-
-Download the 1.2.0 tarballs for Widgets, Team, Memory and Superpowers. Check the SHA-256 values listed in the release, then replace the example paths with the absolute paths to your downloads. Replace `web` with your profile. DSH needs `pnpm` on its `PATH` to install plugins.
+**DSH 0.3:** Oh-My-BBFF 1.2.2 requires DSH `>=0.3.0-rc.1 <0.4`, Node.js `^24.22.3 || >=26.13.1`, and `pnpm` on the DSH runtime PATH. In **Plugins → Add plugin**, enter `oh-my-bbff@1.2.2`, or use:
 
 ```bash
-dsh plugin --profile web add "file:/absolute/path/oh-my-bbff-widgets-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-team-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-memory-1.2.0.tgz" "file:/absolute/path/oh-my-bbff-superpowers-1.2.0.tgz"
+dsh plugin --profile web add oh-my-bbff@1.2.2
 ```
 
-On Windows, use a path such as `file:C:/Downloads/oh-my-bbff-widgets-1.2.0.tgz`. `dsh plugin --profile <p> add` also accepts accessible release tarball URLs. Do not install the umbrella tarball by itself or use its Git URL or Discover for 1.2.x yet: the umbrella depends on four versions that npm does not serve yet. The SDK is a developer library, not a profile bundle.
+Replace `web` with your profile. For individual offline installs, use the four exact component `.tgz` files from [v1.2.2](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/v1.2.2). Verify SHA-256 before installing. Do not mix an umbrella install with individual bundle entries. The SDK is a developer library, not a profile bundle.
+
+**DSH 0.2.2:** Use `oh-my-bbff@1.1.1` from the [1.1.x maintenance line](https://github.com/BB-84C/Oh-My-BBFF/tree/release/1.1.x).
 
 **First run:**
 1. Choose a workspace folder (a fresh DSH install has none selected).

@@ -1,5 +1,13 @@
 # Changelog — Oh-My-BBFF Team
 
+## 1.2.2 — Shared native tool classifications
+
+- Use the shared SDK classification for the CUA program; keep the existing read-only execution denial and tool registry policy.
+
+## 1.2.1 — Read-only desktop tool isolation
+
+- Reject DSH 0.3.0-rc.3's `cua_run_code` for read-only Team roles even when the live registry does not attribute it to its source package. The native registry can still list Agent-local tools in model requests; Team rejects the call before it executes.
+
 ## 1.2.0 — DeepSeek Harness 0.3
 
 - Limit Lead-only tools to the Lead's tool set and check permissions again at execution. Keep read-only role restrictions on direct and programmatic calls, and refresh grants when agent roles change.

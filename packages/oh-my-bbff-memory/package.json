@@ -1,6 +1,6 @@
 {
   "name": "oh-my-bbff-memory",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "oh-my-bbff": { "sharedHome": 1 },
   "engines": { "dsh": ">=0.3.0-rc.1 <0.4" },
   "type": "module",

@@ -1,7 +1,8 @@
 {
   "@deepseek-ai/dsh-agent": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -25,7 +26,8 @@
   },
   "@deepseek-ai/dsh-agent-instructions": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -41,7 +43,8 @@
   },
   "@deepseek-ai/dsh-agent-preset-registry": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -67,7 +70,8 @@
   },
   "@deepseek-ai/dsh-api-session-controller": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -129,7 +133,8 @@
   },
   "@deepseek-ai/dsh-client-resources": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -146,7 +151,8 @@
   },
   "@deepseek-ai/dsh-client-ui-sidebar-documentpreview": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -167,7 +173,8 @@
   },
   "@deepseek-ai/dsh-client-ui-subagent": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -184,7 +191,8 @@
   },
   "@deepseek-ai/dsh-command-compact": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -200,7 +208,8 @@
   },
   "@deepseek-ai/dsh-cua": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -223,12 +232,35 @@
         "hashes": [
           "0b632a4d373fb5853c01064e5158aa55aa7a55e3376a548b85813b73a8b8b2e7"
         ]
+      },
+      {
+        "generation": "0.3",
+        "files": [
+          "lib/api.js",
+          "lib/bridge.js",
+          "lib/client.js",
+          "lib/config.js",
+          "lib/guidance.js",
+          "lib/index.js",
+          "lib/native-build.js",
+          "lib/native-client.js",
+          "lib/native-schema.js",
+          "lib/protocol.js",
+          "lib/remote-types.js",
+          "lib/runtime-group.js",
+          "lib/typert.host.js",
+          "lib/typert.remote-client.js"
+        ],
+        "hashes": [
+          "cec18be36808768a6db91fe49675be662b248c7f1a5692bb8b28d87c25a76951"
+        ]
       }
     ]
   },
   "@deepseek-ai/dsh-experimental-tool-worktree": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -244,7 +276,8 @@
   },
   "@deepseek-ai/dsh-goal": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -268,7 +301,8 @@
   },
   "@deepseek-ai/dsh-mcp-client": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -303,7 +337,8 @@
   },
   "@deepseek-ai/dsh-mcp-resources": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -319,7 +354,8 @@
   },
   "@deepseek-ai/dsh-plan-mode": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -339,7 +375,8 @@
   },
   "@deepseek-ai/dsh-plugin-manager": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -378,7 +415,8 @@
   },
   "@deepseek-ai/dsh-plugin-market": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -408,7 +446,8 @@
   },
   "@deepseek-ai/dsh-session": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -435,7 +474,8 @@
   },
   "@deepseek-ai/dsh-skill": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -451,7 +491,8 @@
   },
   "@deepseek-ai/dsh-subagent": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -492,7 +533,8 @@
   },
   "@deepseek-ai/dsh-subagent-spawn-in-process": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -508,7 +550,8 @@
   },
   "@deepseek-ai/dsh-system-prompt": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -524,7 +567,8 @@
   },
   "@deepseek-ai/dsh-terminal-panel": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -540,7 +584,8 @@
   },
   "@deepseek-ai/dsh-timeline": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -550,14 +595,16 @@
           "lib/index.js"
         ],
         "hashes": [
-          "5f7e75fd31031a4704470fabbe3a6220b63f60bc8752b0b4edf2dde7e3294660"
+          "5f7e75fd31031a4704470fabbe3a6220b63f60bc8752b0b4edf2dde7e3294660",
+          "01674edcf1b76c1ea6ac972597d5a85deffaa7d04fafd5fef4d16d5c49ee43c7"
         ]
       }
     ]
   },
   "@deepseek-ai/dsh-token-meter": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -585,7 +632,8 @@
   },
   "@deepseek-ai/dsh-tool-agent-team": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -601,7 +649,8 @@
   },
   "@deepseek-ai/dsh-tool-ask-user": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -617,7 +666,8 @@
   },
   "@deepseek-ai/dsh-tool-bash": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -633,7 +683,8 @@
   },
   "@deepseek-ai/dsh-tool-bash-persistent": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -649,7 +700,8 @@
   },
   "@deepseek-ai/dsh-tool-cordis": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -665,7 +717,8 @@
   },
   "@deepseek-ai/dsh-tool-document": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -681,7 +734,8 @@
   },
   "@deepseek-ai/dsh-tool-exec-host": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -697,7 +751,8 @@
   },
   "@deepseek-ai/dsh-tool-fs": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -713,7 +768,8 @@
   },
   "@deepseek-ai/dsh-tool-fs-search": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -729,7 +785,8 @@
   },
   "@deepseek-ai/dsh-tool-goal": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -745,7 +802,8 @@
   },
   "@deepseek-ai/dsh-tool-jobs": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -761,7 +819,8 @@
   },
   "@deepseek-ai/dsh-tool-present": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -779,7 +838,8 @@
   },
   "@deepseek-ai/dsh-tool-pwsh": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -795,7 +855,8 @@
   },
   "@deepseek-ai/dsh-tool-pwsh-persistent": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -811,7 +872,8 @@
   },
   "@deepseek-ai/dsh-tool-ralph": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -827,7 +889,8 @@
   },
   "@deepseek-ai/dsh-tool-registry-ptc": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -853,7 +916,8 @@
   },
   "@deepseek-ai/dsh-tool-schedule": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -869,7 +933,8 @@
   },
   "@deepseek-ai/dsh-tool-session-control": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -885,7 +950,8 @@
   },
   "@deepseek-ai/dsh-tool-session-query": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -901,7 +967,8 @@
   },
   "@deepseek-ai/dsh-tool-skill": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -917,7 +984,8 @@
   },
   "@deepseek-ai/dsh-tool-str-replace-editor": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -933,7 +1001,8 @@
   },
   "@deepseek-ai/dsh-tool-subagent": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -950,7 +1019,8 @@
   },
   "@deepseek-ai/dsh-tool-subagent-control": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -966,7 +1036,8 @@
   },
   "@deepseek-ai/dsh-tool-terminal": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -982,7 +1053,8 @@
   },
   "@deepseek-ai/dsh-tool-todo": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -1002,7 +1074,8 @@
   },
   "@deepseek-ai/dsh-tool-web": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -1018,7 +1091,8 @@
   },
   "@deepseek-ai/dsh-tool-workflow": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -1037,7 +1111,8 @@
   },
   "@deepseek-ai/dsh-tool-workspace-dependencies": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -1053,7 +1128,8 @@
   },
   "@deepseek-ai/dsh-tools": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {
@@ -1071,7 +1147,8 @@
   },
   "@deepseek-ai/dsh-util-workspace-path": {
     "observedVersions": [
-      "0.3.0-rc.1"
+      "0.3.0-rc.1",
+      "0.3.0-rc.3"
     ],
     "recipes": [
       {

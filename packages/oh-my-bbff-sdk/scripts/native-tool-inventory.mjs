@@ -70,9 +70,11 @@ export function enumerateNativeTools({nativeRoot,parser}={}){
     }
     findRegistries(source)
     function visit(node){
-    const kind=ts.isCallExpression(node)&&(definitionName(node)?'definition':registryCall(node,registries))
+    // PTC publishes one program entry from its options; register() adds bindings.
+     const program=registryConstruction(node)&&node.expression.getText(source)==='PtcToolRegistry'
+     const kind=program?'definition':ts.isCallExpression(node)&&(definitionName(node)?'definition':registryCall(node,registries))
      if(kind){
-     const line=source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,arg=node.arguments[0]
+     const line=source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,arg=node.arguments?.[program?1:0]
      let identity=valueOf(arg,source)
      if(kind==='definition'&&arg&&ts.isObjectLiteralExpression(arg))identity=valueOf(arg,source)
      const record={packageName:pkg.name,packageVersion:pkg.version,file:relative,line,kind,sha256:createHash('sha256').update(node.getText(source)).digest('hex'),...identity}

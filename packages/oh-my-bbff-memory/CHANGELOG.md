@@ -1,5 +1,13 @@
 # Changelog — Oh-My-BBFF Memory
 
+## 1.2.2 — Reviewed DSH rc.3 native evidence
+
+- Refresh the embedded SDK evidence while retaining the Dreaming Resident private seven-tool root.
+
+## 1.2.1 — keep Dreaming available with Computer Use enabled
+
+- On DSH 0.3.0-rc.3, the Dreaming Resident can review with Computer Use enabled. Its requests expose only the seven private Dreaming tools, even when another plugin adds tools directly to the Resident's session. If the private tools are unavailable, Dreaming still refuses to send a request.
+
 ## 1.2.0 — DeepSeek Harness 0.3
 
 - Read native instruction budgets through DSH 0.3's Host services. Give Dreaming its own seven-tool set, keep those tools out of interactive agents, and preserve review ownership when saving the checkpoint.

@@ -1,5 +1,10 @@
 # Changelog — oh-my-bbff
 
+## 1.2.2 — DeepSeek Harness 0.3.0-rc.3 compatibility
+
+- Pin Widgets 1.2.1, Team 1.2.2, Memory 1.2.2 and Superpowers 1.2.0. The GitHub root and npm bundle use the same exact versions.
+- Team rejects `cua_run_code` calls from read-only roles. DSH can still show the tool name in the model request. The separate Dreaming Resident uses a native tool root constrained to its private review tools.
+
 ## 1.2.0 — DeepSeek Harness 0.3
 
 - Install Widgets, Team, Memory and Superpowers at exactly 1.2.0. The 1.2.x line requires DSH 0.3.0-rc.1 or later in the 0.3 line. DSH 0.2.2 users should stay on the 1.1.x maintenance line.

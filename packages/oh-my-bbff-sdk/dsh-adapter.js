@@ -231,7 +231,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-cordis-host-runner:caller",
     "kind": "factory",
     "ownerPackage": "@deepseek-ai/dsh-cordis-host-runner",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [],
     "effect": "unknown",
     "reason": "Dynamic Cordis harness tool factory accepts caller-supplied name and execute body. The native registration bridge cannot determine that plugin-defined effect.",
@@ -269,19 +269,40 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "write",
     "reason": "Computer-use tool (const tool = { name: 'cua' }) that drives the desktop through a bridge; it can change external state and run actions, so it is a write capability.",
     "ownerPackage": "@deepseek-ai/dsh-cua",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 3055,
+        "line": 3137,
         "kind": "registration",
         "sha256": "4865bdcee2e8182a3d897751d67b5f58f0e5c71b36f3bac653728c0c755f2437"
       },
       {
         "file": "lib/index.js",
-        "line": 3153,
+        "line": 3235,
         "kind": "registration",
         "sha256": "5a7f2c771446eac18f515129eb389f26cb618fa82b924b878c55110eb69b9de9"
+      }
+    ]
+  },
+  {
+    "kind": "tool",
+    "names": [
+      "cua_run_code"
+    ],
+    "naming": "literal",
+    "conditions": [],
+    "effect": "write",
+    "reason": "The named PtcToolRegistry program entry exposes the CUA binding, which can operate desktop applications; observing is not its only effect. It is not the generic reserved run_code transport.",
+    "id": "@deepseek-ai/dsh-cua:cua_run_code",
+    "ownerPackage": "@deepseek-ai/dsh-cua",
+    "packageVersion": "0.3.0-rc.3",
+    "sites": [
+      {
+        "file": "lib/index.js",
+        "line": 3229,
+        "kind": "definition",
+        "sha256": "0c8ca5a3b8bd806acde6706873db58162f7412118d9786983187c420e7588a9f"
       }
     ]
   },
@@ -294,11 +315,11 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-cua",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 3055,
+        "line": 3137,
         "kind": "inclusion",
         "sha256": "0106dcefd19087ee4180e0c12aac0c6feb2ede0b724bd1431aed816c58a0cd00"
       }
@@ -313,7 +334,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Live-share registers confined replacements that shadow an existing deployment tool under that tool's own name; the replacement's effect is the shadowed tool's, which the name alone cannot establish.",
     "ownerPackage": "@deepseek-ai/dsh-experimental-liveshare",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -340,7 +361,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Changes the session directory and creates a branch/worktree when needed (src/index.ts:56–68).",
     "id": "@deepseek-ai/dsh-experimental-tool-worktree:enter_worktree",
     "ownerPackage": "@deepseek-ai/dsh-experimental-tool-worktree",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -367,7 +388,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Changes the session directory back to the source checkout (src/index.ts:73–82).",
     "id": "@deepseek-ai/dsh-experimental-tool-worktree:exit_worktree",
     "ownerPackage": "@deepseek-ai/dsh-experimental-tool-worktree",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -392,7 +413,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-mcp-client",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/types/status.js",
@@ -406,7 +427,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-client:upstream",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-client",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [],
     "effect": "unknown",
     "reason": "Dynamic MCP tool proxies execute upstream-provided definitions. Their effect is owned upstream and cannot be inferred from public name/schema alone.",
@@ -437,7 +458,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-resources:list_mcp_resource_templates",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-resources",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "list_mcp_resource_templates"
     ],
@@ -469,7 +490,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-resources:list_mcp_resources",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-resources",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "list_mcp_resources"
     ],
@@ -501,7 +522,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-mcp-resources:read_mcp_resource",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-mcp-resources",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "read_mcp_resource"
     ],
@@ -533,7 +554,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-plan-mode:exit_plan_mode",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-plan-mode",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "exit_plan_mode"
     ],
@@ -577,7 +598,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-plan-mode",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -597,7 +618,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-plugin-manager:plugin_manager",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-plugin-manager",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "plugin_manager"
     ],
@@ -629,7 +650,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-plugin-market:plugin_market",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-plugin-market",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "plugin_market"
     ],
@@ -665,7 +686,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-subagent:structured_output",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-subagent",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "structured_output"
     ],
@@ -704,7 +725,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Lists user-controlled side-panel terminals; runs nothing (description).",
     "id": "@deepseek-ai/dsh-terminal-panel:user_terminal_list",
     "ownerPackage": "@deepseek-ai/dsh-terminal-panel",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -731,7 +752,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Reads the rendered screen of a user-controlled terminal; runs nothing (description).",
     "id": "@deepseek-ai/dsh-terminal-panel:user_terminal_read",
     "ownerPackage": "@deepseek-ai/dsh-terminal-panel",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -758,7 +779,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "New native identity in 0.3; effect not approved.",
     "id": "@deepseek-ai/dsh-timeline:timeline_pull",
     "ownerPackage": "@deepseek-ai/dsh-timeline",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -785,7 +806,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Projects existing Timeline tasks, annotations and progress from session state (src/tools.ts:383–493).",
     "id": "@deepseek-ai/dsh-timeline:timeline_read",
     "ownerPackage": "@deepseek-ai/dsh-timeline",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -812,7 +833,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Appends a durable annotation reply to the session Timeline (src/tools.ts:519–545).",
     "id": "@deepseek-ai/dsh-timeline:timeline_reply",
     "ownerPackage": "@deepseek-ai/dsh-timeline",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -839,7 +860,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Patches tasks and appends the updated tree to durable Timeline state (src/tools.ts:192–235).",
     "id": "@deepseek-ai/dsh-timeline:timeline_tasks",
     "ownerPackage": "@deepseek-ai/dsh-timeline",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -866,7 +887,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Creates or selects a tree through durable Timeline records (src/tools.ts:66–109).",
     "id": "@deepseek-ai/dsh-timeline:timeline_tree",
     "ownerPackage": "@deepseek-ai/dsh-timeline",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -891,7 +912,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-tool-agent-team",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -908,7 +929,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "effect": "write",
     "reason": "Creates a shared durable Team board task; this is shared-board mutation, not only the calling session's todo bookkeeping.",
     "sites": [
@@ -935,7 +956,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "effect": "read",
     "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "sites": [
@@ -962,7 +983,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "effect": "read",
     "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "sites": [
@@ -989,7 +1010,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "effect": "write",
     "reason": "CAS mutation of a shared durable Team board task (including edit/claim/complete/delete); this is shared-board mutation, not a read/report entitlement.",
     "sites": [
@@ -1013,7 +1034,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-ask-user:ask_user_question",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-ask-user",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "ask_user_question"
     ],
@@ -1052,7 +1073,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-bash:bash",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-bash",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "bash"
     ],
@@ -1114,7 +1135,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-bash-persistent:bash",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-bash-persistent",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "bash"
     ],
@@ -1161,7 +1182,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Lists providers or calls the explicitly read-only inspect query contract (src/index.ts:24–28,44–56).",
     "id": "@deepseek-ai/dsh-tool-cordis:cordis_inspect",
     "ownerPackage": "@deepseek-ai/dsh-tool-cordis",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1188,7 +1209,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Renamed Office tool reads an authorized input; images or converted bytes are returned as tool output or a managed temporary artifact, not written to a caller-selected destination.",
     "id": "@deepseek-ai/dsh-tool-document:document_convert",
     "ownerPackage": "@deepseek-ai/dsh-tool-document",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1215,7 +1236,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Renamed Office tool reads an authorized input; images or converted bytes are returned as tool output or a managed temporary artifact, not written to a caller-selected destination.",
     "id": "@deepseek-ai/dsh-tool-document:document_recalculate",
     "ownerPackage": "@deepseek-ai/dsh-tool-document",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1242,7 +1263,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Renamed Office tool reads an authorized input; images or converted bytes are returned as tool output or a managed temporary artifact, not written to a caller-selected destination.",
     "id": "@deepseek-ai/dsh-tool-document:document_render",
     "ownerPackage": "@deepseek-ai/dsh-tool-document",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1267,7 +1288,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-tool-document",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1288,7 +1309,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "write",
     "reason": "Updates the persisted session execution host or its directory (src/change-host.ts:108–133).",
     "ownerPackage": "@deepseek-ai/dsh-tool-exec-host",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1315,7 +1336,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Lists configured aliases; does not connect or change selection (src/list-host.ts:5–8,34).",
     "id": "@deepseek-ai/dsh-tool-exec-host:list_host",
     "ownerPackage": "@deepseek-ai/dsh-tool-exec-host",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1342,7 +1363,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Creates, updates, deletes or moves workspace text files through one patch (dsh-tool-fs lib/index.js apply_patch description); a file mutation capability like edit/write.",
     "id": "@deepseek-ai/dsh-tool-fs:apply_patch",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1362,7 +1383,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:edit",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "edit"
     ],
@@ -1394,7 +1415,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:read",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "read"
     ],
@@ -1426,7 +1447,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:read_image",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "read_image"
     ],
@@ -1458,7 +1479,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs:write",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "write"
     ],
@@ -1490,7 +1511,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs-search:glob",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs-search",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "glob"
     ],
@@ -1517,7 +1538,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-fs-search:grep",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-fs-search",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "grep"
     ],
@@ -1544,7 +1565,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-goal:create_goal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-goal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "create_goal"
     ],
@@ -1571,7 +1592,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-goal:get_goal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-goal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "get_goal"
     ],
@@ -1598,7 +1619,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-goal:update_goal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-goal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "update_goal"
     ],
@@ -1625,7 +1646,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-jobs:job_kill",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-jobs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "job_kill"
     ],
@@ -1652,7 +1673,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-jobs:job_list",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-jobs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "job_list"
     ],
@@ -1679,7 +1700,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-jobs:job_output",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-jobs",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "job_output"
     ],
@@ -1706,7 +1727,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-present:present",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-present",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "present"
     ],
@@ -1745,7 +1766,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-pwsh:pwsh",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-pwsh",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "pwsh"
     ],
@@ -1807,7 +1828,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-pwsh-persistent:pwsh",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-pwsh-persistent",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "pwsh"
     ],
@@ -1847,7 +1868,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-ralph:ralph",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-ralph",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "ralph"
     ],
@@ -1879,13 +1900,19 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-tool-registry-native",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
-        "line": 13,
+        "line": 19,
         "kind": "root",
-        "sha256": "7ca45e58b572710c07034f956017af62bb0770ca696d358ac6b3e47b3b027fe9"
+        "sha256": "bea36060d0dbb3fd0d00d126bfe06e51a3ab02b1cbf32a864849477aca611282"
+      },
+      {
+        "file": "lib/index.js",
+        "line": 23,
+        "kind": "root",
+        "sha256": "f9a138f9e4a198f664f066021f9b59e1c6c59b4716b01fc4fc5779eef36fa25a"
       }
     ]
   },
@@ -1901,7 +1928,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "The selected root advertises the reserved program entry; sub-dispatch effects depend on the individual bound tool.",
     "reserved": true,
     "ownerPackage": "@deepseek-ai/dsh-tool-registry-ptc",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1916,10 +1943,22 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
         "sha256": "41a9c669bd6f3ae9f996588170ba85681e8b52d15b376cec147924385070cc40"
       },
       {
+        "file": "lib/index.js",
+        "line": 1423,
+        "kind": "definition",
+        "sha256": "69f06c197a05aeada3d15d2a30dc15f4a49b5984714023870c6968736bef07f4"
+      },
+      {
         "file": "lib/types/index.js",
         "line": 145,
         "kind": "root",
         "sha256": "41a9c669bd6f3ae9f996588170ba85681e8b52d15b376cec147924385070cc40"
+      },
+      {
+        "file": "lib/types/index.js",
+        "line": 190,
+        "kind": "definition",
+        "sha256": "7cfa3cba5af727b788b11785faacfa5d8c3e80dd759581f423b183262fb52d96"
       },
       {
         "file": "lib/types/ptc.js",
@@ -1933,7 +1972,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_create",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "schedule_create"
     ],
@@ -1967,7 +2006,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Updates, pauses, resumes or deletes a durable scheduled task; replaces 0.2.1 schedule_update/schedule_delete.",
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_edit",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -1987,7 +2026,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_list",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "schedule_list"
     ],
@@ -2021,7 +2060,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Reads one scheduled task by id.",
     "id": "@deepseek-ai/dsh-tool-schedule:schedule_view",
     "ownerPackage": "@deepseek-ai/dsh-tool-schedule",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -2048,7 +2087,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "reason": "Resolves the other session and steers its Agent with a new relay message (src/index.ts:100–128).",
     "id": "@deepseek-ai/dsh-tool-session-control:session_send_message",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-control",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -2068,7 +2107,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_event_read",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "session_event_read"
     ],
@@ -2095,7 +2134,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_event_search",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "session_event_search"
     ],
@@ -2122,7 +2161,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_event_trace",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "session_event_trace"
     ],
@@ -2149,7 +2188,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_search",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "session_search"
     ],
@@ -2176,7 +2215,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-session-query:session_trace",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-session-query",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "session_trace"
     ],
@@ -2203,7 +2242,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-skill:skill",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-skill",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "skill"
     ],
@@ -2230,7 +2269,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-str-replace-editor:str_replace_editor",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-str-replace-editor",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "str_replace_editor"
     ],
@@ -2257,7 +2296,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent:list_subagent_models",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "list_subagent_models"
     ],
@@ -2289,7 +2328,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent:subagent+subagent_fork",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "subagent",
       "subagent_fork"
@@ -2314,7 +2353,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
       },
       {
         "file": "@deepseek-ai/dsh-base/cordis.patch.yml",
-        "line": 426,
+        "line": 425,
         "kind": "configuration",
         "sha256": "3fc3e7a2043eba21a31cce3bed8737113bc706f564f093a01a4418155d080270"
       },
@@ -2408,7 +2447,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent-control:interrupt_agent",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent-control",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "interrupt_agent"
     ],
@@ -2435,7 +2474,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent-control:list_agents",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent-control",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "list_agents"
     ],
@@ -2462,7 +2501,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-subagent-control:send_message",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-subagent-control",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "send_message"
     ],
@@ -2492,7 +2531,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     ],
     "naming": "literal",
     "conditions": [],
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "effect": "read",
     "reason": "Reads existing data or performs a query; transient caches, read cursors and normal session bookkeeping do not grant a write capability.",
     "sites": [
@@ -2516,7 +2555,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_close",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "terminal_close"
     ],
@@ -2543,7 +2582,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_list",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "terminal_list"
     ],
@@ -2570,7 +2609,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_open",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "terminal_open"
     ],
@@ -2597,7 +2636,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_read",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "terminal_read"
     ],
@@ -2624,7 +2663,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_send",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "terminal_send"
     ],
@@ -2651,7 +2690,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-terminal:terminal_signal",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-terminal",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "terminal_signal"
     ],
@@ -2678,7 +2717,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-todo:todo_write",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-todo",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "todo_write"
     ],
@@ -2722,7 +2761,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-tool-web",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -2741,7 +2780,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "effect": "unknown",
     "reason": "Registry composition is not evidence of any additional fixed tool or effect.",
     "ownerPackage": "@deepseek-ai/dsh-tool-web",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "sites": [
       {
         "file": "lib/index.js",
@@ -2755,7 +2794,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-web:web_fetch",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-web",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "web_fetch"
     ],
@@ -2781,7 +2820,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-web:web_search",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-web",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "web_search"
     ],
@@ -2807,7 +2846,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-workflow:workflow",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-workflow",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "workflow"
     ],
@@ -2853,7 +2892,7 @@ export const NATIVE_TOOL_EFFECTS = /* @__PURE__ */ freeze([
     "id": "@deepseek-ai/dsh-tool-workspace-dependencies:load_workspace_dependencies",
     "kind": "tool",
     "ownerPackage": "@deepseek-ai/dsh-tool-workspace-dependencies",
-    "packageVersion": "0.3.0-rc.1",
+    "packageVersion": "0.3.0-rc.3",
     "names": [
       "load_workspace_dependencies"
     ],

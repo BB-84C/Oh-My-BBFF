@@ -2,10 +2,13 @@
 // This is package capability data, never a role -> tool-name routing table.
 import { NATIVE_TOOL_EFFECTS, nativeRuntimeGeneration, nativeToolTrait, nativeToolGroup, reservedTool } from './dsh-adapter.js'
 import { TEAM_TOOL_EFFECTS } from './tool-contract.js'
+export function nativeWriteTools(tools) {
+  return nativeToolGroup('write',tools).value
+}
 const denyGroups = new Map() // keyed by generation, not by mutable Agent layers
 function deniedNativeEffects(name, tools) {
   const generation = nativeRuntimeGeneration(tools) ?? 'unavailable'
-  if (!denyGroups.has(generation)) denyGroups.set(generation, ['write','delegate'].map(effect => [effect,new Set(nativeToolGroup(effect, tools).value)]))
+  if (!denyGroups.has(generation)) denyGroups.set(generation, [['write',new Set(nativeWriteTools(tools))],['delegate',new Set(nativeToolGroup('delegate',tools).value)]])
   return denyGroups.get(generation).filter(([,names]) => names.has(name)).map(([effect]) => effect)
 }
 export const DENY_CAPABILITIES = Object.freeze(['write', 'execute', 'delegate', 'web'])

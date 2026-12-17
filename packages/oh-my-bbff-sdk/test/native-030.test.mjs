@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {join} from 'node:path'
 import {readNativeContent} from '../native-content.js'
-import {nativeToolTrait, nativeToolGroup, DSH_CONVENTIONS, verifyNativeContent} from '../dsh-adapter.js'
+import {nativeToolTrait, nativeToolGroup, DSH_CONVENTIONS, NATIVE_TOOL_EFFECTS, reservedTool, verifyNativeContent} from '../dsh-adapter.js'
+import {enumerateNativeTools} from '../scripts/native-tool-inventory.mjs'
 const stub=()=>{}
 const legacy={schemas:stub,definitions:stub,resolve:stub}
 const current={get:stub,getAll:stub,include:stub}
@@ -31,6 +32,31 @@ test('tool roots select one table; retired and new names never acquire effects a
     assert.deepEqual(nativeToolGroup(group).value,denies,'missing evidence must not remove current denials')
     assert.deepEqual(nativeToolGroup(group,legacy).value,denies,'unsupported registry cannot install a legacy classification')
   }
+})
+
+test('CUA program is a native write entry, not the generic reserved transport',()=>{
+  assert.equal(nativeToolTrait('cua_run_code',current).value.effect,'write')
+  assert.equal(nativeToolTrait('cua_run_code',current).value.ownerPackage,'@deepseek-ai/dsh-cua')
+  assert(nativeToolGroup('write').value.includes('cua_run_code'))
+  assert(!reservedTool('cua_run_code'))
+  assert(reservedTool('run_code'))
+  assert.equal(nativeToolTrait('cua_run_code_shadow',current).value.effect,undefined)
+})
+
+const rc3=process.env.BBFF_NATIVE_RC3
+test('rc.3 PTC entry is grounded in the actual constructor and exact bytes',{skip:!rc3&&process.env.BBFF_NATIVE_RELEASE_CHECK!=='1'},()=>{
+  assert.ok(rc3,'BBFF_NATIVE_RC3 is required for release verification')
+  const inventory=enumerateNativeTools({nativeRoot:rc3})
+  assert.deepEqual(inventory.errors,[])
+  const observed=inventory.records.filter(record=>record.name==='cua_run_code')
+  assert.equal(observed.length,1)
+  const [site]=observed
+  assert.equal(site.kind,'definition')
+  assert.equal(site.packageName,'@deepseek-ai/dsh-cua')
+  assert.equal(site.packageVersion,'0.3.0-rc.3')
+  const row=NATIVE_TOOL_EFFECTS.find(record=>record.id===site.packageName+':'+site.name)
+  assert.equal(row?.effect,'write')
+  assert(row.sites.some(candidate=>candidate.file===site.file&&candidate.line===site.line&&candidate.sha256===site.sha256))
 })
 
 const rc1=process.env.BBFF_NATIVE_RC1
