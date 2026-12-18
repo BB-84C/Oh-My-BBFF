@@ -75,7 +75,14 @@ The `oh-my-bbff` 1.2.2 bundle pins Widgets 1.2.1, Team 1.2.2, Memory 1.2.2, and 
 
 ## Oh-My-BBFF Hub
 
-Hub 0.10.2 supports DSH 0.2.2 and 0.3 and is available from its [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.2). The Hub on npm remains at 0.9.5. **Known limitation:** Hub 0.10.2 still requests `oh-my-bbff@1.2.0` when bootstrapping on DSH 0.3. Use the manual 1.2.2 install below until a new Hub release updates that pin. Existing profiles are unaffected.
+Install [Hub 0.10.4](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.4) from GitHub or [npm](https://www.npmjs.com/package/oh-my-bbff-hub/v/0.10.4). **Start with clean DSH + BBFF** selects the bundle for your DSH version. Hub configures the bundled Admin plugin in the escape profile; no separate Admin install is needed.
+
+| DSH | Bundle installed by Hub | Hub Admin |
+| --- | --- | --- |
+| 0.3 | `oh-my-bbff@1.2.2` | `oh-my-bbff-hub-admin@1.2.0` |
+| 0.2.2 | `oh-my-bbff@1.1.0` | `oh-my-bbff-hub-admin@0.1.2` |
+
+The [standalone Admin package](https://www.npmjs.com/package/oh-my-bbff-hub-admin) defaults to DSH 0.3. For manual installs on DSH 0.2.2, use Admin `0.1.2` and the `oh-my-bbff@1.1.1` maintenance release.
 
 DeepSeek Harness loads plugins, tools, and MCP servers per **profile**, not per workspace.
 **Oh-My-BBFF Hub** (`oh-my-bbff-hub`, optional, Windows, Linux, and macOS) runs multiple DSH profiles as separate processes from one DSH home and assigns each workspace to one profile, so each workspace loads only that profile's tools.
@@ -133,6 +140,8 @@ On **macOS**, use macOS 15 or newer on Apple silicon and Node.js 24.9 or newer. 
 
 Hub 0.8.13 checks the composed model configuration before restarting or starting a profile and refuses changes that would leave the default or Dreaming model without its provider.
 
+Hub upgrades may briefly interrupt connections when the Door carrier is replaced.
+
 Watch this two-minute Hub setup walkthrough (no audio).
 
 https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
@@ -141,7 +150,11 @@ https://github.com/user-attachments/assets/04a0ce0b-c820-4afd-8464-616a04a168eb
 
 1. Install the Hub command bundle into its dedicated `bbff-hub` profile (do not install application plugins into `bbff-hub`):
    ```bash
-   dsh plugin --profile bbff-hub add "file:/absolute/path/oh-my-bbff-hub-0.10.2.tgz"
+   dsh plugin --profile bbff-hub add oh-my-bbff-hub@0.10.4
+   ```
+   If you downloaded the package from GitHub Releases, use its absolute path instead:
+   ```bash
+   dsh plugin --profile bbff-hub add "file:/absolute/path/oh-my-bbff-hub-0.10.4.tgz"
    ```
 2. Stop your existing DSH process and any launcher that would restart it, then run:
    ```bash

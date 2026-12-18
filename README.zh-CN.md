@@ -75,7 +75,14 @@ BBFF 面板可从对话标签栏的 **BBFF** 标签页（窄窗口下收在 **·
 
 ## Oh-My-BBFF Hub
 
-Hub 0.10.2 支持 DSH 0.2.2 和 0.3，可从 [GitHub Release](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.2) 下载。npm 上的 Hub 仍是 0.9.5。**已知限制：** Hub 0.10.2 在 DSH 0.3 上初始化新 profile 时仍请求 `oh-my-bbff@1.2.0`。在新版 Hub 更新该版本前，请用下文的 1.2.2 手动安装方式。已有 profile 不受影响。
+[Hub 0.10.4](https://github.com/BB-84C/Oh-My-BBFF/releases/tag/hub-v0.10.4) 可从 GitHub 或 [npm](https://www.npmjs.com/package/oh-my-bbff-hub/v/0.10.4) 安装。选择 **Start with clean DSH + BBFF** 时，Hub 会根据 DSH 版本安装总包，并在逃生舱 profile 中自动配置内置的 Admin 插件，无需另装 Admin。
+
+| DSH | Hub 自动安装的总包 | Hub Admin |
+| --- | --- | --- |
+| 0.3 | `oh-my-bbff@1.2.2` | `oh-my-bbff-hub-admin@1.2.0` |
+| 0.2.2 | `oh-my-bbff@1.1.0` | `oh-my-bbff-hub-admin@0.1.2` |
+
+[Admin 独立包](https://www.npmjs.com/package/oh-my-bbff-hub-admin) 的默认版本面向 DSH 0.3。在 DSH 0.2.2 上手动安装时，Admin 请指定 `0.1.2`，总包请用维护版 `oh-my-bbff@1.1.1`。
 
 DeepSeek Harness 按 **profile**（而非按工作区）加载插件、工具与 MCP 服务。
 **Oh-My-BBFF Hub**（`oh-my-bbff-hub`，可选，支持 Windows、Linux 与 macOS）在同一个 DSH 主目录下把多个 profile 作为独立进程并行托管，并将每个工作区分配给指定的 profile，让每个工作区只加载它需要的工具。
@@ -133,6 +140,8 @@ dsh plugin --profile web add oh-my-bbff@1.2.2
 
 Hub 0.8.13 在启动或重启 profile 前会检查合并后的模型配置，拒绝会让默认模型或 Dreaming 模型缺少提供方的变更。
 
+Hub 升级替换 Door 承载进程时，连接可能短暂中断。
+
 这段两分钟的无声演示带你完成 Hub 设置。
 
 https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
@@ -141,7 +150,11 @@ https://github.com/user-attachments/assets/48cf5702-d9c0-4074-8b23-ef69053bed26
 
 1. 将 Hub 命令包安装到专用的 `bbff-hub` 命令 profile 中（`bbff-hub` 仅用于分发命令行指令，请勿往里面安装业务插件）：
    ```bash
-   dsh plugin --profile bbff-hub add "file:/absolute/path/oh-my-bbff-hub-0.10.2.tgz"
+   dsh plugin --profile bbff-hub add oh-my-bbff-hub@0.10.4
+   ```
+   如果已从 GitHub Release 下载安装包，可改用它的绝对路径：
+   ```bash
+   dsh plugin --profile bbff-hub add "file:/absolute/path/oh-my-bbff-hub-0.10.4.tgz"
    ```
 2. 停止当前正在运行的 DSH 进程（以及任何会自动拉起它的启动器），然后运行：
    ```bash
